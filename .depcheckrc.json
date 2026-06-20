@@ -1,7 +1,7 @@
 {
   "ignores": [
     "@ava/typescript",
-    "@tsconfig/node20",
+    "@tsconfig/node22",
     "eslint-config-airbnb-base",
     "eslint-config-airbnb-typescript",
     "eslint-plugin-import",
