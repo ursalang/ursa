@@ -16,11 +16,17 @@ export function format(
   indentString: string = '    ',
 ): string {
   const tmpConfigFile = tmp.fileSync()
+  // Ursa is not one of Topiary's built-in languages, so define it here.
   fs.writeFileSync(tmpConfigFile.fd, `\
 {
   languages = {
     ursa = {
-      indent | priority 1 = "${indentString}",
+      extensions = ["ursa"],
+      indent = "${indentString}",
+      grammar.source.git = {
+        git = "https://github.com/ursalang/tree-sitter-ursa",
+        rev = "2fc58a4398dafdfb8b79cd72afeff6f35a8ac9b5",
+      },
     },
   },
 }`)

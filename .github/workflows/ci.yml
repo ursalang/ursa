@@ -11,8 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
-      - run: mkdir -p ~/.cache # work around https://github.com/tweag/topiary/issues/740
-      - run: git clone https://github.com/rrthomas/topiary ~/topiary && cd ~/topiary && cargo install --path topiary-cli
+      - run: cargo install topiary-cli --locked
       - run: |
           npm install
           npm test
