@@ -91,9 +91,10 @@ export function typecheck(exp: ArkExp): ArkCompilerError[] {
     try {
       return typeEquals(t1_, t2_, sourceLoc, selfType)
     } catch (e) {
-      if (e instanceof ArkCompilerError) {
-        errors.push(e)
+      if (!(e instanceof ArkCompilerError)) {
+        throw e
       }
+      errors.push(e)
       return false
     }
   }
