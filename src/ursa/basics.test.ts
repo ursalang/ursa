@@ -176,6 +176,22 @@ Line 1, col 12:
 Cannot assign to non-'var'`)
 })
 
+test('Assignment with `=\' instead of `:=\'', (t) => {
+  const error = t.throws(() => compile('var a = 5\na = 7'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 2, col 3:
+  1 | var a = 5
+> 2 | a = 7
+        ^
+
+Assignment uses \`:=', not \`='`)
+})
+
+testGroup('Assignment is not confused with equality', [
+  ['var a = 5; a == 5', true, ArkBooleanTraitType],
+])
+
 testGroup('fn', [
   ['let f = fn(x: Num): Num {x + 1}; f(1)', 2, ArkNumberTraitType],
 ])

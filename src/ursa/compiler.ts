@@ -473,6 +473,11 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkSet(compiledLvalue, compiledValue, this.source)
   },
 
+  Assignment_eq(lvalue, eq, exp) {
+    this.args.a.errors.push(new ArkCompilerError("Assignment uses `:=', not `='", eq.source))
+    return new ArkSet(lvalue.toLval(this.args.a), exp.toExp(this.args.a), this.source)
+  },
+
   Exp_await(_await, exp) {
     return new ArkAwait(exp.toExp(this.args.a), this.source)
   },
