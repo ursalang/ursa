@@ -9,7 +9,6 @@ import {fileURLToPath} from 'url'
 import {execaSync} from 'execa'
 import tmp from 'tmp'
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 export function format(

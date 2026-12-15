@@ -5,11 +5,10 @@
 import assert from 'assert'
 
 import {globals} from './data.js'
-import {ArkType} from './type.js'
+import {type ArkType} from './type.js'
 
 export class Location {
-  constructor(public name: string, public type: ArkType, public isVar: boolean) {
-  }
+  constructor(public name: string, public type: ArkType, public isVar: boolean) {}
 }
 
 export class Frame {

@@ -4,10 +4,10 @@
 
 import assert from 'assert'
 
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import {
-  ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkExp, ArkFn, ArkIf,
+  ArkAnd, ArkAwait, ArkBreak, ArkCall, type ArkExp, ArkFn, ArkIf,
   ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLoop, ArkMapLiteral,
   ArkStructLiteral, ArkOr, ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
@@ -16,11 +16,10 @@ import {
 } from './data.js'
 import {
   typeName,
-  ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
+  type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkUndefinedType,
 } from './type.js'
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 import {ArkCompilerError} from './error.js'
@@ -164,7 +163,6 @@ export function typecheck(exp: ArkExp): ArkCompilerError[] {
       doTypecheck(exp.exp)
       // FIXME: Type-check generators
       // if (!typeEquals_(exp.type, exp.fn.returnType, exp.sourceLoc)) {
-      // eslint-disable-next-line max-len
       //   errors.push(new ArkCompilerError('Type of `yield\' expression does not match function return type'))
       // }
     } else if (exp instanceof ArkReturn) {

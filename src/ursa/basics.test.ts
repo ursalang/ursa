@@ -5,7 +5,6 @@
 import test from 'ava'
 
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from '../ark/util.js'
 import {ArkCompilerError} from '../ark/error.js'

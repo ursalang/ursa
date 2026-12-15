@@ -3,21 +3,21 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import assert from 'assert'
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
-  ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
-  ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc,
+  type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
+  ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
   ArkStructLiteral, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
-import {Location} from './compiler-utils.js'
+import {type Location} from './compiler-utils.js'
 import {
-  ArkBoolean, ArkNull, ArkTypedId, ArkVal,
+  ArkBoolean, ArkNull, ArkTypedId, type ArkVal,
   globals,
 } from './data.js'
-import {ArkType} from './type.js'
+import {type ArkType} from './type.js'
 
 export class ArkInst {
   private static nextId = 0

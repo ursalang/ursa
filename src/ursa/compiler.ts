@@ -2,22 +2,20 @@
 // © Reuben Thomas 2023-2025
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import grammar, {
-  Node, NonterminalNode, IterationNode, ThisNode,
-  // eslint-disable-next-line import/extensions
+  type Node, type NonterminalNode, type IterationNode, type ThisNode,
 } from '../grammar/ursa.ohm-bundle.js'
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from '../ark/util.js'
 import {
-  ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
+  type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
   globalTypes,
 } from '../ark/data.js'
 import {
-  ArkType, ArkFnType, ArkUnknownType, ArkAnyType,
+  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -28,7 +26,7 @@ import {
 import {
   Frame, Environment, Location,
 } from '../ark/compiler-utils.js'
-import {ArkState, ArkRuntimeError} from '../ark/interpreter.js'
+import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {typecheck} from '../ark/type-check.js'
@@ -56,7 +54,6 @@ type ParserNonterminalNode = NonterminalNode<ParserOperations>
 type ParserIterationNode = IterationNode<ParserOperations>
 type ParserThisNode = ThisNode<{a: ParserArgs}, ParserOperations>
 
-// eslint-disable-next-line max-len
 const semantics = grammar.createSemantics<ParserNode, ParserNonterminalNode, ParserIterationNode, ParserThisNode, ParserOperations>()
 
 class UrsaRuntimeError extends Error {

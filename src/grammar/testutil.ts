@@ -6,7 +6,6 @@ import fs from 'fs'
 import test from 'ava'
 import {toAST} from 'ohm-js/extras'
 
-// eslint-disable-next-line import/extensions
 import grammar from './ursa.ohm-bundle.js'
 
 function stringifyAST(ast: unknown) {

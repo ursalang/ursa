@@ -7,17 +7,17 @@ import util from 'util'
 import fs from 'fs'
 import path from 'path'
 import tmp from 'tmp'
-import test, {ExecutionContext, Macro} from 'ava'
+import test, {type ExecutionContext, type Macro} from 'ava'
 import {
-  ExecaError, Options as ExecaOptions, ResultPromise, execa,
+  type ExecaError, type Options as ExecaOptions, type ResultPromise, execa,
 } from 'execa'
-import {compareSync, Difference} from 'dir-compare'
+import {compareSync, type Difference} from 'dir-compare'
 
 import {debug} from './ark/util.js'
 import {flatToJs, evalArkJs} from './ark/compiler/index.js'
 import {expToInsts} from './ark/flatten.js'
 import {ArkStruct, toJs} from './ark/data.js'
-import {ArkExp} from './ark/code.js'
+import {type ArkExp} from './ark/code.js'
 import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {valToJs} from './ark/serialize.js'

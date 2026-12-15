@@ -3,11 +3,11 @@
 // Released under the MIT license.
 
 import {
-  action, call, Operation, Reject, Resolve, run, sleep,
+  action, call, type Operation, type Reject, type Resolve, run, sleep,
 } from 'effection'
 
 import {
-  ArkFnType, ArkType, ArkTraitType, ArkUnionType,
+  ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkMemberType,
 } from './type.js'
@@ -577,8 +577,7 @@ export const globals = new Map<string, ArkVal>([
   ['js', new ArkStruct(ArkAnyType, new Map([[
     'use', new NativeFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, (arg: ArkStringVal) => {
       const name = arg.val
-      // eslint-disable-next-line max-len
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-member-access
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
       return fromJs((globalThis as any)[name])
     }),
   ]]))],
@@ -616,8 +615,7 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
     return ArkString(x)
   }
   if (typeof x === 'function') {
-    // eslint-disable-next-line max-len
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/ban-types
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     const fn: Function = thisObj ? x.bind(thisObj) : x
     if (asMethod) {
       return new NativeAsyncFn(
@@ -645,7 +643,6 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
   if (typeof x === 'object') {
     return new NativeStruct(x)
   }
-  // eslint-disable-next-line @typescript-eslint/no-base-to-string
   throw new ArkFromJsError(`Cannot convert JavaScript value ${x}`)
 }
 

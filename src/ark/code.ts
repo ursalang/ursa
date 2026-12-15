@@ -2,19 +2,18 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
-import {Location} from './compiler-utils.js'
+import {type Location} from './compiler-utils.js'
 import {
-  ArkNull, ArkVal, ArkStructBase, ArkTypedId, NativeStruct,
+  ArkNull, type ArkVal, ArkStructBase, type ArkTypedId, NativeStruct,
   ArkNullTraitType, ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType,
 } from './data.js'
 import {
-  ArkType, ArkFnType, ArkAnyType, ArkUnknownType, ArkNonterminatingType,
+  type ArkType, ArkFnType, ArkAnyType, ArkUnknownType, ArkNonterminatingType,
   ArkStructType, ArkMemberType, ArkUndefinedType, ArkTraitType,
 } from './type.js'
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 
@@ -31,7 +30,6 @@ export class ArkExp {
 
   static debugEnumerable = process.env.DEBUG_ARK !== undefined
 
-  // eslint-disable-next-line class-methods-use-this
   get type(): ArkType {
     return ArkUnknownType
   }
@@ -101,7 +99,6 @@ export class ArkBreak extends ArkExp {
 }
 
 export class ArkContinue extends ArkExp {
-  // eslint-disable-next-line class-methods-use-this
   get type() {
     return ArkNullTraitType
   }
@@ -286,7 +283,6 @@ export class ArkProperty extends ArkLvalue {
 }
 
 export class ArkListLiteral extends ArkExp {
-  // eslint-disable-next-line class-methods-use-this
   get type() {
     return ArkListTraitType // FIXME Generics
   }
@@ -297,7 +293,6 @@ export class ArkListLiteral extends ArkExp {
 }
 
 export class ArkMapLiteral extends ArkExp {
-  // eslint-disable-next-line class-methods-use-this
   get type() {
     return ArkMapTraitType // FIXME Generics
   }
@@ -358,7 +353,6 @@ export class ArkIf extends ArkExp {
 }
 
 export class ArkAnd extends ArkExp {
-  // eslint-disable-next-line class-methods-use-this
   get type() {
     return ArkBooleanTraitType
   }
@@ -369,7 +363,6 @@ export class ArkAnd extends ArkExp {
 }
 
 export class ArkOr extends ArkExp {
-  // eslint-disable-next-line class-methods-use-this
   get type() {
     return ArkBooleanTraitType
   }

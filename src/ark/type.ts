@@ -6,13 +6,12 @@ import assert from 'assert'
 
 import {type ArkTypedId} from './data.js'
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 
 export type ArkType =
-  ArkStructType | ArkTraitType | ArkFnType |
-  ArkUnionType | ArkInstantiatedType | ArkTypeVariable
+  ArkStructType | ArkTraitType | ArkFnType
+  | ArkUnionType | ArkInstantiatedType | ArkTypeVariable
 
 // FIXME: use symbol, not string
 type ArkTypeVariable = string

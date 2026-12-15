@@ -1,7 +1,7 @@
 import test from 'ava'
 
 import {dirTest} from '../testutil.js'
-import {FsMap, ValueTree} from './fsmap.js'
+import {FsMap, type ValueTree} from './fsmap.js'
 
 function objTest(title: string, dir: string, value: ValueTree) {
   test(title, (t) => {

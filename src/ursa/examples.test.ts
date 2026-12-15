@@ -91,7 +91,9 @@ test('Executable scripts', async (t) => {
     t.teardown(() => tempExecFile.removeCallback())
     await execa(ursaCommand, [
       `--target=${target}`,
-      'compile', '--executable', 'test/advent-of-code-2023-day-25.ursa',
+      'compile',
+      '--executable',
+      'test/advent-of-code-2023-day-25.ursa',
       `--output=${tempExecFile.name}`,
     ])
     const {stdout} = await execa(tempExecFile.name, ['test/advent-of-code-2023-day-25-input.txt'])

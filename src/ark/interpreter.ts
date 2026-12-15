@@ -3,14 +3,14 @@
 // Released under the MIT license.
 
 import {
-  Instruction, Operation, run, sleep, spawn,
+  type Instruction, type Operation, run, sleep, spawn,
 } from 'effection'
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import {
   ArkAwaitInst, ArkBlockCloseInst, ArkBlockOpenInst, ArkBreakInst, ArkCallableBlockOpenInst,
   ArkCallInst, ArkCaptureInst, ArkContinueInst, ArkElseBlockCloseInst, ArkElseBlockInst,
-  ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, ArkInst, ArkInvokeInst,
+  ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, type ArkInst, ArkInvokeInst,
   ArkLaunchBlockCloseInst, ArkLaunchBlockOpenInst, ArkLetBlockCloseInst, ArkLetBlockOpenInst,
   ArkLetCopyInst, ArkListLiteralInst, ArkLiteralInst, ArkLocalInst, ArkLoopBlockCloseInst,
   ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkPropertyInst, ArkReturnInst,
@@ -19,16 +19,15 @@ import {
 import {ArkError} from './error.js'
 import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
-  ArkStruct, ArkOperation, ArkVal, NativeAsyncFn, NativeFn,
-  NativeOperation, ArkRef, ArkClosure, ArkCallable,
+  ArkStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
+  NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined,
 } from './data.js'
-import {ArkType} from './type.js'
+import {type ArkType} from './type.js'
 import {
-  ArkCapture, ArkLocal, ArkNamedLoc,
+  ArkCapture, ArkLocal, type ArkNamedLoc,
 } from './code.js'
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 

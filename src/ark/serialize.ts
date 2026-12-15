@@ -3,13 +3,13 @@
 // Released under the MIT license.
 
 import {
-  ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
+  type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
   ArkUndefined, NativeStruct,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType,
 } from './data.js'
 import {
-  ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
+  type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
 } from './type.js'
 import {
   ArkExp, ArkSequence,
@@ -103,7 +103,10 @@ export function valToJs(val: ArkVal | ArkExp) {
       return ['let', [...val.boundVars.map(
         (bv) => [
           bv.location.isVar ? 'var' : 'const',
-          bv.location.name, typeToStr(bv.location.type), doValToJs(bv.init)],
+          bv.location.name,
+          typeToStr(bv.location.type),
+          doValToJs(bv.init),
+        ],
       )], doValToJs(val.body)]
     } else if (val instanceof ArkCall) {
       return [doValToJs(val.fn), ...val.args.map(doValToJs)]
@@ -145,7 +148,6 @@ export function valToJs(val: ArkVal | ArkExp) {
     } else if (val === ArkUndefined()) {
       return undefined
     }
-    // eslint-disable-next-line @typescript-eslint/no-base-to-string
     return val.toString()
   }
 

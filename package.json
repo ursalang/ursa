@@ -35,20 +35,17 @@
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^22.20.0",
     "@types/tmp": "^0.2.6",
-    "@typescript-eslint/eslint-plugin": "^7.16.1",
-    "@typescript-eslint/parser": "^7.16.1",
     "ava": "^8.0.1",
     "c8": "^12.0.0",
     "depcheck": "^1.4.7",
     "dir-compare": "^5.0.0",
-    "eslint-config-airbnb-base": "^15.0.0",
-    "eslint-config-airbnb-typescript": "^18.0.0",
     "pre-push": "^0.1.4",
     "tree-kill": "^1.2.2",
     "ts-node": "^10.9.2",
     "ts-unused-exports": "^11.0.1",
     "tsx": "^4.22.4",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "xo": "^5.0.1"
   },
   "engines": {
     "node": "^22"
@@ -60,7 +57,7 @@
   ],
   "main": "lib/compiler.js",
   "scripts": {
-    "lint": "eslint . --ext .ts && ts-unused-exports ./tsconfig.json --ignoreFiles=\"./src/grammar/ursa.ohm-bundle.*.ts\" && depcheck",
+    "lint": "xo && ts-unused-exports ./tsconfig.json --ignoreFiles=\"./src/grammar/ursa.ohm-bundle.*.ts\" && depcheck",
     "prebuild": "node --print \"'export default \\'' + require('./package.json').version + '\\';'\" > src/version.ts && npm run pre-compile-prelude",
     "build": "tsc --build && npm run compile-prelude && mkdir -p lib/ark/compiler lib/ursa lib/topiary && cp src/ark/prelude.json lib/ark/ && cp src/ark/compiler/prelude.js lib/ark/compiler/ && cp src/ursa/prelude.ursa lib/ursa/ && cp src/topiary/ursa.scm lib/topiary/",
     "clean": "tsc --build --clean && rm -f src/grammar/ursa.ohm-bundle.ts src/grammar/ursa.ohm-bundle.d.ts",

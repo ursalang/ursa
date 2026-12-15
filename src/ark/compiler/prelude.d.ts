@@ -1,4 +1,4 @@
-import {ArkStruct} from '../interpreter.js'
+import {type ArkStruct} from '../interpreter.js'
 
 declare module 'prelude' {
   const prelude: ArkStruct

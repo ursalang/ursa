@@ -8,18 +8,18 @@ import path from 'path'
 import {fileURLToPath} from 'url'
 import util from 'util'
 
-import {Operation, run, spawn} from 'effection'
+import {type Operation, run, spawn} from 'effection'
 import getSource from 'get-source'
 import {
-  CodeWithSourceMap, Position, SourceMapConsumer,
+  type CodeWithSourceMap, type Position, SourceMapConsumer,
   SourceNode,
 } from 'source-map'
-import StackTracey, {Entry} from '@sc3d/stacktracey'
-import {Interval} from 'ohm-js'
+import StackTracey, {type Entry} from '@sc3d/stacktracey'
+import {type Interval} from 'ohm-js'
 import prettier from '@prettier/sync'
 
 import {
-  expToInsts, ArkInsts, ArkInst, ArkAwaitInst,
+  expToInsts, type ArkInsts, type ArkInst, ArkAwaitInst,
   ArkBlockCloseInst, ArkBlockOpenInst, ArkIfBlockOpenInst, ArkLoopBlockOpenInst,
   ArkBreakInst, ArkCallInst, ArkInvokeInst, ArkContinueInst,
   ArkElseBlockInst, ArkElseBlockCloseInst, ArkFnBlockOpenInst, ArkFnBlockCloseInst,
@@ -38,15 +38,14 @@ import {
   ArkUndefined, ArkCallable,
 } from '../data.js'
 import {
-  ArkAnyType, ArkFnType, ArkUnknownType, ArkType, ArkUnionType,
+  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType,
 } from '../type.js'
-import {ArkExp} from '../code.js'
+import {type ArkExp} from '../code.js'
 import {debug} from '../util.js'
 import {
   Environment, Frame, Location,
 } from '../compiler-utils.js'
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 class JsRuntimeError extends Error {}
@@ -131,7 +130,6 @@ export const runtimeContext: Record<string, unknown> = {
 
 // Record internal values that are needed by JavaScript at runtime, and
 // prevent the TypeScript compiler throwing away their imports.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const externalRuntimeContext: Record<string, unknown> = {
   spawn,
 }

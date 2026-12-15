@@ -2,7 +2,7 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 export class ArkError extends Error {
   constructor(message: string, public source?: Interval, options: ErrorOptions = {}) {

@@ -5,7 +5,6 @@
 import test from 'ava'
 
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 import {

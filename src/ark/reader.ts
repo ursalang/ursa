@@ -2,19 +2,18 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import {Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   debug,
 } from './util.js'
 import {
-  globals, ArkNull, ArkBoolean, ArkNumber, ArkString, ArkStruct, ArkUndefined,
+  globals, ArkNull, ArkBoolean, ArkNumber, ArkString, type ArkStruct, ArkUndefined,
   globalTypes,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
-import {ArkType, ArkAnyType} from './type.js'
+import {type ArkType, ArkAnyType} from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
   ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkMapLiteral,

@@ -9,7 +9,7 @@ import {fileURLToPath} from 'url'
 
 import {ArgumentParser, RawDescriptionHelpFormatter} from 'argparse'
 import envPaths from 'env-paths'
-import fs, {PathOrFileDescriptor} from 'fs-extra'
+import fs, {type PathOrFileDescriptor} from 'fs-extra'
 import tildify from 'tildify'
 import {rollup} from 'rollup'
 import {nodeResolve} from '@rollup/plugin-node-resolve'
@@ -18,10 +18,10 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, toJs, ArkNull, ArkList, ArkVal, ArkString, ArkStruct, ArkRef,
+  globals, jsGlobals, toJs, ArkNull, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
 } from '../ark/data.js'
 import {
-  ArkExp, ArkLet, ArkListLiteral, ArkStructLiteral, ArkSequence,
+  type ArkExp, ArkLet, ArkListLiteral, ArkStructLiteral, ArkSequence,
 } from '../ark/code.js'
 import {Environment, Location} from '../ark/compiler-utils.js'
 import {ArkState} from '../ark/interpreter.js'
@@ -35,7 +35,6 @@ import {
 import {expToInst} from '../ark/flatten.js'
 import {ArkAnyType} from '../ark/type.js'
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 if (process.env.DEBUG) {
@@ -402,8 +401,7 @@ if (process.argv.length >= 3) {
   // If our first argument is not a command or option, assume it's a file to run.
   const filename = process.argv[2]
   // The next line accesses a private field of subparsers to get the command names.
-  // eslint-disable-next-line max-len
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
   if (!filename.startsWith('-') && !new Set(Object.keys((subparsers as any).choices)).has(filename)) {
     process.argv.splice(2, 0, 'run')
   }
