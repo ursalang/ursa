@@ -6,9 +6,9 @@ let requestListener = fn (req: Any, res: Any): Null {
 }
 
 let server = http.createServer(requestListener)
-let host = "localhost"
+let host = "127.0.0.1"
 let port = 0
 server.listen(port, host, fn (): Null {
   // FIXME: Use string interpolation here
-  print("Server is running on http://localhost:", server.address().port)
+  print("Server is running on http://127.0.0.1:", server.address().port)
 })

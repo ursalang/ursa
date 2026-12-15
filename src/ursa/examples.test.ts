@@ -2,12 +2,12 @@
 // © Reuben Thomas 2023-2025
 // Released under the GPL version 3, or (at your option) any later version.
 
-import assert from 'assert'
 import test from 'ava'
 import {execa} from 'execa'
 import fs from 'fs'
 import kill from 'tree-kill'
 import tmp from 'tmp'
+import util from 'util'
 
 import {
   ursaTest, ursaDirTest, ursaCommand, run,
@@ -101,18 +101,41 @@ test('Executable scripts', async (t) => {
 
 // Complex tests
 test('Web server', async (t) => {
+  t.timeout(60000)
   const proc = run(['./test/web-server.ursa'], {
-    buffer: false, stdout: 'pipe', detached: true, reject: false,
+    buffer: false, stdout: 'pipe', stderr: 'inherit', detached: true, reject: false,
   })
-  const response = await new Promise((resolve, _reject) => {
-    proc.stdout!.on('data', (data: Buffer) => {
-      const matches = data.toString().match(/http:\/\/localhost: ([0-9]+)/)
-      assert(matches)
-      const port = Number(matches[1])
-      void fetch(`http://localhost:${port}`).then(async (response) => resolve(await response.text()))
+  // Always kill the server, even if the test fails, and wait until it has
+  // been signalled, so that it cannot keep the test process alive.
+  t.teardown(() => new Promise<void>((resolve) => {
+    kill(proc.pid!, () => resolve())
+  }))
+  // Wait for the server to print its port. The output may arrive in several
+  // chunks, so accumulate it until we have a complete line.
+  const port = await new Promise<number>((resolve, reject) => {
+    let output = ''
+    proc.stdout!.setEncoding('utf-8')
+    proc.stdout!.on('data', (data: string) => {
+      output += data
+      const matches = output.match(/http:\/\/127\.0\.0\.1: ([0-9]+)\n/)
+      if (matches) {
+        resolve(Number(matches[1]))
+      }
     })
+    void proc.then(({exitCode}) => reject(new Error(
+      `server exited with code ${exitCode} before printing its port; output was: ${JSON.stringify(output)}`,
+    )))
   })
-  t.is(response, 'My first server!')
-  // Kill process group
-  kill(proc.pid!)
+  // Use a numeric address, not "localhost". "localhost" resolves to both ::1
+  // and 127.0.0.1, so Node tries each in turn, allowing each attempt only
+  // 250ms ("happy eyeballs"). Under load the attempt on the address the
+  // server is listening on can time out, and the fetch then fails.
+  let response: Response
+  try {
+    response = await fetch(`http://127.0.0.1:${port}`, {signal: AbortSignal.timeout(10000)})
+  } catch (e) {
+    // fetch's own message is just 'fetch failed'; the useful detail is in `cause`.
+    throw new Error(`fetch from port ${port} failed: ${util.inspect((e as Error).cause ?? e)}`)
+  }
+  t.is(await response.text(), 'My first server!')
 })
