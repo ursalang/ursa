@@ -546,6 +546,24 @@ export class ArkRef {
   }
 }
 
+// Write a string to standard output without a trailing newline. Where
+// there is no process.stdout (e.g. in a web browser), buffer output and
+// send complete lines to console.log.
+let pendingOutput = ''
+function writeString(str: string) {
+  const stdout = globalThis.process?.stdout
+  if (stdout !== undefined) {
+    stdout.write(str)
+    return
+  }
+  pendingOutput += str
+  const lastNewline = pendingOutput.lastIndexOf('\n')
+  if (lastNewline !== -1) {
+    console.log(pendingOutput.slice(0, lastNewline))
+    pendingOutput = pendingOutput.slice(lastNewline + 1)
+  }
+}
+
 export const globals = new Map<string, ArkVal>([
   // Placeholder (will be set at start-up).
   ['argv', new ArkList([])],
@@ -554,6 +572,10 @@ export const globals = new Map<string, ArkVal>([
   ['version', ArkString(programVersion)],
   ['debug', new NativeFn([new ArkTypedId('obj', ArkAnyType)], ArkNullTraitType, (obj) => {
     debug(obj)
+    return ArkNull()
+  })],
+  ['write', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkNullTraitType, (str: ArkStringVal) => {
+    writeString(str.val)
     return ArkNull()
   })],
   ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkAnyType, (path: ArkStringVal) => new NativeStruct(new FsMap(path.val)))],
