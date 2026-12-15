@@ -111,7 +111,8 @@ Ursa {
     | LogicExp
 
   Assignment
-    = PostfixExp ":=" Exp -- ass
+    = PostfixExp ":=" Exp      -- ass
+    | PostfixExp "=" ~"=" Exp  -- eq // Common mistake: report a helpful error
 
   Statement
     = Assignment
