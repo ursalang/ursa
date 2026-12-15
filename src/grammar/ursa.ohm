@@ -181,8 +181,8 @@ Ursa {
   var = "var" ~identifierPart
   yield = "yield" ~identifierPart
 
-  keyword = and | await | break | continue | else | fn | for | gen | if | in
-    | launch | let | loop | not | or | pub | return | struct | trait | use
+  keyword = and | await | break | continue | else | fn | for | gen | if | impl
+    | in | launch | let | loop | not | or | pub | return | struct | trait | use
     | var | yield
 
   reservedWord = bool | null | keyword
