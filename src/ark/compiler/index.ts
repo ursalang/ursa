@@ -284,10 +284,8 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       }
     }
 
-    const [line, col] = sourceLocToLineAndCol(
-      insts.insts.length > 0 ? insts.insts[0].sourceLoc : undefined,
-    )
-    return new SourceNode(line, col, file, insts.insts.map((inst) => instToJs(inst)))
+    const [line, col] = sourceLocToLineAndCol(insts.first.sourceLoc)
+    return new SourceNode(line, col, file, [...insts].map((inst) => instToJs(inst)))
   }
 
   const sourceNode = new SourceNode(1, 1, 'src/ursa/flat-to-js.ts', [

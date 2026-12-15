@@ -40,17 +40,43 @@ export class ArkInst {
   }
 }
 
+// A non-empty chain of instructions, linked through their `next' and
+// `prev' fields, represented by its first and last instructions.
 export class ArkInsts {
-  constructor(public insts: ArkInst[]) {
-    assert(insts.length > 0)
-    for (let i = 0; i < insts.length - 1; i += 1) {
-      insts[i].next = insts[i + 1]
-      insts[i + 1].prev = insts[i]
+  private constructor(public readonly first: ArkInst, public readonly last: ArkInst) {}
+
+  // Link the given instructions and chains, in order, into one chain.
+  static chain(...parts: (ArkInst | ArkInsts)[]): ArkInsts {
+    assert(parts.length > 0)
+    let first: ArkInst | undefined
+    let last: ArkInst | undefined
+    for (const part of parts) {
+      const [partFirst, partLast] = part instanceof ArkInsts
+        ? [part.first, part.last]
+        : [part, part]
+      if (last === undefined) {
+        first = partFirst
+      } else {
+        last.next = partFirst
+        partFirst.prev = last
+      }
+      last = partLast
     }
+    return new ArkInsts(first!, last!)
   }
 
   get id() {
-    return this.insts[this.insts.length - 1].id
+    return this.last.id
+  }
+
+  * [Symbol.iterator](): Generator<ArkInst> {
+    for (let inst: ArkInst | undefined = this.first; ; inst = inst.next) {
+      assert(inst !== undefined)
+      yield inst
+      if (inst === this.last) {
+        return
+      }
+    }
   }
 }
 
@@ -145,11 +171,7 @@ function block(
 ): ArkInsts {
   openInst.matchingClose = closeInst
   closeInst.matchingOpen = openInst
-  return new ArkInsts([
-    openInst,
-    ...bodyInsts.insts,
-    closeInst,
-  ])
+  return ArkInsts.chain(openInst, bodyInsts, closeInst)
 }
 
 export class ArkAwaitInst extends ArkInst {
@@ -284,30 +306,32 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
     const condInsts = doExpToInsts(cond, innerLoop, innerFn)
     const thenInsts = doExpToInsts(thenExp, innerLoop, innerFn)
     const ifOpenInst = new ArkIfBlockOpenInst(thenExp.sourceLoc, condInsts.id)
-    const blockInsts = block(sourceLoc, thenInsts, ifOpenInst)
-    const ifElseInsts = [...condInsts.insts, ...blockInsts.insts]
-    if (elseExp !== undefined) {
-      const elseInsts = doExpToInsts(elseExp, innerLoop, innerFn)
-      const elseInst = new ArkElseBlockInst(
-        elseExp.sourceLoc,
-        thenInsts.id,
-        elseInsts.id,
-      )
-      elseInst.matchingOpen = ifOpenInst
-      const elseBlockInsts = block(
-        elseExp.sourceLoc,
-        elseInsts,
-        elseInst,
-        new ArkElseBlockCloseInst(elseExp.sourceLoc, elseInsts.id),
-      )
-      ifOpenInst.matchingClose = elseInst
-      ifElseInsts.pop() // Remove original block close instruction
-      ifElseInsts.push(
-        ...elseBlockInsts.insts,
-        new ArkLetCopyInst(elseExp.sourceLoc, elseInst.id),
-      )
+    if (elseExp === undefined) {
+      return ArkInsts.chain(condInsts, block(sourceLoc, thenInsts, ifOpenInst))
     }
-    return new ArkInsts(ifElseInsts)
+    // The `ArkElseBlockInst' instruction closes the `then' block and opens the
+    // `else' block.
+    const elseInsts = doExpToInsts(elseExp, innerLoop, innerFn)
+    const elseInst = new ArkElseBlockInst(
+      elseExp.sourceLoc,
+      thenInsts.id,
+      elseInsts.id,
+    )
+    elseInst.matchingOpen = ifOpenInst
+    ifOpenInst.matchingClose = elseInst
+    const elseBlockInsts = block(
+      elseExp.sourceLoc,
+      elseInsts,
+      elseInst,
+      new ArkElseBlockCloseInst(elseExp.sourceLoc, elseInsts.id),
+    )
+    return ArkInsts.chain(
+      condInsts,
+      ifOpenInst,
+      thenInsts,
+      elseBlockInsts,
+      new ArkLetCopyInst(elseExp.sourceLoc, elseInst.id),
+    )
   }
 
   function loopBlock(
@@ -333,10 +357,10 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
     sym?: string,
   ): ArkInsts {
     if (exp instanceof ArkLiteral) {
-      return new ArkInsts([new ArkLiteralInst(exp.sourceLoc, exp.val)])
+      return ArkInsts.chain(new ArkLiteralInst(exp.sourceLoc, exp.val))
     } else if (exp instanceof ArkGlobal) {
       // FIXME: error if no value
-      return new ArkInsts([new ArkGlobalInst(exp.sourceLoc, externalSyms.get(exp.name)!, exp.name)])
+      return ArkInsts.chain(new ArkGlobalInst(exp.sourceLoc, externalSyms.get(exp.name)!, exp.name))
     } else if (exp instanceof ArkLaunch) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       return block(
@@ -347,30 +371,30 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       )
     } else if (exp instanceof ArkAwait) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
-      return new ArkInsts([...insts.insts, new ArkAwaitInst(exp.sourceLoc, insts.id)])
+      return ArkInsts.chain(insts, new ArkAwaitInst(exp.sourceLoc, insts.id))
     } else if (exp instanceof ArkBreak) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       if (innerLoop === undefined) {
         throw new Error('break outside loop')
       }
-      return new ArkInsts([...insts.insts, new ArkBreakInst(exp.sourceLoc, insts.id, innerLoop)])
+      return ArkInsts.chain(insts, new ArkBreakInst(exp.sourceLoc, insts.id, innerLoop))
     } else if (exp instanceof ArkContinue) {
       if (innerLoop === undefined) {
         throw new Error('continue outside loop')
       }
-      return new ArkInsts([new ArkContinueInst(exp.sourceLoc, innerLoop)])
+      return ArkInsts.chain(new ArkContinueInst(exp.sourceLoc, innerLoop))
     } else if (exp instanceof ArkYield) {
       if (innerFn === undefined) {
         throw new Error('yield may only be used in a generator')
       }
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
-      return new ArkInsts([...insts.insts, new ArkYieldInst(exp.sourceLoc, insts.id, innerFn)])
+      return ArkInsts.chain(insts, new ArkYieldInst(exp.sourceLoc, insts.id, innerFn))
     } else if (exp instanceof ArkReturn) {
       if (innerFn === undefined) {
         throw new Error('return outside function')
       }
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
-      return new ArkInsts([...insts.insts, new ArkReturnInst(exp.sourceLoc, insts.id, innerFn)])
+      return ArkInsts.chain(insts, new ArkReturnInst(exp.sourceLoc, insts.id, innerFn))
     } else if (exp instanceof ArkFn) {
       const Constructor = exp instanceof ArkGenerator
         ? ArkGeneratorBlockOpenInst
@@ -382,8 +406,11 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
         exp.capturedVars,
         sym,
       )
-      const bodyInsts = doExpToInsts(exp.body, innerLoop, fnInst)
-      bodyInsts.insts.push(new ArkReturnInst(exp.sourceLoc, bodyInsts.id, fnInst))
+      const bodyValueInsts = doExpToInsts(exp.body, innerLoop, fnInst)
+      const bodyInsts = ArkInsts.chain(
+        bodyValueInsts,
+        new ArkReturnInst(exp.sourceLoc, bodyValueInsts.id, fnInst),
+      )
       return block(
         exp.sourceLoc,
         bodyInsts,
@@ -394,29 +421,29 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       const argInsts = exp.args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
       const argIds = argInsts.map((insts) => insts.id)
       const fnInsts = doExpToInsts(exp.fn, innerLoop, innerFn)
-      return new ArkInsts([
-        ...argInsts.map((i) => i.insts).flat(),
-        ...fnInsts.insts,
+      return ArkInsts.chain(
+        ...argInsts,
+        fnInsts,
         new ArkCallInst(exp.fn.sourceLoc, fnInsts.id, argIds, exp.fn.debug.name),
-      ])
+      )
     } else if (exp instanceof ArkInvoke) {
       const argInsts = exp.args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
       const argIds = argInsts.map((insts) => insts.id)
       const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
-      return new ArkInsts([
-        ...argInsts.map((i) => i.insts).flat(),
-        ...objInsts.insts,
+      return ArkInsts.chain(
+        ...argInsts,
+        objInsts,
         new ArkInvokeInst(exp.sourceLoc, objInsts.id, exp.prop, argIds, `${exp.obj.debug.name}.${exp.prop}`),
-      ])
+      )
     } else if (exp instanceof ArkSet) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       if (exp.lexp instanceof ArkProperty) {
         const objInsts = doExpToInsts(exp.lexp.obj, innerLoop, innerFn)
-        return new ArkInsts([
-          ...objInsts.insts,
-          ...insts.insts,
+        return ArkInsts.chain(
+          objInsts,
+          insts,
           new ArkSetPropertyInst(exp.lexp.sourceLoc, objInsts.id, exp.lexp.prop, insts.id),
-        ])
+        )
       }
       let SetInst
       if (exp.lexp instanceof ArkLocal) {
@@ -426,53 +453,48 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       } else {
         throw new Error('bad ArkLvalue')
       }
-      return new ArkInsts([
-        ...insts.insts,
+      return ArkInsts.chain(
+        insts,
         new SetInst(exp.sourceLoc, Symbol.for(exp.lexp.debug.name!), exp.lexp.index, insts.id),
-      ])
+      )
     } else if (exp instanceof ArkStructLiteral) {
-      const insts: ArkInst[] = []
+      const insts: ArkInsts[] = []
       const valMap = new Map([...exp.members.entries()].map(
         ([prop, exp]) => {
           const valInsts = doExpToInsts(exp, innerLoop, innerFn)
-          insts.push(...valInsts.insts)
+          insts.push(valInsts)
           return [prop, valInsts.id]
         },
       ))
-      return new ArkInsts([...insts, new ArkStructLiteralInst(exp.sourceLoc, exp.type, valMap)])
+      return ArkInsts.chain(...insts, new ArkStructLiteralInst(exp.sourceLoc, exp.type, valMap))
     } else if (exp instanceof ArkListLiteral) {
       const valInsts = exp.list.map((v) => doExpToInsts(v, innerLoop, innerFn))
       const valIds = valInsts.map((insts) => insts.id)
-      return new ArkInsts([
-        ...valInsts.map((insts) => insts.insts).flat(),
-        new ArkListLiteralInst(exp.sourceLoc, valIds),
-      ])
+      return ArkInsts.chain(...valInsts, new ArkListLiteralInst(exp.sourceLoc, valIds))
     } else if (exp instanceof ArkMapLiteral) {
-      const insts: ArkInst[] = []
+      const insts: ArkInsts[] = []
       const valMap = new Map([...exp.map.entries()].map(
         ([key, val]) => {
           const keyInsts = doExpToInsts(key, innerLoop, innerFn)
-          insts.push(...keyInsts.insts)
           const valInsts = doExpToInsts(val, innerLoop, innerFn)
-          insts.push(...valInsts.insts)
+          insts.push(keyInsts, valInsts)
           return [keyInsts.id, valInsts.id]
         },
       ))
-      return new ArkInsts([...insts, new ArkMapLiteralInst(exp.sourceLoc, valMap)])
+      return ArkInsts.chain(...insts, new ArkMapLiteralInst(exp.sourceLoc, valMap))
     } else if (exp instanceof ArkLet) {
-      const insts: ArkInst[] = []
+      const insts: (ArkInst | ArkInsts)[] = []
       const bvIds: symbol[] = []
       for (const bv of exp.boundVars) {
         const bvInsts = doExpToInsts(bv.init, innerLoop, innerFn, bv.location.name)
         insts.push(
-          ...bvInsts.insts,
+          bvInsts,
           new ArkSetLocalInst(exp.sourceLoc, Symbol.for(bv.location.name), bv.index, bvInsts.id),
         )
         bvIds.push(bvInsts.id)
       }
       const bodyInsts = doExpToInsts(exp.body, innerLoop, innerFn)
-      insts.push(...bodyInsts.insts)
-      const blockInsts = new ArkInsts(insts)
+      const blockInsts = ArkInsts.chain(...insts, bodyInsts)
       return block(
         exp.sourceLoc,
         blockInsts,
@@ -485,10 +507,9 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       )
     } else if (exp instanceof ArkSequence) {
       if (exp.exps.length === 0) {
-        return new ArkInsts([new ArkLiteralInst(exp.sourceLoc, ArkNull())])
+        return ArkInsts.chain(new ArkLiteralInst(exp.sourceLoc, ArkNull()))
       }
-      const seqInsts = exp.exps.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
-      return new ArkInsts(seqInsts.map((insts) => insts.insts).flat())
+      return ArkInsts.chain(...exp.exps.map((exp) => doExpToInsts(exp, innerLoop, innerFn)))
     } else if (exp instanceof ArkIf) {
       return ifElseBlock(exp.sourceLoc, exp.cond, exp.thenExp, exp.elseExp, innerLoop, innerFn)
     } else if (exp instanceof ArkAnd) {
@@ -513,14 +534,11 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return loopBlock(exp.sourceLoc, exp.localsDepth, exp.body, innerFn)
     } else if (exp instanceof ArkProperty) {
       const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
-      return new ArkInsts([
-        ...objInsts.insts,
-        new ArkPropertyInst(exp.sourceLoc, objInsts.id, exp.prop),
-      ])
+      return ArkInsts.chain(objInsts, new ArkPropertyInst(exp.sourceLoc, objInsts.id, exp.prop))
     } else if (exp instanceof ArkLocal) {
-      return new ArkInsts([new ArkLocalInst(exp.sourceLoc, exp.index, exp.location.name)])
+      return ArkInsts.chain(new ArkLocalInst(exp.sourceLoc, exp.index, exp.location.name))
     } else if (exp instanceof ArkCapture) {
-      return new ArkInsts([new ArkCaptureInst(exp.sourceLoc, exp.index, exp.location.name)])
+      return ArkInsts.chain(new ArkCaptureInst(exp.sourceLoc, exp.index, exp.location.name))
     } else {
       throw new Error('invalid ArkExp')
     }
@@ -530,5 +548,5 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
 }
 
 export function expToInst(exp: ArkExp): ArkInst {
-  return expToInsts(exp).insts[0]
+  return expToInsts(exp).first
 }

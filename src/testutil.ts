@@ -56,7 +56,7 @@ function doTestGroup(
       }
       const flat = expToInsts(compiled)
       const jsSource = flatToJs(flat)
-      const resArk = await new ArkState(flat.insts[0]).run()
+      const resArk = await new ArkState(flat.first).run()
       const resJs = await evalArkJs(jsSource, title)
       if (resArk instanceof ArkStruct) {
         assert(typeof expected === 'object')
