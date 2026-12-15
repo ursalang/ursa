@@ -1,7 +1,7 @@
 {
   "ignores": [
     "@ava/typescript",
-    "@tsconfig/node22",
+    "@tsconfig/node26",
     "pre-push",
     "ts-node",
     "tslib",
