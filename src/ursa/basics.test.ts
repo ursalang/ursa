@@ -80,13 +80,29 @@ testGroup('Conditionals', [
   ['if true {3} else {4}', 3, ArkNumberTraitType],
   ['if false {3} else {4}', 4, ArkNumberTraitType],
   ['if 3 + 4 == 7 {1} else {0}', 1, ArkNumberTraitType],
-  // FIXME: make these failing tests
-  // ['1 or 2', 1],
-  // ['1 and 2', 2],
   ['false or true', true, ArkBooleanTraitType],
   ['true and true', true, ArkBooleanTraitType],
   ['if 3 + 4 == 8 {1} else if 3 + 4 == 7 {2} else {3}', 2, ArkNumberTraitType],
 ])
+
+test('Non-Boolean arguments to `and\' and `or\'', (t) => {
+  const error1 = t.throws(() => compile('1 or 2'), {instanceOf: ArkCompilerError})
+  t.not(error1, undefined)
+  t.is(error1.message, `\
+Line 1, col 1:
+> 1 | 1 or 2
+      ^~~~~~
+
+Arguments to \`or' must be Bool`)
+  const error2 = t.throws(() => compile('1 and 2'), {instanceOf: ArkCompilerError})
+  t.not(error2, undefined)
+  t.is(error2.message, `\
+Line 1, col 1:
+> 1 | 1 and 2
+      ^~~~~~~
+
+Arguments to \`and' must be Bool`)
+})
 
 test('Loop errors', (t) => {
   const error1 = t.throws(() => compile('break'), {instanceOf: ArkCompilerError})
