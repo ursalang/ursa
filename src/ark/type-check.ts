@@ -61,15 +61,22 @@ export function typeEquals(
     return true
   }
   if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
-    for (const ty of t1.types) {
-      if (!t1.types.has(ty)) {
-        return false
-      }
-    }
-    return true
+    // Each union's members must all match some member of the other.
+    const subset = (u1: ArkUnionType, u2: ArkUnionType) => [...u1.types].every(
+      (ty1) => [...u2.types].some((ty2) => typeEquals(ty1, ty2, sourceLoc, selfType)),
+    )
+    return subset(t1, t2) && subset(t2, t1)
   }
-  // FIXME: Exhaust the possible cases, and assert we don't get here
+  // All remaining cases are pairs of types that are not equal: two
+  // different named types (struct, trait or special type, which are
+  // compared by identity above), or two types of different kinds.
+  assert(isKnownType(t1) && isKnownType(t2))
   return false
+}
+
+function isKnownType(ty: ArkType): boolean {
+  return typeof ty === 'string' || ty instanceof ArkStructType
+    || ty instanceof ArkTraitType || ty instanceof ArkFnType || ty instanceof ArkUnionType
 }
 
 export function typecheck(exp: ArkExp): ArkCompilerError[] {
@@ -105,7 +112,7 @@ export function typecheck(exp: ArkExp): ArkCompilerError[] {
     if (ty === ArkUnknownType || ty === ArkNonterminatingType) {
       return extraTy
     }
-    if (extraTy === ArkUnknownType || ty === ArkNonterminatingType) {
+    if (extraTy === ArkUnknownType || extraTy === ArkNonterminatingType) {
       return ty
     }
     // Take union of two regular types
@@ -169,7 +176,7 @@ export function typecheck(exp: ArkExp): ArkCompilerError[] {
       doTypecheck(exp.exp)
       // FIXME: Type-check generators
       if (!exp.fn.type.isGenerator && !safeTypeEquals(exp.type, exp.fn.returnType, exp.sourceLoc)) {
-        errors.push(new ArkCompilerError('Type of `return\' expression does not match function return type'))
+        errors.push(new ArkCompilerError('Type of `return\' expression does not match function return type', exp.sourceLoc))
       }
     } else if (exp instanceof ArkFn) {
       doTypecheck(exp.body)

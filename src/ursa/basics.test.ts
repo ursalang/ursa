@@ -82,6 +82,8 @@ testGroup('Conditionals', [
   ['false or true', true, ArkBooleanTraitType],
   ['true and true', true, ArkBooleanTraitType],
   ['if 3 + 4 == 8 {1} else if 3 + 4 == 7 {2} else {3}', 2, ArkNumberTraitType],
+  ['if true {3} else {loop {}}', 3, ArkNumberTraitType],
+  ['if false {loop {}} else {4}', 4, ArkNumberTraitType],
 ])
 
 test('Non-Boolean arguments to `and\' and `or\'', (t) => {
@@ -140,6 +142,23 @@ return used outside a function`)
 testGroup('return', [
   ['fn (): Num { return 3 }()', 3, ArkNumberTraitType],
 ])
+
+test('return type mismatch', (t) => {
+  const error = t.throws(() => compile('fn (): Num { return "a" }'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 14:
+> 1 | fn (): Num { return "a" }
+                   ^~~~~~~~~~
+
+Type of \`return' expression does not match function return type
+
+Line 1, col 1:
+> 1 | fn (): Num { return "a" }
+      ^~~~~~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+})
 
 testGroup('let', [
   ['let a = 3; a', 3, ArkNumberTraitType],

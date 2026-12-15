@@ -16,7 +16,10 @@ import {compile} from './reader.js'
 
 import {testArkGroup as testGroup} from '../testutil.js'
 import {expToInst} from './flatten.js'
-import {ArkAnyType} from './type.js'
+import {
+  ArkAnyType, ArkFnType, ArkMethodType, ArkTraitType, ArkUnionType,
+} from './type.js'
+import {typeEquals} from './type-check.js'
 
 test('Undefined symbol', (t) => {
   const error = t.throws(() => new ArkState(expToInst(compile(['f']))))
@@ -85,3 +88,34 @@ testGroup('Lists', [
 testGroup('Maps', [
   ['["seq",["map",[["str","a"],1],[["str","b"],["invoke",2,"add",0]],[3,4]]]', new Map<unknown, unknown>([['a', 1], ['b', 2], [3, 4]]), ArkMapTraitType],
 ])
+
+test('Union type equality', (t) => {
+  const numOrStr = new ArkUnionType(new Set([ArkNumberTraitType, ArkStringTraitType]))
+  const strOrNum = new ArkUnionType(new Set([ArkStringTraitType, ArkNumberTraitType]))
+  const numOrBool = new ArkUnionType(new Set([ArkNumberTraitType, ArkBooleanTraitType]))
+  const numOrStrOrBool = new ArkUnionType(
+    new Set([ArkNumberTraitType, ArkStringTraitType, ArkBooleanTraitType]),
+  )
+  t.true(typeEquals(numOrStr, strOrNum, undefined))
+  t.false(typeEquals(numOrStr, numOrBool, undefined))
+  t.false(typeEquals(numOrStr, numOrStrOrBool, undefined))
+  t.false(typeEquals(numOrStrOrBool, numOrStr, undefined))
+})
+
+test('Unequal types of different kinds', (t) => {
+  const fnType = new ArkFnType(false, [], ArkNumberTraitType)
+  const union = new ArkUnionType(new Set([ArkNumberTraitType, ArkStringTraitType]))
+  t.false(typeEquals(ArkNumberTraitType, ArkStringTraitType, undefined))
+  t.false(typeEquals(ArkNumberTraitType, fnType, undefined))
+  t.false(typeEquals(fnType, union, undefined))
+  t.false(typeEquals(union, ArkNumberTraitType, undefined))
+})
+
+test('Trait method lookup through several supertraits', (t) => {
+  const method = new ArkMethodType(new ArkFnType(false, [], ArkNumberTraitType))
+  const grandparent = new ArkTraitType('Grandparent', new Map([['m', method]]))
+  const parent = new ArkTraitType('Parent', new Map(), new Set([grandparent]))
+  const child = new ArkTraitType('Child', new Map(), new Set([parent]))
+  t.is(child.getMethod('m'), method)
+  t.is(child.getMethod('n'), undefined)
+})

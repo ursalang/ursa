@@ -70,7 +70,7 @@ export class ArkTraitType {
       return m
     }
     for (const s of this.superTraits) {
-      const m = s.methods.get(name)
+      const m = s.getMethod(name)
       if (m !== undefined) {
         return m
       }
