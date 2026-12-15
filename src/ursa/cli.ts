@@ -411,7 +411,7 @@ if (process.argv.length >= 3) {
 
 // Any otherwise uncaught exception is reported as an error.
 try {
-  const args = parser.parse_args() as Args
+  const args = parser.parse_args<Args>()
   if (args.func) {
     await args.func(args)
   } else {

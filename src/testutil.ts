@@ -8,7 +8,9 @@ import fs from 'fs'
 import path from 'path'
 import tmp from 'tmp'
 import test, {ExecutionContext, Macro} from 'ava'
-import {ExecaError, Options as ExecaOptions, execa} from 'execa'
+import {
+  ExecaError, Options as ExecaOptions, ResultPromise, execa,
+} from 'execa'
 import {compareSync, Difference} from 'dir-compare'
 
 import {debug} from './ark/util.js'
@@ -29,7 +31,7 @@ export const ursaCommand = process.env.NODE_ENV === 'coverage' ? './bin/test-run
 
 const arkTargets = new Set(['ark', 'js'])
 
-export function run(args: string[], options: ExecaOptions) {
+export function run(args: string[], options: ExecaOptions): ResultPromise {
   if (process.env.DEBUG) {
     console.log(`run ${ursaCommand} ${args} ${options.inputFile}`)
   }
