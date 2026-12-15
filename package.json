@@ -98,5 +98,8 @@
     "test"
   ],
   "type": "module",
-  "types": "lib/compiler.d.ts"
+  "types": "lib/compiler.d.ts",
+  "allowScripts": {
+    "pre-push@0.1.4": true
+  }
 }
