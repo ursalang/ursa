@@ -228,6 +228,13 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     fs.writeFileSync(historyFile, `${reversedHistory.join('\n')}\n`)
   })
   rl.on('SIGCONT', () => rl.resume())
+  // readline throws if used after it is closed, which happens as soon as
+  // input ends, even if lines are still being processed; so keep track of
+  // whether it is closed.
+  let rlClosed = false
+  rl.on('close', () => {
+    rlClosed = true
+  })
   rl.prompt()
   let result: ArkVal = ArkNull()
   const rlSigintHandler = () => {
@@ -267,7 +274,12 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true)
     }
-    rl.prompt()
+    if (rlClosed) {
+      // Still print the prompt after the last line has been processed.
+      process.stdout.write(rl.getPrompt())
+    } else {
+      rl.prompt()
+    }
   }
   return result
 }
