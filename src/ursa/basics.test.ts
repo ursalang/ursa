@@ -203,6 +203,9 @@ testGroup('Type inference', [
   ['let f = fn(l) {l.push(1)}; f([]).len()', 1, ArkNumberTraitType],
   ['let f = fn() { return 3 }; f()', 3, ArkNumberTraitType],
   ['let f = fn(x) { if x {return 1}; 2 }; f(false)', 2, ArkNumberTraitType],
+  ['var x = 0; if true {x := 1} else {print("a")}; x', 1, ArkNumberTraitType],
+  ['let f = fn(c) { var x = 0; if c {x := 1} else {"a"}; x }; f(true)', 1, ArkNumberTraitType],
+  ['var n = 0; loop { if n > 2 {break} else {n := n + 1} }; n', 3, ArkNumberTraitType],
   ['let g = gen(n) { var i = 0; loop { if i == n {return null}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
 ])
 
@@ -234,13 +237,13 @@ Line 1, col 46:
 Invalid method \`mul'`)
 })
 
-test('Mismatched if branches', (t) => {
-  const error = t.throws(() => compile('if true {1} else {"a"}'), {instanceOf: ArkCompilerError})
+test('Mismatched if branches whose value is used', (t) => {
+  const error = t.throws(() => compile('let x = if true {1} else {"a"}; x'), {instanceOf: ArkCompilerError})
   t.not(error, undefined)
   t.is(error.message, `\
-Line 1, col 1:
-> 1 | if true {1} else {"a"}
-      ^~~~~~~~~~~
+Line 1, col 9:
+> 1 | let x = if true {1} else {"a"}; x
+              ^~~~~~~~~~~
 
 Branches of \`if' have different types: Num and Str`)
 })

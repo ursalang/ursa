@@ -21,7 +21,9 @@
 //   otherwise the result of the invocation is `Any`.
 // * `return`, `break` and `continue` have type `Nonterminating`, which
 //   unifies with every type without constraining it.
-// * An `if` without an `else` has type `Union<T, Null>`.
+// * When the value of an `if` is used, its branches must have the same
+//   type, and an `if` without an `else` has type `Union<T, Null>`. When
+//   the value is discarded, the branches may have different types.
 
 import {type Interval} from 'ohm-js'
 
@@ -454,14 +456,16 @@ class TypeChecker {
     }
   }
 
-  infer(exp: ArkExp): ArkType {
-    const ty = this.doInfer(exp)
+  // Infer the type of `exp`. `used` is false when the value of `exp` is
+  // discarded, as for a statement in the middle of a sequence.
+  infer(exp: ArkExp, used = true): ArkType {
+    const ty = this.doInfer(exp, used)
     exp.type = ty
     this.exps.push(exp)
     return ty
   }
 
-  doInfer(exp: ArkExp): ArkType {
+  doInfer(exp: ArkExp, used: boolean): ArkType {
     if (exp instanceof ArkLiteral || exp instanceof ArkGlobal) {
       return exp.type
     } else if (exp instanceof ArkNamedLoc) {
@@ -505,7 +509,8 @@ class TypeChecker {
       return ArkNonterminatingType
     } else if (exp instanceof ArkFn) {
       this.adopt(exp.type, this.level)
-      const bodyType = this.infer(exp.body)
+      // A generator's body's value is not returned.
+      const bodyType = this.infer(exp.body, !(exp instanceof ArkGenerator))
       if (!(exp instanceof ArkGenerator) && prune(bodyType) !== ArkNonterminatingType
         && !this.unify(exp.returnType, bodyType)) {
         this.error('Type of function body does not match function return type', exp.sourceLoc)
@@ -588,17 +593,20 @@ class TypeChecker {
         }
       }
       this.level = outerLevel
-      return this.infer(exp.body)
+      return this.infer(exp.body, used)
     } else if (exp instanceof ArkSequence) {
-      const types = exp.exps.map((e) => this.infer(e))
+      const types = exp.exps.map((e, i) => this.infer(e, used && i === exp.exps.length - 1))
       return types.length === 0 ? ArkNullTraitType : types[types.length - 1]
     } else if (exp instanceof ArkIf) {
       const condType = this.infer(exp.cond)
       if (!this.unify(condType, ArkBooleanTraitType)) {
         this.error('Condition of `if\' must be Bool', exp.sourceLoc)
       }
-      const thenType = this.infer(exp.thenExp)
+      const thenType = this.infer(exp.thenExp, used)
       if (exp.elseExp === undefined) {
+        if (!used) {
+          return ArkNullTraitType
+        }
         const ty = prune(thenType)
         if (ty === ArkNonterminatingType || ty === ArkNullTraitType) {
           return ArkNullTraitType
@@ -608,9 +616,19 @@ class TypeChecker {
         }
         return new ArkUnionType(new Set([thenType, ArkNullTraitType]))
       }
-      const elseType = this.infer(exp.elseExp)
+      const elseType = this.infer(exp.elseExp, used)
       if (prune(thenType) === ArkNonterminatingType) {
         return elseType
+      }
+      if (prune(elseType) === ArkNonterminatingType) {
+        return thenType
+      }
+      // When the value of the `if' is discarded, as in imperative code, its
+      // branches may have different types.
+      if (!used) {
+        return typeEquals(thenType, elseType, exp.sourceLoc)
+          ? thenType
+          : new ArkUnionType(new Set([thenType, elseType]))
       }
       if (!this.unify(thenType, elseType)) {
         this.error(`Branches of \`if' have different types: ${typeName(thenType)} and ${typeName(elseType)}`, exp.sourceLoc)
@@ -628,7 +646,7 @@ class TypeChecker {
     } else if (exp instanceof ArkLoop) {
       const loop = {type: this.newVar() as ArkType, broken: false}
       this.loops.set(exp, loop)
-      this.infer(exp.body)
+      this.infer(exp.body, false)
       return loop.broken ? loop.type : ArkNonterminatingType
     }
     return exp.type
