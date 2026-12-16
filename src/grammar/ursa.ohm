@@ -46,8 +46,8 @@ Ursa {
   If = if Exp Block
 
   Fn (a function) = FnType Block
-  FnType (a function type) = (fn | gen) TypeParams? "(" ListOf<Param, ","> ","? ")" TypeAnnotation
-  Param = ident TypeAnnotation
+  FnType (a function type) = (fn | gen) TypeParams? "(" ListOf<Param, ","> ","? ")" TypeAnnotation?
+  Param = ident TypeAnnotation?
 
   Loop = loop Block
 
@@ -137,7 +137,7 @@ Ursa {
   NamedType = ident TypeArgs?
   Type = NamedType | FnType
   TypeParams = "<" ListOf<TypeParam, ","> ","? ">"
-  TypeParam = ident TypeAnnotation
+  TypeParam = ident TypeAnnotation?
   TypeArgs = "<" ListOf<Type, ","> ","? ">"
   TypeAnnotation = ":" Type
 

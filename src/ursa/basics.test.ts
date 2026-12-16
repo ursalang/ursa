@@ -17,6 +17,7 @@ import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkMapTraitType, ArkListTraitType,
 } from '../ark/data.js'
+import {typeName} from '../ark/type.js'
 
 testGroup('Comments', [
   ['// Comment', null, ArkNullTraitType],
@@ -151,13 +152,7 @@ Line 1, col 14:
 > 1 | fn (): Num { return "a" }
                    ^~~~~~~~~~
 
-Type of \`return' expression does not match function return type
-
-Line 1, col 1:
-> 1 | fn (): Num { return "a" }
-      ^~~~~~~~~~~~~~~~~~~~~~~~~
-
-Type of function body does not match function return type`)
+Type of \`return' expression does not match function return type`)
 })
 
 testGroup('let', [
@@ -195,6 +190,71 @@ testGroup('Assignment is not confused with equality', [
 testGroup('fn', [
   ['let f = fn(x: Num): Num {x + 1}; f(1)', 2, ArkNumberTraitType],
 ])
+
+testGroup('Type inference', [
+  ['let f = fn(x) {x + 1}; f(1)', 2, ArkNumberTraitType],
+  ['let add = fn(a, b) {a + b}; add(1, 2)', 3, ArkNumberTraitType],
+  ['let id = fn(x) {x}; id(1); id("a")', 'a', ArkStringTraitType],
+  ['let fac = fn(n) { if n == 0 {1} else {n * fac(n - 1)} }; fac(4)', 24, ArkNumberTraitType],
+  ['let e = fn(n) { if n == 0 {true} else {o(n - 1)} } and let o = fn(n) { if n == 0 {false} else {e(n - 1)} }; o(3)', true, ArkBooleanTraitType],
+  ['let twice = fn(f, x) {f(f(x))}; twice(fn(n) {n * 2}, 3)', 12, ArkNumberTraitType],
+  ['let apply = fn<T>(f: fn(x: T): T, x: T): T {f(x)}; apply(fn(s) {s}, "a")', 'a', ArkStringTraitType],
+  ['let f = fn(b) {not b}; f(true)', false, ArkBooleanTraitType],
+  ['let f = fn(l) {l.push(1)}; f([]).len()', 1, ArkNumberTraitType],
+  ['let f = fn() { return 3 }; f()', 3, ArkNumberTraitType],
+  ['let f = fn(x) { if x {return 1}; 2 }; f(false)', 2, ArkNumberTraitType],
+  ['let g = gen(n) { var i = 0; loop { if i == n {return null}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
+])
+
+test('Inferred function types', (t) => {
+  t.is(typeName(compile('let add = fn(a, b) {a + b}; add').type), 'fn (Num, Num): Num')
+  t.is(typeName(compile('let f = fn(x) {x(3) + 1}; f').type), 'fn (fn (Num): Num): Num')
+  t.is(typeName(compile('fn(x) {if x {"a"} else {"b"}}').type), 'fn (Bool): Str')
+})
+
+test('Type error in unannotated function call', (t) => {
+  const error = t.throws(() => compile('let add = fn(a, b) {a + b}; add(1, "a")'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 36:
+> 1 | let add = fn(a, b) {a + b}; add(1, "a")
+                                         ^~~
+
+Expecting Num found Str`)
+})
+
+test('Polymorphic function instantiated at a type without the method it needs', (t) => {
+  const error = t.throws(() => compile('let twice = fn(f, x) {f(f(x))}; twice(fn(n) {n * 2}, "a")'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 46:
+> 1 | let twice = fn(f, x) {f(f(x))}; twice(fn(n) {n * 2}, "a")
+                                                   ^~~~~
+
+Invalid method \`mul'`)
+})
+
+test('Mismatched if branches', (t) => {
+  const error = t.throws(() => compile('if true {1} else {"a"}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 1:
+> 1 | if true {1} else {"a"}
+      ^~~~~~~~~~~
+
+Branches of \`if' have different types: Num and Str`)
+})
+
+test('Invalid method on unannotated parameter', (t) => {
+  const error = t.throws(() => compile('fn(x) {x.foo()}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 8:
+> 1 | fn(x) {x.foo()}
+             ^~~~~~~
+
+Invalid method \`foo'`)
+})
 
 test('Duplicate parameters', (t) => {
   const error = t.throws(() => compile('fn(a: Any,a: Any): U {}'), {instanceOf: ArkCompilerError})

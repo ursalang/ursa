@@ -15,13 +15,13 @@ import {
   globalTypes,
 } from '../ark/data.js'
 import {
-  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType,
+  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
   ArkStructLiteral, ArkListLiteral, ArkMapLiteral,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
-  ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc,
+  ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
 } from '../ark/code.js'
 import {
   Frame, Environment, Location,
@@ -46,6 +46,8 @@ type ParserArgs = {
   outerLoop?: ArkLoop
   outerFn?: ArkFn
   inGenerator?: boolean
+  // Type variables bound by the type parameters of enclosing functions.
+  typeVars?: Map<string, ArkTypeVar>
   errors: ArkCompilerError[]
 }
 
@@ -126,6 +128,46 @@ function symRefWithSource(env: Environment, name: string, source: Interval): Ark
   return lval
 }
 
+// The type given by an optional type annotation, or a fresh type variable
+// for the type checker to infer.
+function maybeType(a: ParserArgs, typeAnnotation: ParserIterationNode): ArkType {
+  return typeAnnotation.children.length > 0
+    ? typeAnnotation.children[0].children[1].toType(a)
+    : new ArkTypeVar()
+}
+
+// Add the type parameters of a function, if any, to the type variables in
+// scope.
+function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserArgs {
+  if (typeParams.children.length === 0) {
+    return a
+  }
+  const typeVars = new Map(a.typeVars)
+  const paramList = typeParams.children[0].children[1].asIteration().children
+  for (const p of paramList) {
+    const name = p.children[0].sourceString
+    // FIXME: Use the bound.
+    if (p.children[1].children.length > 0) {
+      p.children[1].children[0].children[1].toType(a)
+    }
+    typeVars.set(name, new ArkTypeVar(undefined, name))
+  }
+  checkParamList(paramList.map((p) => p.children[0].sourceString), typeParams.source)
+  return {...a, typeVars}
+}
+
+function compileFnType(
+  a: ParserArgs,
+  fn: ParserNode,
+  params: ParserNode,
+  typeAnnotation: ParserIterationNode,
+): ArkFnType {
+  const parsedParams = params.asIteration().children.map((p) => p.toParam(a))
+  checkParamList(parsedParams.map((p) => p.name), params.source)
+  const returnType = maybeType(a, typeAnnotation)
+  return new ArkFnType(fn.ctorName === 'gen', parsedParams, returnType)
+}
+
 function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
   return exp.children.length > 0
     ? exp.children[0].toExp(a)
@@ -165,8 +207,7 @@ semantics.addOperation<KeyValue>('toKeyValue(a)', {
 
 semantics.addOperation<Location>('toParam(a)', {
   Param(ident, typeAnnotation) {
-    const ty = typeAnnotation.children[1].toType(this.args.a)
-    return new Location(ident.sourceString, ty, false)
+    return new Location(ident.sourceString, maybeType(this.args.a, typeAnnotation), false)
   },
 })
 
@@ -183,15 +224,14 @@ semantics.addOperation<LetBinding>('toLet(a)', {
       }
       letIds.push(ident)
     }
+    // The types of the let-bound variables are inferred by the type checker.
     const locations = letIds.map(
-      (id, n) => new Location(id, ArkUnknownType, letVars[n]),
+      (id, n) => new Location(id, new ArkTypeVar(), letVars[n]),
     )
     const innerEnv = this.args.a.env.push(locations)
     const parsedLets = []
-    for (const [i, l] of lets.asIteration().children.entries()) {
-      const definition = l.children[1].toDefinition({...this.args.a, env: innerEnv})
-      parsedLets.push(definition)
-      locations[i].type = definition.exp.type
+    for (const l of lets.asIteration().children) {
+      parsedLets.push(l.children[1].toDefinition({...this.args.a, env: innerEnv}))
     }
     const indexBase = this.args.a.env.top().locals.length
     return new LetBinding(
@@ -313,7 +353,9 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   Fn(ty, body) {
-    const fnType = ty.toType(this.args.a) as ArkFnType
+    const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = ty.children
+    const a = withTypeParams(this.args.a, typeParams)
+    const fnType = compileFnType(a, fnKeyword, params, typeAnnotation)
     const innerEnv = this.args.a.env.pushFrame(
       new Frame(fnType.params!.map((p) => new Location(p.name, p.type, false)), []),
     )
@@ -331,6 +373,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       outerLoop: undefined,
       outerFn: fn,
       inGenerator: fnType.isGenerator,
+      typeVars: a.typeVars,
       errors: this.args.a.errors,
     })
     fn.capturedVars = innerEnv.top().captures.map(
@@ -347,20 +390,30 @@ semantics.addOperation<ArkExp>('toExp(a)', {
 
   For(_for, ident, _in, iterator, body) {
     const iterVar = ident.sourceString
-    // FIXME: type of $iter: ArkFnType
-    const innerEnv = this.args.a.env.push([new Location('$iter', ArkAnyType, false)])
+    // The types of $iter and the loop variable are inferred by the type
+    // checker.
+    const iterLocation = new Location('$iter', new ArkTypeVar(), false)
+    const iterVarLocation = new Location(iterVar, new ArkTypeVar(), false)
+    const innerEnv = this.args.a.env.push([iterLocation])
     const compiledIterator = iterator.toExp({...this.args.a, env: innerEnv})
-    // FIXME: type of iterVar: return type of $iter
-    const loopEnv = innerEnv.push([new Location(iterVar, ArkAnyType, false)])
-    const compiledIterVar = symRef(loopEnv, iterVar)
+    const loopEnv = innerEnv.push([iterVarLocation])
+    // The iterator returns null when it is finished, so the test for null
+    // refers to the loop variable through a location of type Any; the
+    // loop variable itself has the type of the iterator's other results.
+    // FIXME: give the iterator the type Union<T, Null>, and narrow it.
+    const iterVarRef = symRef(loopEnv, iterVar) as ArkLocal
+    const compiledIterVar = new ArkLocal(
+      iterVarRef.index,
+      new Location(iterVar, ArkAnyType, false),
+    )
+    compiledIterVar.debug = iterVarRef.debug
     const localsDepth = this.args.a.env.top().locals.length
     const loop = new ArkLoop(new ArkExp(), localsDepth + 1)
     const compiledForBody = body.toExp({...this.args.a, env: loopEnv, outerLoop: loop})
     const innerIndex = innerEnv.top().locals.length
     const loopBody = new ArkLet(
-      // FIXME: fix type of iterVar
       [new ArkBoundVar(
-        new Location(iterVar, ArkAnyType, false),
+        iterVarLocation,
         innerIndex,
         new ArkCall(symRefWithSource(loopEnv, '$iter', iterator.source), [], this.source),
       )],
@@ -375,7 +428,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     )
     loop.body = loopBody
     return new ArkLet([new ArkBoundVar(
-      new Location('$iter', ArkAnyType, false),
+      iterLocation,
       localsDepth,
       compiledIterator,
     )], loop, this.source)
@@ -549,11 +602,22 @@ semantics.addOperation<ArkExp>('toExp(a)', {
 })
 
 semantics.addOperation<ArkType>('toType(a)', {
-  NamedType(ident, _typeArgs) {
+  NamedType(ident, typeArgs) {
+    const typeVar = this.args.a.typeVars?.get(ident.sourceString)
+    if (typeVar !== undefined) {
+      return typeVar
+    }
     const basicTy = globalTypes.get(ident.sourceString)
     if (basicTy === undefined) {
       this.args.a.errors.push(new ArkCompilerError('Bad type', ident.source))
       return ArkUnknownType
+    }
+    if (basicTy instanceof ArkUnionType && typeArgs.children.length > 0) {
+      return new ArkUnionType(new Set(
+        typeArgs.children[0].children[1].asIteration().children.map(
+          (child) => child.toType(this.args.a),
+        ),
+      ))
     }
     // TODO
     // let paramTypes: ArkType[] = []
@@ -565,12 +629,8 @@ semantics.addOperation<ArkType>('toType(a)', {
     return basicTy // TODO: use parameter types
   },
 
-  // FIXME: Use typeParams
-  FnType(fn, _typeParams, _open, params, _maybeComma, _close, typeAnnotation) {
-    const parsedParams = params.asIteration().children.map((p) => p.toParam(this.args.a))
-    checkParamList(parsedParams.map((p) => p.name), params.source)
-    const returnType = typeAnnotation.children[1].toType(this.args.a)
-    return new ArkFnType(fn.ctorName === 'gen', parsedParams, returnType)
+  FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {
+    return compileFnType(withTypeParams(this.args.a, typeParams), fn, params, typeAnnotation)
   },
 })
 

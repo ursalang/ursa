@@ -6,16 +6,12 @@ import {type Interval} from 'ohm-js'
 
 import {type Location} from './compiler-utils.js'
 import {
-  ArkNull, type ArkVal, ArkStructBase, type ArkTypedId, NativeStruct,
-  ArkNullTraitType, ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType,
+  ArkNull, type ArkVal, type ArkTypedId,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType,
 } from './data.js'
 import {
-  type ArkType, ArkFnType, ArkAnyType, ArkUnknownType, ArkNonterminatingType,
-  ArkStructType, ArkMemberType, ArkUndefinedType, ArkTraitType,
+  type ArkType, ArkFnType, ArkUnknownType,
 } from './type.js'
-import {
-  debug,
-} from './util.js'
 
 export class ArkDebugInfo {
   uid: number | undefined
@@ -30,13 +26,14 @@ export class ArkExp {
 
   static debugEnumerable = process.env.DEBUG_ARK !== undefined
 
-  get type(): ArkType {
-    return ArkUnknownType
-  }
+  // The type of the expression. It is filled in by the type checker,
+  // except for expressions whose type is known when they are constructed.
+  type: ArkType = ArkUnknownType
 
   constructor(public sourceLoc?: Interval) {
     Object.defineProperty(this, 'debug', {enumerable: ArkExp.debugEnumerable})
     Object.defineProperty(this, 'sourceLoc', {enumerable: ArkExp.debugEnumerable})
+    Object.defineProperty(this, 'type', {enumerable: ArkExp.debugEnumerable, writable: true})
     this.debug.uid = ArkExp.nextId
     ArkExp.nextId += 1
   }
@@ -45,50 +42,32 @@ export class ArkExp {
 }
 
 export class ArkLiteral extends ArkExp {
-  get type() {
-    return this.val.type
-  }
-
   constructor(public val: ArkVal = ArkNull(), sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = val.type
   }
 }
 
 export class ArkGlobal extends ArkExp {
-  get type() {
-    return this._type
-  }
-
-  constructor(public name: string, public val: ArkVal, private _type: ArkType) {
+  constructor(public name: string, public val: ArkVal, type: ArkType) {
     super()
+    this.type = type
   }
 }
 
 export class ArkLaunch extends ArkExp {
-  get type() {
-    return this.exp.type // FIXME: should be Operation<T>
-  }
-
   constructor(public exp: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkAwait extends ArkExp {
-  get type() {
-    return this.exp.type // FIXME: should be T where exp is Operation<T>
-  }
-
   constructor(public exp: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkBreak extends ArkExp {
-  get type() {
-    return this.exp.type
-  }
-
   constructor(
     public loop: ArkLoop,
     public exp: ArkExp = new ArkLiteral(ArkNull()),
@@ -98,17 +77,9 @@ export class ArkBreak extends ArkExp {
   }
 }
 
-export class ArkContinue extends ArkExp {
-  get type() {
-    return ArkNullTraitType
-  }
-}
+export class ArkContinue extends ArkExp {}
 
 export class ArkReturn extends ArkExp {
-  get type() {
-    return this.exp.type
-  }
-
   constructor(
     public fn: ArkFn,
     public exp: ArkExp = new ArkLiteral(ArkNull()),
@@ -121,11 +92,7 @@ export class ArkReturn extends ArkExp {
 export class ArkYield extends ArkReturn {}
 
 export class ArkFn extends ArkExp {
-  _type: ArkFnType
-
-  get type() {
-    return this._type
-  }
+  declare type: ArkFnType
 
   constructor(
     public params: ArkTypedId[],
@@ -135,7 +102,7 @@ export class ArkFn extends ArkExp {
     sourceLoc?: Interval,
   ) {
     super(sourceLoc)
-    this._type = new ArkFnType(false, params, returnType)
+    this.type = new ArkFnType(false, params, returnType)
   }
 }
 
@@ -148,7 +115,7 @@ export class ArkGenerator extends ArkFn {
     sourceLoc?: Interval,
   ) {
     super(params, returnType, capturedVars, body, sourceLoc)
-    this._type = new ArkFnType(
+    this.type = new ArkFnType(
       true,
       this.type.params,
       // FIXME: function is variadic because on the first call it takes zero
@@ -159,41 +126,12 @@ export class ArkGenerator extends ArkFn {
 }
 
 export class ArkCall extends ArkExp {
-  get type() {
-    if (this.fn.type === ArkAnyType) {
-      return ArkAnyType
-    }
-    if (this.fn.type instanceof ArkFnType) {
-      if (this.fn.type.returnType === ArkAnyType) {
-        return ArkAnyType
-      } else {
-        return this.fn.type.returnType
-      }
-    } else {
-      return this.fn.type
-    }
-  }
-
   constructor(public fn: ArkExp, public args: ArkExp[], sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkInvoke extends ArkExp {
-  get type() {
-    const ty = this.obj.type
-    if (ty === ArkAnyType) {
-      return ArkAnyType // FIXME
-    } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
-      const method = ty.getMethod(this.prop)
-      if (method === undefined) {
-        return ArkUndefinedType
-      }
-      return method.type.returnType
-    }
-    return ArkUndefinedType
-  }
-
   constructor(
     public obj: ArkExp,
     public prop: string,
@@ -207,10 +145,6 @@ export class ArkInvoke extends ArkExp {
 export class ArkLvalue extends ArkExp {}
 
 export abstract class ArkNamedLoc extends ArkLvalue {
-  get type() {
-    return this.location.type
-  }
-
   constructor(
     public index: number,
     public location: Location,
@@ -223,82 +157,35 @@ export class ArkLocal extends ArkNamedLoc {}
 export class ArkCapture extends ArkNamedLoc {}
 
 export class ArkSet extends ArkExp {
-  get type() {
-    return this.exp.type
-  }
-
   constructor(public lexp: ArkLvalue, public exp: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkStructLiteral extends ArkExp {
-  get type() {
-    return this._type
-  }
-
-  constructor(private _type: ArkType, public members: Map<string, ArkExp>, sourceLoc?: Interval) {
+  constructor(type: ArkType, public members: Map<string, ArkExp>, sourceLoc?: Interval) {
     super(sourceLoc)
-    const memberTypes = new Map<string, ArkMemberType>()
-    for (const [k, v] of members.entries()) {
-      memberTypes.set(k, new ArkMemberType(v.type, true))
-    }
+    this.type = type
   }
 }
 
 export class ArkProperty extends ArkLvalue {
-  get type() {
-    if (this.obj.type === ArkAnyType) {
-      return ArkAnyType
-    } else {
-      let propVal: ArkVal | undefined
-      if (this.obj instanceof NativeStruct) {
-        propVal = this.obj.get(this.prop)
-      }
-      if (propVal === undefined) {
-        if (this.obj instanceof ArkGlobal && this.obj.val instanceof ArkStructBase) {
-          propVal = this.obj.val.members.get(this.prop)
-          if (propVal === undefined) {
-            return ArkUndefinedType
-          }
-          return propVal.type
-        } else if (this.obj.type instanceof ArkStructType) {
-          propVal = this.obj.type.members.get(this.prop)
-          if (propVal === undefined) {
-            return ArkUndefinedType
-          }
-          return propVal.type
-        }
-      }
-      if (propVal === undefined) {
-        return ArkAnyType
-      }
-    }
-    return ArkUnknownType
-  }
-
   constructor(public obj: ArkExp, public prop: string, sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkListLiteral extends ArkExp {
-  get type() {
-    return ArkListTraitType // FIXME Generics
-  }
-
   constructor(public list: ArkExp[], sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = ArkListTraitType // FIXME Generics
   }
 }
 
 export class ArkMapLiteral extends ArkExp {
-  get type() {
-    return ArkMapTraitType // FIXME Generics
-  }
-
   constructor(public map: Map<ArkExp, ArkExp>, sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = ArkMapTraitType // FIXME Generics
   }
 }
 
@@ -311,37 +198,18 @@ export class ArkBoundVar {
 }
 
 export class ArkLet extends ArkExp {
-  get type() {
-    return this.body.type
-  }
-
   constructor(public boundVars: ArkBoundVar[], public body: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkSequence extends ArkExp {
-  get type() {
-    const len = this.exps.length
-    return len === 0 ? ArkNullTraitType : this.exps[this.exps.length - 1].type
-  }
-
   constructor(public exps: ArkExp[], sourceLoc?: Interval) {
     super(sourceLoc)
   }
 }
 
 export class ArkIf extends ArkExp {
-  _type?: ArkType = undefined
-
-  get type() {
-    return this._type ?? this.thenExp.type
-  }
-
-  set type(ty: ArkType) {
-    this._type = ty
-  }
-
   constructor(
     public cond: ArkExp,
     public thenExp: ArkExp,
@@ -353,36 +221,20 @@ export class ArkIf extends ArkExp {
 }
 
 export class ArkAnd extends ArkExp {
-  get type() {
-    return ArkBooleanTraitType
-  }
-
   constructor(public left: ArkExp, public right: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = ArkBooleanTraitType
   }
 }
 
 export class ArkOr extends ArkExp {
-  get type() {
-    return ArkBooleanTraitType
-  }
-
   constructor(public left: ArkExp, public right: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = ArkBooleanTraitType
   }
 }
 
 export class ArkLoop extends ArkExp {
-  _type: ArkType = ArkNonterminatingType
-
-  get type() {
-    return this._type
-  }
-
-  set type(ty: ArkType) {
-    this._type = ty
-  }
-
   constructor(public body: ArkExp, public localsDepth: number, sourceLoc?: Interval) {
     super(sourceLoc)
   }

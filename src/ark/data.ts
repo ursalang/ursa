@@ -175,8 +175,8 @@ export const ArkNumberTraitType = new ArkTraitType('Num')
 
 ArkStringTraitType.methods = new Map([
   ['len', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
-  ['iter', new ArkMethodType(new ArkFnType(true, [new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
+  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
+  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
 ])
 
 ArkNumberTraitType.methods = new Map([
@@ -458,6 +458,7 @@ export class ArkList extends ArkStructBase {
 ArkStringVal.addMethods([
   ['split', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType, (thisVal: ArkStringVal, sep: ArkStringVal) => new ArkList(thisVal.val.split(sep.val).map((s) => ArkString(s))))],
 ])
+ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType)))
 
 export const ArkMapTraitType = new ArkTraitType('Map')
 ArkMapTraitType.methods = new Map([

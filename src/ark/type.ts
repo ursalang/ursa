@@ -11,16 +11,43 @@ import {
 
 export type ArkType =
   ArkStructType | ArkTraitType | ArkFnType
-  | ArkUnionType | ArkInstantiatedType | ArkTypeVariable
+  | ArkUnionType | ArkInstantiatedType | ArkTypeVariable | ArkTypeVar
 
 // FIXME: use symbol, not string
 type ArkTypeVariable = string
 
-export const ArkUndefinedType = 'Undefined'
 export const ArkUnknownType = 'Unknown'
 export const ArkNonterminatingType = 'Nonterminating'
 export const ArkAnyType = 'Any'
 export const ArkSelfType = 'Self'
+
+// A type variable, used by type inference.
+// While unbound, `instance` is undefined; once unification binds the
+// variable, `instance` is the type it stands for.
+// `level` is the let-nesting depth at which the variable was created, used
+// to decide which variables to generalize; it is undefined until the type
+// checker first meets the variable.
+export class ArkTypeVar {
+  static nextId = 0
+
+  public id: number
+
+  public instance: ArkType | undefined = undefined
+
+  constructor(public level?: number, public name?: string) {
+    this.id = ArkTypeVar.nextId
+    ArkTypeVar.nextId += 1
+  }
+}
+
+// Follow the bindings of type variables to find the type a type stands for.
+export function prune(ty: ArkType): ArkType {
+  if (ty instanceof ArkTypeVar && ty.instance !== undefined) {
+    ty.instance = prune(ty.instance)
+    return ty.instance
+  }
+  return ty
+}
 
 export class ArkMemberType {
   constructor(
@@ -106,8 +133,11 @@ export class ArkUnionType {
   ) {}
 }
 
-export function typeName(ty: ArkType): string {
-  if (typeof ty === 'string') {
+export function typeName(ty_: ArkType): string {
+  const ty = prune(ty_)
+  if (ty instanceof ArkTypeVar) {
+    return ty.name ?? `T${ty.id}`
+  } else if (typeof ty === 'string') {
     return ty
   } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
     return ty.name
@@ -117,7 +147,8 @@ export function typeName(ty: ArkType): string {
       types.push(typeName(t.type))
     }
     // FIXME: Generics
-    return `fn (${types.join(', ')}): ${typeName(ty.returnType)}`
+    const params = ty.params === undefined ? '...' : types.join(', ')
+    return `fn (${params}): ${typeName(ty.returnType)}`
   } else if (ty instanceof ArkInstantiatedType) {
     return 'FIXME: generics'
   } else { // ArkUnionType
