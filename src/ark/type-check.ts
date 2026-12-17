@@ -33,6 +33,11 @@
 // * The elements of a list literal, and the keys and the values of a map
 //   literal, must all have the same type; if they do not, that type is
 //   `Any`.
+// * A type parameter may have a trait bound, as in `fn<T: Num>`. A type
+//   variable with bounds may only be bound to a type that implements its
+//   bounds' traits, and methods of those traits may be invoked on values of
+//   its type. When two type variables are unified, their bounds are
+//   combined.
 
 import {type Interval} from 'ohm-js'
 
@@ -166,18 +171,27 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
   return ty
 }
 
-// Call `f` on each unbound type variable in a type.
-function forEachTypeVar(ty_: ArkType, f: (v: ArkTypeVar) => void) {
+// Call `f` on each unbound type variable in a type, including those in the
+// bounds of the type variables.
+function forEachTypeVar(
+  ty_: ArkType,
+  f: (v: ArkTypeVar) => void,
+  seen = new Set<ArkTypeVar>(),
+) {
   const ty = prune(ty_)
   if (ty instanceof ArkTypeVar) {
-    f(ty)
+    if (!seen.has(ty)) {
+      seen.add(ty)
+      f(ty)
+      ty.bounds.forEach((b) => forEachTypeVar(b, f, seen))
+    }
   } else if (ty instanceof ArkFnType) {
-    ty.params?.forEach((p) => forEachTypeVar(p.type, f))
-    forEachTypeVar(ty.returnType, f)
+    ty.params?.forEach((p) => forEachTypeVar(p.type, f, seen))
+    forEachTypeVar(ty.returnType, f, seen)
   } else if (ty instanceof ArkUnionType) {
-    ty.types.forEach((t) => forEachTypeVar(t, f))
+    ty.types.forEach((t) => forEachTypeVar(t, f, seen))
   } else if (ty instanceof ArkInstantiatedType) {
-    ty.typeArguments.forEach((t) => forEachTypeVar(t, f))
+    ty.typeArguments.forEach((t) => forEachTypeVar(t, f, seen))
   }
 }
 
@@ -193,16 +207,51 @@ function typeEnvironment(ty: ArkType): Map<ArkTypeVar, ArkType> {
   return new Map()
 }
 
-// Substitute the type of the receiver for Self, and the receiver's type
-// arguments for its type parameters, in the type of a method or member.
-function substSelf<T extends ArkType>(ty: T, selfType: ArkType): T {
-  const env = typeEnvironment(selfType)
+// Substitute the type of the receiver for Self, and the type arguments of
+// `envType` (by default, the receiver's) for its type parameters, in the
+// type of a method or member.
+function substSelf<T extends ArkType>(ty: T, selfType: ArkType, envType = selfType): T {
+  const env = typeEnvironment(envType)
   return mapType(ty, (t) => {
     if (t === ArkSelfType) {
       return selfType
     }
     return t instanceof ArkTypeVar ? env.get(t) : undefined
   }) as T
+}
+
+// Whether a type implements a trait.
+function implementsTrait(ty_: ArkType, trait: ArkTraitType): boolean {
+  const ty = prune(ty_)
+  if (trait === ArkStructTraitType || ty === trait) {
+    return true // Every type implements Struct.
+  }
+  if (ty instanceof ArkTraitType) {
+    return [...ty.superTraits].some((t) => implementsTrait(t, trait))
+  }
+  if (ty instanceof ArkInstantiatedType) {
+    return implementsTrait(ty.baseType, trait)
+  }
+  if (ty instanceof ArkStructType) {
+    return [...ty.traits].some((t) => implementsTrait(t, trait))
+  }
+  if (ty instanceof ArkUnionType) {
+    return [...ty.types].every((t) => implementsTrait(t, trait))
+  }
+  return false
+}
+
+// The trait of a type-parameter bound, which may be a generic trait's
+// instance.
+function boundTrait(bound: ArkType): ArkTraitType | undefined {
+  const ty = prune(bound)
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  return base instanceof ArkTraitType ? base : undefined
+}
+
+// Whether a type is a type variable about which nothing is known yet.
+function isUnknown(ty: ArkType): ty is ArkTypeVar {
+  return ty instanceof ArkTypeVar && ty.bounds.length === 0
 }
 
 // All the traits we know about, other than Struct, whose methods every
@@ -221,6 +270,14 @@ function knownTraits(): Set<ArkTraitType> {
     }
   }
   return traits
+}
+
+// The state of a type variable, saved so that changes to it can be undone.
+type SavedTypeVar = {
+  v: ArkTypeVar
+  instance: ArkType | undefined
+  level: number | undefined
+  bounds: ArkType[]
 }
 
 type Deferred = {
@@ -255,8 +312,10 @@ class TypeChecker {
 
   // While not undefined, a record of the changes made to type variables,
   // so that they can be undone.
-  trail: {v: ArkTypeVar, instance: ArkType | undefined, level: number | undefined}[]
-    | undefined = undefined
+  trail: SavedTypeVar[] | undefined = undefined
+
+  // Why the last attempt to bind a type variable with bounds failed.
+  boundFailure: string | undefined
 
   error(message: string, sourceLoc?: Interval) {
     this.errors.push(new ArkCompilerError(message, sourceLoc))
@@ -268,7 +327,9 @@ class TypeChecker {
 
   // Record the state of a type variable before changing it.
   save(v: ArkTypeVar) {
-    this.trail?.push({v, instance: v.instance, level: v.level})
+    this.trail?.push({
+      v, instance: v.instance, level: v.level, bounds: v.bounds,
+    })
   }
 
   // Run `f`, which unifies types and returns whether it succeeded; if it
@@ -278,9 +339,12 @@ class TypeChecker {
     this.trail = []
     const ok = f()
     if (!ok) {
-      for (const {v, instance, level} of this.trail.reverse()) {
+      for (const {
+        v, instance, level, bounds,
+      } of this.trail.reverse()) {
         v.instance = instance
         v.level = level
+        v.bounds = bounds
       }
     } else if (outerTrail !== undefined) {
       outerTrail.push(...this.trail)
@@ -336,7 +400,35 @@ class TypeChecker {
     if (this.occursAndAdjustLevels(v, ty)) {
       return false
     }
+    if (!this.satisfiesBounds(v, ty)) {
+      return false
+    }
     v.instance = isDynamic(ty) ? ArkAnyType : ty
+    return true
+  }
+
+  // Check that `ty` satisfies the bounds of `v`, which it is about to
+  // instantiate. If `ty` is a type variable, it acquires the bounds.
+  satisfiesBounds(v: ArkTypeVar, ty_: ArkType): boolean {
+    const ty = prune(ty_)
+    if (v.bounds.length === 0 || isDynamic(ty)) {
+      return true
+    }
+    if (ty instanceof ArkTypeVar) {
+      this.save(ty)
+      ty.bounds = [...new Set([...ty.bounds, ...v.bounds])]
+      return true
+    }
+    for (const bound_ of v.bounds) {
+      const bound = prune(bound_)
+      const ok = bound instanceof ArkInstantiatedType && ty instanceof ArkInstantiatedType
+        ? ty.baseType === bound.baseType && this.unify(ty, bound)
+        : implementsTrait(ty, boundTrait(bound)!)
+      if (!ok) {
+        this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(v)}`
+        return false
+      }
+    }
     return true
   }
 
@@ -413,15 +505,19 @@ class TypeChecker {
 
   instantiate(ty: ArkType, vars: Set<ArkTypeVar>): ArkType {
     const fresh = new Map<ArkTypeVar, ArkTypeVar>()
-    return mapType(ty, (t) => {
+    const freshen = (t: ArkType): ArkType | undefined => {
       if (t instanceof ArkTypeVar && vars.has(t)) {
         if (!fresh.has(t)) {
-          fresh.set(t, this.newVar())
+          const v = new ArkTypeVar(this.level, t.name)
+          fresh.set(t, v)
+          // The bounds may refer to generalized variables too.
+          v.bounds = t.bounds.map((b) => mapType(b, freshen))
         }
         return fresh.get(t)
       }
       return undefined
-    })
+    }
+    return mapType(ty, freshen)
   }
 
   checkArgs(
@@ -437,8 +533,9 @@ class TypeChecker {
       this.error(`Function with ${params.length} parameters passed ${args.length} arguments`, sourceLoc)
     }
     for (let i = 0; i < Math.min(params.length, args.length); i += 1) {
+      this.boundFailure = undefined
       if (!this.unify(argTypes[i], params[i].type)) {
-        this.error(`Expecting ${typeName(params[i].type)} found ${typeName(argTypes[i])}`, args[i].sourceLoc)
+        this.error(this.boundFailure ?? `Expecting ${typeName(params[i].type)} found ${typeName(argTypes[i])}`, args[i].sourceLoc)
       }
     }
   }
@@ -448,8 +545,9 @@ class TypeChecker {
     exp: ArkInvoke,
     receiver: ArkType,
     argTypes: ArkType[],
+    envType: ArkType = receiver,
   ): ArkType {
-    const fnType = substSelf(method.type, receiver)
+    const fnType = substSelf(method.type, receiver, envType)
     this.checkArgs(fnType.params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
     return fnType.returnType
   }
@@ -478,6 +576,19 @@ class TypeChecker {
         return ArkAnyType
       }
       return this.applyMethod(method, exp, receiver, argTypes)
+    }
+    // A type variable with bounds has the methods of its bounds' traits.
+    if (receiver instanceof ArkTypeVar && receiver.bounds.length > 0) {
+      for (const bound of receiver.bounds) {
+        const method = boundTrait(bound)!.getMethod(exp.prop)
+        if (method !== undefined) {
+          return this.applyMethod(method, exp, receiver, argTypes, bound)
+        }
+      }
+      if (universalMethod === undefined) {
+        this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
+        return ArkAnyType
+      }
     }
     if (universalMethod !== undefined) {
       return this.applyMethod(universalMethod, exp, receiver, argTypes)
@@ -558,7 +669,7 @@ class TypeChecker {
   resolveAllDeferred(level?: number) {
     const eligible = (d: Deferred) => {
       const receiver = prune(d.receiver)
-      return !(receiver instanceof ArkTypeVar) || level === undefined
+      return !isUnknown(receiver) || level === undefined
         || receiver.level === undefined || receiver.level > level
     }
     for (;;) {
@@ -566,7 +677,7 @@ class TypeChecker {
       let progress = false
       for (const d of [...this.deferred]) {
         const receiver = prune(d.receiver)
-        if (!(receiver instanceof ArkTypeVar)) {
+        if (!isUnknown(receiver)) {
           this.deferred.splice(this.deferred.indexOf(d), 1)
           this.resolveDeferred(d, receiver)
           progress = true

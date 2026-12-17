@@ -224,6 +224,69 @@ testGroup('Generic types', [
   ['[1, "a"]', [1, 'a'], ArkListTraitType],
 ])
 
+testGroup('Trait bounds', [
+  ['let f = fn<T: Num>(x: T): Num {x + 1}; f(2)', 3, ArkNumberTraitType],
+  ['let f = fn<T: List>(l: T) {l.len()}; f([1]) + f(["a", "b"])', 3, ArkNumberTraitType],
+  ['let f = fn<T: List<Num>>(l: T) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
+  ['let f = fn<T, L: List<T>>(l: L): T {l.get(0)}; f([1]); f(["a"])', 'a', ArkStringTraitType],
+  ['let f = fn<T: Struct>(x: T, y: T) {x == y}; f(1, 1)', true, ArkBooleanTraitType],
+])
+
+test('Argument does not implement trait bound', (t) => {
+  const error = t.throws(() => compile('let f = fn<T: List>(l: T) {l.len()}; f("a")'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 40:
+> 1 | let f = fn<T: List>(l: T) {l.len()}; f("a")
+                                             ^~~
+
+Str does not implement List<T>, the bound of T`)
+})
+
+test('Trait bound propagates through inference', (t) => {
+  const error = t.throws(() => compile('let f = fn<T: Num>(x: T) {x.neg()}; let g = fn(y) {f(y)}; g("a")'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 61:
+> 1 | let f = fn<T: Num>(x: T) {x.neg()}; let g = fn(y) {f(y)}; g("a")
+                                                                  ^~~
+
+Str does not implement Num, the bound of T`)
+})
+
+test('Argument does not satisfy generic trait bound', (t) => {
+  const error = t.throws(() => compile('let f = fn<T: List<Num>>(l: T) {l.len()}; f(["a"])'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 45:
+> 1 | let f = fn<T: List<Num>>(l: T) {l.len()}; f(["a"])
+                                                  ^~~~~
+
+List<Str> does not implement List<Num>, the bound of T`)
+})
+
+test('Method not in trait bound', (t) => {
+  const error = t.throws(() => compile('fn<T: Num>(x: T) {x.len()}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 19:
+> 1 | fn<T: Num>(x: T) {x.len()}
+                        ^~~~~~~
+
+Invalid method \`len'`)
+})
+
+test('Trait bound that is not a trait', (t) => {
+  const error = t.throws(() => compile('fn<T: fn(): Num>(x: T) {x()}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 7:
+> 1 | fn<T: fn(): Num>(x: T) {x()}
+            ^~~~~~~~~
+
+The bound of type parameter T must be a trait`)
+})
+
 test('Inferred generic types', (t) => {
   t.is(typeName(compile('[1, 2]').type), 'List<Num>')
   t.is(typeName(compile('[[], [1]]').type), 'List<List<Num>>')

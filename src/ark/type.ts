@@ -25,12 +25,17 @@ export const ArkSelfType = 'Self'
 // `level` is the let-nesting depth at which the variable was created, used
 // to decide which variables to generalize; it is undefined until the type
 // checker first meets the variable.
+// `bounds` are the traits that the type the variable stands for must
+// implement, from a bound on a type parameter such as `T: Num`. A bound may
+// also be an instance of a generic trait, such as `List<Num>`.
 export class ArkTypeVar {
   static nextId = 0
 
   public id: number
 
   public instance: ArkType | undefined = undefined
+
+  public bounds: ArkType[] = []
 
   constructor(public level?: number, public name?: string) {
     this.id = ArkTypeVar.nextId

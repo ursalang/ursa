@@ -16,7 +16,7 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, isGeneric,
+  ArkInstantiatedType, ArkTraitType, isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -144,17 +144,29 @@ function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserA
     return a
   }
   const typeVars = new Map(a.typeVars)
+  const innerA = {...a, typeVars}
   const paramList = typeParams.children[0].children[1].asIteration().children
   for (const p of paramList) {
     const name = p.children[0].sourceString
-    // FIXME: Use the bound.
+    const typeVar = new ArkTypeVar(undefined, name)
+    // A bound may refer to earlier type parameters.
     if (p.children[1].children.length > 0) {
-      p.children[1].children[0].children[1].toType(a)
+      const boundNode = p.children[1].children[0].children[1]
+      const bound = boundNode.toType(innerA)
+      const base = bound instanceof ArkInstantiatedType ? bound.baseType : bound
+      if (base instanceof ArkTraitType) {
+        typeVar.bounds = [bound]
+      } else if (base !== ArkUnknownType) {
+        a.errors.push(new ArkCompilerError(
+          `The bound of type parameter ${name} must be a trait`,
+          boundNode.source,
+        ))
+      }
     }
-    typeVars.set(name, new ArkTypeVar(undefined, name))
+    typeVars.set(name, typeVar)
   }
   checkParamList(paramList.map((p) => p.children[0].sourceString), typeParams.source)
-  return {...a, typeVars}
+  return innerA
 }
 
 function compileFnType(
@@ -626,7 +638,7 @@ semantics.addOperation<ArkType>('toType(a)', {
       if (args === undefined) {
         return new ArkInstantiatedType(
           basicTy,
-          basicTy.typeParameters.map(() => new ArkTypeVar()),
+          basicTy.typeParameters.map((param) => new ArkTypeVar(undefined, param.name)),
         )
       }
       if (args.length !== basicTy.typeParameters.length) {
