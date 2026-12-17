@@ -38,7 +38,7 @@ import {
   ArkUndefined, ArkCallable,
 } from '../data.js'
 import {
-  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType,
+  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType,
 } from '../type.js'
 import {type ArkExp} from '../code.js'
 import {debug} from '../util.js'
@@ -50,7 +50,11 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 class JsRuntimeError extends Error {}
 
-function typeToJs(ty: ArkType) {
+function typeToJs(ty: ArkType): string {
+  // FIXME: Generics: the type arguments are lost.
+  if (ty instanceof ArkInstantiatedType) {
+    return typeToJs(ty.baseType)
+  }
   switch (ty) {
     case ArkUnknownType:
       return 'ArkUnknownType'

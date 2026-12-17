@@ -9,7 +9,7 @@ import {
 import {
   ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
-  ArkMemberType,
+  ArkMemberType, ArkTypeVar, ArkInstantiatedType,
 } from './type.js'
 import {FsMap} from './fsmap.js'
 import programVersion from '../version.js'
@@ -387,16 +387,18 @@ export class NativeStruct extends ArkAbstractStructBase {
   }
 }
 
-export const ArkListTraitType = new ArkTraitType('List')
+// The type parameter of List: the type of its elements.
+const ListElemType = new ArkTypeVar(undefined, 'T')
+export const ArkListTraitType = new ArkTraitType('List', new Map(), new Set(), [ListElemType])
 ArkListTraitType.methods = new Map([
   ['len', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType))],
-  ['set', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ArkAnyType)], ArkListTraitType))],
-  ['push', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ArkAnyType)], ArkListTraitType))],
-  ['pop', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkListTraitType))],
-  ['slice', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkListTraitType))],
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkAnyType)))],
-  ['sorted', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkListTraitType))],
+  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
+  ['set', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
+  ['push', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
+  ['pop', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
+  ['slice', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
+  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ListElemType)))],
+  ['sorted', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
   ['join', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType))],
 ])
@@ -458,21 +460,27 @@ export class ArkList extends ArkStructBase {
 ArkStringVal.addMethods([
   ['split', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType, (thisVal: ArkStringVal, sep: ArkStringVal) => new ArkList(thisVal.val.split(sep.val).map((s) => ArkString(s))))],
 ])
-ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType)))
+ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType]))))
 
-export const ArkMapTraitType = new ArkTraitType('Map')
+// The type parameters of Map: the types of its keys and values.
+const MapKeyType = new ArkTypeVar(undefined, 'K')
+const MapValueType = new ArkTypeVar(undefined, 'V')
+export const ArkMapTraitType = new ArkTraitType('Map', new Map(), new Set(), [MapKeyType, MapValueType])
 ArkMapTraitType.methods = new Map([
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkAnyType)], ArkAnyType))],
+  // FIXME: `get' returns null for a missing key, so its type should be
+  // Union<V, Null>.
+  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], MapValueType))],
   ['set', new ArkMethodType(new ArkFnType(
     false,
-    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkAnyType), new ArkTypedId('val', ArkAnyType)],
-    ArkMapTraitType,
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType), new ArkTypedId('val', MapValueType)],
+    ArkSelfType,
   ))],
-  ['delete', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkAnyType)], ArkMapTraitType))],
-  ['has', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkAnyType)], ArkBooleanTraitType))],
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkAnyType)))],
-  ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkAnyType)))],
-  ['values', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkAnyType)))],
+  ['delete', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkSelfType))],
+  ['has', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkBooleanTraitType))],
+  // FIXME: the entries are [key, value] pairs, which need tuple types.
+  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, new ArkInstantiatedType(ArkListTraitType, [ArkAnyType]))))],
+  ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, MapKeyType)))],
+  ['values', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, MapValueType)))],
 ])
 ArkMapTraitType.superTraits = new Set([ArkStructTraitType])
 

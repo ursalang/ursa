@@ -10,6 +10,7 @@ import {
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
+  ArkInstantiatedType,
 } from './type.js'
 import {
   ArkExp, ArkSequence,
@@ -20,7 +21,11 @@ import {
 } from './code.js'
 import {debug} from './util.js'
 
-function typeToStr(ty: ArkType) {
+function typeToStr(ty: ArkType): string {
+  // FIXME: Generics: the type arguments are lost.
+  if (ty instanceof ArkInstantiatedType) {
+    return typeToStr(ty.baseType)
+  }
   switch (ty) {
     case ArkUnknownType:
       return 'Unknown'

@@ -16,6 +16,7 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
+  ArkInstantiatedType, isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -612,21 +613,38 @@ semantics.addOperation<ArkType>('toType(a)', {
       this.args.a.errors.push(new ArkCompilerError('Bad type', ident.source))
       return ArkUnknownType
     }
-    if (basicTy instanceof ArkUnionType && typeArgs.children.length > 0) {
-      return new ArkUnionType(new Set(
-        typeArgs.children[0].children[1].asIteration().children.map(
-          (child) => child.toType(this.args.a),
-        ),
+    const args = typeArgs.children.length > 0
+      ? typeArgs.children[0].children[1].asIteration().children.map(
+        (child) => child.toType(this.args.a),
+      )
+      : undefined
+    if (basicTy instanceof ArkUnionType && args !== undefined) {
+      return new ArkUnionType(new Set(args))
+    }
+    if (isGeneric(basicTy)) {
+      // The type arguments of a generic type that has none are inferred.
+      if (args === undefined) {
+        return new ArkInstantiatedType(
+          basicTy,
+          basicTy.typeParameters.map(() => new ArkTypeVar()),
+        )
+      }
+      if (args.length !== basicTy.typeParameters.length) {
+        this.args.a.errors.push(new ArkCompilerError(
+          `${ident.sourceString} takes ${basicTy.typeParameters.length} type argument${basicTy.typeParameters.length === 1 ? '' : 's'}, but was given ${args.length}`,
+          typeArgs.source,
+        ))
+        return ArkUnknownType
+      }
+      return new ArkInstantiatedType(basicTy, args)
+    }
+    if (args !== undefined) {
+      this.args.a.errors.push(new ArkCompilerError(
+        `${ident.sourceString} does not take type arguments`,
+        typeArgs.source,
       ))
     }
-    // TODO
-    // let paramTypes: ArkType[] = []
-    // if (typeArgs.children.length > 0) {
-    //   paramTypes = typeArgs.children[0].children[1].asIteration().children.map(
-    //     (child) => child.toType(this.args.a),
-    //   )
-    // }
-    return basicTy // TODO: use parameter types
+    return basicTy
   },
 
   FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {

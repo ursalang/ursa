@@ -24,6 +24,15 @@
 // * When the value of an `if` is used, its branches must have the same
 //   type, and an `if` without an `else` has type `Union<T, Null>`. When
 //   the value is discarded, the branches may have different types.
+// * Generic types such as `List<T>` and `Map<K, V>` are instantiated
+//   types: a generic base type with a type environment that maps its type
+//   parameters to type arguments. When a method of an instantiated type is
+//   used, its type parameters are replaced by their arguments. A generic
+//   type with no type arguments, such as the type of a list made at run
+//   time, has `Any` for each of them.
+// * The elements of a list literal, and the keys and the values of a map
+//   literal, must all have the same type; if they do not, that type is
+//   `Any`.
 
 import {type Interval} from 'ohm-js'
 
@@ -35,15 +44,29 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBooleanTraitType, ArkNullTraitType, ArkStructBase, ArkStructTraitType, ArkTypedId,
-  globalTypes,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType, ArkStructBase,
+  ArkStructTraitType, ArkTypedId, globalTypes,
 } from './data.js'
 import {
-  typeName, prune,
+  typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
+  ArkInstantiatedType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
+
+// The corresponding type arguments of two instances of the same generic
+// type.
+function typeArgumentPairs(
+  t1: ArkInstantiatedType,
+  t2: ArkInstantiatedType,
+): [ArkType, ArkType][] {
+  const pairs: [ArkType, ArkType][] = []
+  for (const [param, ty] of t1.typeArguments) {
+    pairs.push([ty, t2.typeArguments.get(param)!])
+  }
+  return pairs
+}
 
 // Structural type equality, without unification. Distinct type variables
 // are different types.
@@ -83,6 +106,21 @@ export function typeEquals(
     }
     return true
   }
+  if (t1 instanceof ArkInstantiatedType && t2 instanceof ArkInstantiatedType) {
+    if (t1.baseType !== t2.baseType) {
+      return false
+    }
+    return typeArgumentPairs(t1, t2).every(
+      ([ty1, ty2]) => typeEquals(ty1, ty2, sourceLoc, selfType),
+    )
+  }
+  // A generic type without type arguments matches any instance of it.
+  if (t1 instanceof ArkInstantiatedType && t1.baseType === t2) {
+    return true
+  }
+  if (t2 instanceof ArkInstantiatedType && t2.baseType === t1) {
+    return true
+  }
   if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
     // Each union's members must all match some member of the other.
     const subset = (u1: ArkUnionType, u2: ArkUnionType) => [...u1.types].every(
@@ -119,6 +157,12 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
   if (ty instanceof ArkUnionType) {
     return new ArkUnionType(new Set([...ty.types].map((t) => mapType(t, f))))
   }
+  if (ty instanceof ArkInstantiatedType) {
+    return new ArkInstantiatedType(
+      ty.baseType,
+      [...ty.typeArguments.values()].map((t) => mapType(t, f)),
+    )
+  }
   return ty
 }
 
@@ -132,12 +176,33 @@ function forEachTypeVar(ty_: ArkType, f: (v: ArkTypeVar) => void) {
     forEachTypeVar(ty.returnType, f)
   } else if (ty instanceof ArkUnionType) {
     ty.types.forEach((t) => forEachTypeVar(t, f))
+  } else if (ty instanceof ArkInstantiatedType) {
+    ty.typeArguments.forEach((t) => forEachTypeVar(t, f))
   }
 }
 
-// Substitute the type of the receiver for Self in a method type.
-function substSelf(ty: ArkFnType, selfType: ArkType): ArkFnType {
-  return mapType(ty, (t) => (t === ArkSelfType ? selfType : undefined)) as ArkFnType
+// The type environment of a struct or trait type: the arguments of its type
+// parameters. A generic type without type arguments has Any for each.
+function typeEnvironment(ty: ArkType): Map<ArkTypeVar, ArkType> {
+  if (ty instanceof ArkInstantiatedType) {
+    return ty.typeArguments
+  }
+  if (isGeneric(ty)) {
+    return new Map(ty.typeParameters.map((p) => [p, ArkAnyType]))
+  }
+  return new Map()
+}
+
+// Substitute the type of the receiver for Self, and the receiver's type
+// arguments for its type parameters, in the type of a method or member.
+function substSelf<T extends ArkType>(ty: T, selfType: ArkType): T {
+  const env = typeEnvironment(selfType)
+  return mapType(ty, (t) => {
+    if (t === ArkSelfType) {
+      return selfType
+    }
+    return t instanceof ArkTypeVar ? env.get(t) : undefined
+  }) as T
 }
 
 // All the traits we know about, other than Struct, whose methods every
@@ -188,12 +253,55 @@ class TypeChecker {
 
   traits = knownTraits()
 
+  // While not undefined, a record of the changes made to type variables,
+  // so that they can be undone.
+  trail: {v: ArkTypeVar, instance: ArkType | undefined, level: number | undefined}[]
+    | undefined = undefined
+
   error(message: string, sourceLoc?: Interval) {
     this.errors.push(new ArkCompilerError(message, sourceLoc))
   }
 
   newVar(): ArkTypeVar {
     return new ArkTypeVar(this.level)
+  }
+
+  // Record the state of a type variable before changing it.
+  save(v: ArkTypeVar) {
+    this.trail?.push({v, instance: v.instance, level: v.level})
+  }
+
+  // Run `f`, which unifies types and returns whether it succeeded; if it
+  // fails, undo its changes to type variables.
+  tryUnifying(f: () => boolean): boolean {
+    const outerTrail = this.trail
+    this.trail = []
+    const ok = f()
+    if (!ok) {
+      for (const {v, instance, level} of this.trail.reverse()) {
+        v.instance = instance
+        v.level = level
+      }
+    } else if (outerTrail !== undefined) {
+      outerTrail.push(...this.trail)
+    }
+    this.trail = outerTrail
+    return ok
+  }
+
+  // Find the common type of the elements of a list literal, or of the keys
+  // or values of a map literal: Any if they do not all have the same type.
+  elementType(types: ArkType[]): ArkType {
+    const elemType = this.newVar()
+    const ok = this.tryUnifying(
+      () => types.every((ty) => this.unify(elemType, ty)),
+    )
+    return ok ? elemType : ArkAnyType
+  }
+
+  // An instance of a generic type whose type arguments are to be inferred.
+  freshInstance(ty: ArkStructType | ArkTraitType): ArkInstantiatedType {
+    return new ArkInstantiatedType(ty, ty.typeParameters.map(() => this.newVar()))
   }
 
   // Give a level to type variables made by the compiler, which have none.
@@ -212,6 +320,7 @@ class TypeChecker {
       if (w === v) {
         occurs = true
       } else if (w.level === undefined || w.level > v.level!) {
+        this.save(w)
         w.level = v.level
       }
     })
@@ -222,6 +331,7 @@ class TypeChecker {
     if (ty === ArkNonterminatingType) {
       return true // Nonterminating does not constrain v.
     }
+    this.save(v)
     v.level ??= this.level
     if (this.occursAndAdjustLevels(v, ty)) {
       return false
@@ -258,6 +368,22 @@ class TypeChecker {
         }
       }
       return ok
+    }
+    if (t1 instanceof ArkInstantiatedType && t2 instanceof ArkInstantiatedType) {
+      if (t1.baseType !== t2.baseType) {
+        return false
+      }
+      let ok = true
+      for (const [ty1, ty2] of typeArgumentPairs(t1, t2)) {
+        ok = this.unify(ty1, ty2) && ok
+      }
+      return ok
+    }
+    // A generic type without type arguments has Any for each of them, so
+    // it unifies with any instance of the type.
+    if ((t1 instanceof ArkInstantiatedType && t1.baseType === t2)
+      || (t2 instanceof ArkInstantiatedType && t2.baseType === t1)) {
+      return true
     }
     if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
       // FIXME: unify unions irrespective of the order of their members.
@@ -334,9 +460,19 @@ class TypeChecker {
     if (isDynamic(receiver) || receiver === ArkNonterminatingType) {
       return ArkAnyType // Can't assume anything about Any values
     }
+    // Any value may be compared with null, as values such as the results
+    // of iterators and of Map.get may be null.
+    // FIXME: give such values types of the form Union<T, Null>, and narrow
+    // them.
+    if ((exp.prop === 'equals' || exp.prop === 'notEquals') && argTypes.length === 1
+      && (receiver === ArkNullTraitType || prune(argTypes[0]) === ArkNullTraitType)) {
+      return ArkBooleanTraitType
+    }
     const universalMethod = ArkStructTraitType.getMethod(exp.prop)
-    if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType) {
-      const method = receiver.getMethod(exp.prop)
+    if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType
+      || receiver instanceof ArkInstantiatedType) {
+      const baseType = receiver instanceof ArkInstantiatedType ? receiver.baseType : receiver
+      const method = baseType.getMethod(exp.prop)
       if (method === undefined) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
@@ -371,13 +507,14 @@ class TypeChecker {
       }
       return member.type
     }
-    if (objType instanceof ArkStructType) {
-      const member = objType.members.get(exp.prop)
+    const structType = objType instanceof ArkInstantiatedType ? objType.baseType : objType
+    if (structType instanceof ArkStructType) {
+      const member = structType.members.get(exp.prop)
       if (member === undefined) {
         this.error(`Invalid property \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
       }
-      return member.type
+      return substSelf(member.type, objType)
     }
     if (objType instanceof ArkTypeVar) {
       const result = this.newVar()
@@ -406,7 +543,8 @@ class TypeChecker {
         const prop = d.exp.prop
         const traits = [...this.traits].filter((t) => t.methods.has(prop))
         if (traits.length === 1) {
-          this.unify(d.receiver, traits[0])
+          const trait = traits[0]
+          this.unify(d.receiver, isGeneric(trait) ? this.freshInstance(trait) : trait)
           return true
         }
       }
@@ -554,16 +692,19 @@ class TypeChecker {
       }
       return exp.type
     } else if (exp instanceof ArkListLiteral) {
-      for (const v of exp.list) {
-        this.infer(v)
-      }
-      return exp.type
+      const elemType = this.elementType(exp.list.map((v) => this.infer(v)))
+      return new ArkInstantiatedType(ArkListTraitType, [elemType])
     } else if (exp instanceof ArkMapLiteral) {
+      const keyTypes = []
+      const valueTypes = []
       for (const [k, v] of exp.map) {
-        this.infer(k)
-        this.infer(v)
+        keyTypes.push(this.infer(k))
+        valueTypes.push(this.infer(v))
       }
-      return exp.type
+      return new ArkInstantiatedType(
+        ArkMapTraitType,
+        [this.elementType(keyTypes), this.elementType(valueTypes)],
+      )
     } else if (exp instanceof ArkLet) {
       const outerLevel = this.level
       this.level += 1

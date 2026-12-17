@@ -1,4 +1,4 @@
-let newAccums = fn(): List<fn(x: Num): Null> {
+let newAccums = fn(): List<fn(x: Num): Num> {
   var tot = 0
   let l = [
     fn(x: Num): Num {

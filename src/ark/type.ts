@@ -2,8 +2,6 @@
 // © Reuben Thomas 2025
 // Released under the MIT license.
 
-import assert from 'assert'
-
 import {type ArkTypedId} from './data.js'
 import {
   debug,
@@ -62,7 +60,7 @@ export class ArkStructType {
     // public superType: ArkStructType,
     public members: Map<string, ArkMemberType>,
     public traits: Set<ArkTraitType> = new Set(),
-    public typeParameters: Set<ArkTypeVariable> = new Set(),
+    public typeParameters: ArkTypeVar[] = [],
   ) {}
 
   public getMethod(name: string): ArkMethodType | undefined {
@@ -88,7 +86,7 @@ export class ArkTraitType {
     public name: string,
     public methods: Map<string, ArkMethodType> = new Map(),
     public superTraits: Set<ArkTraitType> = new Set(),
-    public typeParameters: Set<ArkTypeVariable> = new Set(),
+    public typeParameters: ArkTypeVar[] = [],
   ) {}
 
   public getMethod(name: string): ArkMethodType | undefined {
@@ -106,15 +104,32 @@ export class ArkTraitType {
   }
 }
 
-class ArkInstantiatedType {
+// A generic struct or trait type applied to type arguments, such as
+// `List<Num>`. `typeArguments` is the type environment of the instance: it
+// maps each of the base type's type parameters to its argument. The
+// parameters are type variables that appear in the types of the base type's
+// members and methods; they are never bound, but are replaced by the
+// arguments when a member or method of the instance is used.
+export class ArkInstantiatedType {
+  public typeArguments: Map<ArkTypeVar, ArkType>
+
   constructor(
-    public baseType: ArkStructType | ArkTraitType | ArkFnType,
-    public typeArguments: Map<string, ArkType> = new Map(),
+    public baseType: ArkStructType | ArkTraitType,
+    typeArguments: ArkType[],
   ) {
-    for (const ty of baseType.typeParameters) {
-      assert(typeArguments.get(ty))
+    if (typeArguments.length !== baseType.typeParameters.length) {
+      throw new Error(`wrong number of type arguments for ${baseType.name}`)
     }
+    this.typeArguments = new Map(
+      baseType.typeParameters.map((param, i) => [param, typeArguments[i]]),
+    )
   }
+}
+
+// Whether a type is generic, that is, has type parameters.
+export function isGeneric(ty: ArkType): ty is ArkStructType | ArkTraitType {
+  return (ty instanceof ArkStructType || ty instanceof ArkTraitType)
+    && ty.typeParameters.length > 0
 }
 
 // FIXME: just a trait with one method, 'call'
@@ -150,7 +165,8 @@ export function typeName(ty_: ArkType): string {
     const params = ty.params === undefined ? '...' : types.join(', ')
     return `fn (${params}): ${typeName(ty.returnType)}`
   } else if (ty instanceof ArkInstantiatedType) {
-    return 'FIXME: generics'
+    const args = [...ty.typeArguments.values()].map(typeName)
+    return `${ty.baseType.name}<${args.join(', ')}>`
   } else { // ArkUnionType
     const types = []
     for (const t of ty.types) {

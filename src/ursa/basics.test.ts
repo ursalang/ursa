@@ -209,6 +209,87 @@ testGroup('Type inference', [
   ['let g = gen(n) { var i = 0; loop { if i == n {return null}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
 ])
 
+testGroup('Generic types', [
+  ['[1, 2].get(0) + 1', 2, ArkNumberTraitType],
+  ['{"a": 1}.get("a") + 1', 2, ArkNumberTraitType],
+  ['let l = []; l.push("a"); l.get(0)', 'a', ArkStringTraitType],
+  ['let m = {}; m.set("a", 1); m.get("a") + 1', 2, ArkNumberTraitType],
+  ['let f = fn(l: List<Num>) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
+  ['let first = fn<T>(l: List<T>): T {l.get(0)}; first([1]); first(["a"])', 'a', ArkStringTraitType],
+  ['let f = fn(l) {l.push(1)}; f([]).get(0) + 1', 2, ArkNumberTraitType],
+  ['"a b".split(" ").get(1)', 'b', ArkStringTraitType],
+  ['var t = 0; for x in [1, 2].iter() { t := t + x }; t', 3, ArkNumberTraitType],
+  ['var t = 0; for v in {"a": 1, "b": 2}.values() { t := t + v }; t', 3, ArkNumberTraitType],
+  ['let m = {"a": [1]}; m.get("a").push(2); m.get("a").len()', 2, ArkNumberTraitType],
+  ['[1, "a"]', [1, 'a'], ArkListTraitType],
+])
+
+test('Inferred generic types', (t) => {
+  t.is(typeName(compile('[1, 2]').type), 'List<Num>')
+  t.is(typeName(compile('[[], [1]]').type), 'List<List<Num>>')
+  t.is(typeName(compile('{"a": 1}').type), 'Map<Str, Num>')
+  t.is(typeName(compile('[1, "a"]').type), 'List<Any>')
+  t.is(typeName(compile('{"a": 1, 3: 4}').type), 'Map<Any, Num>')
+  t.is(typeName(compile('let f = fn(l) {l.push(1)}; f').type), 'fn (List<Num>): List<Num>')
+  t.is(typeName(compile('let f = fn(l: List) {l.get(0) + 1}; f').type), 'fn (List<Num>): Num')
+  t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f').type), 'fn (Any): List<Any>')
+})
+
+test('Wrong element type for List', (t) => {
+  const error = t.throws(() => compile('let l = [1]; l.push("a")'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 21:
+> 1 | let l = [1]; l.push("a")
+                          ^~~
+
+Expecting Num found Str`)
+})
+
+test('Wrong key type for Map', (t) => {
+  const error = t.throws(() => compile('let m = {}; m.set("a", 1); m.set(1, 2)'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 34:
+> 1 | let m = {}; m.set("a", 1); m.set(1, 2)
+                                       ^
+
+Expecting Str found Num`)
+})
+
+test('Wrong List type in function call', (t) => {
+  const error = t.throws(() => compile('let f = fn(l: List<Num>) {l.len()}; f(["a"])'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 39:
+> 1 | let f = fn(l: List<Num>) {l.len()}; f(["a"])
+                                            ^~~~~
+
+Expecting List<Num> found List<Str>`)
+})
+
+test('Wrong number of type arguments', (t) => {
+  const error = t.throws(() => compile('fn(l: List<Num, Str>) {l.len()}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 11:
+> 1 | fn(l: List<Num, Str>) {l.len()}
+                ^~~~~~~~~~
+
+List takes 1 type argument, but was given 2`)
+})
+
+test('Type arguments for non-generic type', (t) => {
+  const error = t.throws(() => compile('fn(x: Num<Str>) {x + 1}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 10:
+> 1 | fn(x: Num<Str>) {x + 1}
+               ^~~~~
+
+Num does not take type arguments`)
+})
+
 test('Inferred function types', (t) => {
   t.is(typeName(compile('let add = fn(a, b) {a + b}; add').type), 'fn (Num, Num): Num')
   t.is(typeName(compile('let f = fn(x) {x(3) + 1}; f').type), 'fn (fn (Num): Num): Num')
