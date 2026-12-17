@@ -216,6 +216,7 @@ testGroup('Generic types', [
   ['let m = {}; m.set("a", 1); m.get("a") + 1', 2, ArkNumberTraitType],
   ['let f = fn(l: List<Num>) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
   ['let first = fn<T>(l: List<T>): T {l.get(0)}; first([1]); first(["a"])', 'a', ArkStringTraitType],
+  ['let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth(["a", "b"], 1)', 'b', ArkStringTraitType],
   ['let f = fn(l) {l.push(1)}; f([]).get(0) + 1', 2, ArkNumberTraitType],
   ['"a b".split(" ").get(1)', 'b', ArkStringTraitType],
   ['var t = 0; for x in [1, 2].iter() { t := t + x }; t', 3, ArkNumberTraitType],
@@ -351,6 +352,28 @@ Line 1, col 9:
               ^~
 
 Cannot infer the type of this expression`)
+})
+
+test('Uninferrable type argument of a polymorphic call is an error', (t) => {
+  const error = t.throws(() => compile('let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth([], 0)'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 56:
+> 1 | let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth([], 0)
+                                                             ^~
+
+Cannot infer the type of this expression`)
+})
+
+test('Any in the body of a let is reported once', (t) => {
+  const error = t.throws(() => compile('let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth([1, "a"], 0)'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 56:
+> 1 | let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth([1, "a"], 0)
+                                                             ^~~~~~~~
+
+List elements have different types`)
 })
 
 test('Uninferrable method receiver is an error', (t) => {

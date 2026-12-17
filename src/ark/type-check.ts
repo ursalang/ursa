@@ -322,8 +322,8 @@ class TypeChecker {
   // Why the last attempt to bind a type variable with bounds failed.
   boundFailure: string | undefined
 
-  // Type variables of polymorphic functions: generalized variables and
-  // their instances.
+  // Type variables of polymorphic functions: the generalized variables. (An
+  // instance of one that remains unbound is an uninferred type.)
   polymorphic = new Set<ArkTypeVar>()
 
   // Expressions whose value is discarded.
@@ -538,7 +538,6 @@ class TypeChecker {
       if (t instanceof ArkTypeVar && vars.has(t)) {
         if (!fresh.has(t)) {
           const v = new ArkTypeVar(this.level, t.name)
-          this.polymorphic.add(v)
           fresh.set(t, v)
           // The bounds may refer to generalized variables too.
           v.bounds = t.bounds.map((b) => mapType(b, freshen))
@@ -994,7 +993,11 @@ class TypeChecker {
       // with the same source location is an inner one.
       const hasInner = found.some((other, j) => j !== i && within(other.exp.sourceLoc!, loc)
         && (j < i || size(other.exp.sourceLoc!) < size(loc)))
-      if (!hasInner && !(exp instanceof ArkNamedLoc) && !reported.has(exp)) {
+      // A variable's type, and the type of a `let` or sequence, which is that
+      // of its body or last expression, come from elsewhere.
+      const passedOn = exp instanceof ArkNamedLoc || exp instanceof ArkLet
+        || exp instanceof ArkSequence
+      if (!hasInner && !passedOn && !reported.has(exp)) {
         reported.add(exp)
         const reason = this.anyReasons.get(exp)
         if (reason !== '') {
