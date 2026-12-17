@@ -180,13 +180,19 @@ function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserA
 function compileFnType(
   a: ParserArgs,
   fn: ParserNode,
+  typeParams: ParserIterationNode,
   params: ParserNode,
   typeAnnotation: ParserIterationNode,
 ): ArkFnType {
   const parsedParams = params.asIteration().children.map((p) => p.toParam(a))
   checkParamList(parsedParams.map((p) => p.name), params.source)
   const returnType = maybeType(a, typeAnnotation)
-  return new ArkFnType(fn.ctorName === 'gen', parsedParams, returnType)
+  const typeVars = typeParams.children.length === 0
+    ? []
+    : typeParams.children[0].children[1].asIteration().children.map(
+      (p) => a.typeVars!.get(p.children[0].sourceString)!,
+    )
+  return new ArkFnType(fn.ctorName === 'gen', parsedParams, returnType, typeVars)
 }
 
 function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
@@ -376,7 +382,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   Fn(ty, body) {
     const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = ty.children
     const a = withTypeParams(this.args.a, typeParams)
-    const fnType = compileFnType(a, fnKeyword, params, typeAnnotation)
+    const fnType = compileFnType(a, fnKeyword, typeParams, params, typeAnnotation)
     const innerEnv = this.args.a.env.pushFrame(
       new Frame(fnType.params!.map((p) => new Location(p.name, p.type, false)), []),
     )
@@ -389,12 +395,14 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       new ArkExp(),
       this.source,
     )
+    fn.type.typeParameters = fnType.typeParameters
     fn.body = body.toExp({
       env: innerEnv,
       outerLoop: undefined,
       outerFn: fn,
       inGenerator: fnType.isGenerator,
       typeVars: a.typeVars,
+      relaxed: this.args.a.relaxed,
       errors: this.args.a.errors,
     })
     fn.capturedVars = innerEnv.top().captures.map(
@@ -625,7 +633,7 @@ semantics.addOperation<ArkType>('toType(a)', {
     }
     const basicTy = globalTypes.get(ident.sourceString)
     if (basicTy === undefined) {
-      this.args.a.errors.push(new ArkCompilerError('Bad type', ident.source))
+      this.args.a.errors.push(new ArkCompilerError(`Bad type \`${ident.sourceString}'`, ident.source))
       return ArkUnknownType
     }
     if (basicTy === ArkAnyType && !this.args.a.relaxed) {
@@ -666,7 +674,7 @@ semantics.addOperation<ArkType>('toType(a)', {
   },
 
   FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {
-    return compileFnType(withTypeParams(this.args.a, typeParams), fn, params, typeAnnotation)
+    return compileFnType(withTypeParams(this.args.a, typeParams), fn, typeParams, params, typeAnnotation)
   },
 })
 

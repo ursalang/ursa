@@ -303,8 +303,25 @@ test('Inferred generic types', (t) => {
   t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f', undefined, undefined, relaxed).type), 'fn (Any): List<Any>')
 })
 
+test('Type parameters in function types', (t) => {
+  t.is(typeName(compile('let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth').type), 'fn<T> (List<T>, Num): T')
+  t.is(typeName(compile('fn<T, U>(x: T, y: U): T {x}').type), 'fn<T, U> (T, U): T')
+})
+
+test('Bad type', (t) => {
+  const error = t.throws(() => compile('fn(x: Foo): Num {1}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 7:
+> 1 | fn(x: Foo): Num {1}
+            ^~~
+
+Bad type \`Foo'`)
+})
+
 test('Any is allowed in relaxed mode', (t) => {
   const relaxed = {relaxed: true}
+  t.notThrows(() => compile('fn(): Num { let f = fn(x: Any): Num {1}; f(1) }', undefined, undefined, relaxed))
   t.notThrows(() => compile('JSON.parse("1") + 2', undefined, undefined, relaxed))
   t.notThrows(() => compile('let f = fn(x: Any): Num {1}; f(2)', undefined, undefined, relaxed))
   t.notThrows(() => compile('let f = fn(l) {l.get(0)}; f', undefined, undefined, relaxed))

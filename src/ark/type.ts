@@ -143,7 +143,9 @@ export class ArkFnType {
     public isGenerator: boolean,
     public params: ArkTypedId[] | undefined,
     public returnType: ArkType,
-    public typeParameters: Set<string> = new Set(),
+    // The type variables bound by the function's type parameters, as in
+    // `fn<T>`.
+    public typeParameters: ArkTypeVar[] = [],
   ) {}
 }
 
@@ -166,9 +168,11 @@ export function typeName(ty_: ArkType): string {
     for (const t of ty.params ?? []) {
       types.push(typeName(t.type))
     }
-    // FIXME: Generics
     const params = ty.params === undefined ? '...' : types.join(', ')
-    return `fn (${params}): ${typeName(ty.returnType)}`
+    const typeParams = ty.typeParameters.length === 0
+      ? ''
+      : `<${ty.typeParameters.map(typeName).join(', ')}>`
+    return `fn${typeParams} (${params}): ${typeName(ty.returnType)}`
   } else if (ty instanceof ArkInstantiatedType) {
     const args = [...ty.typeArguments.values()].map(typeName)
     return `${ty.baseType.name}<${args.join(', ')}>`

@@ -38,7 +38,7 @@ import {
   ArkUndefined, ArkCallable,
 } from '../data.js'
 import {
-  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType,
+  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
 } from '../type.js'
 import {type ArkExp} from '../code.js'
 import {debug} from '../util.js'
@@ -52,6 +52,10 @@ class JsRuntimeError extends Error {}
 
 function typeToJs(ty: ArkType): string {
   // FIXME: Generics: the type arguments are lost.
+  // Type variables of polymorphic functions are erased.
+  if (ty instanceof ArkTypeVar) {
+    return 'ArkAnyType'
+  }
   if (ty instanceof ArkInstantiatedType) {
     return typeToJs(ty.baseType)
   }

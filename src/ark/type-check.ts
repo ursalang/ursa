@@ -162,6 +162,9 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
       ty.isGenerator,
       ty.params?.map((p) => new ArkTypedId(p.name, mapType(p.type, f))),
       mapType(ty.returnType, f),
+      // Keep the type parameters that are still type variables.
+      ty.typeParameters.map((p) => prune(mapType(p, f)))
+        .filter((p) => p instanceof ArkTypeVar),
     )
   }
   if (ty instanceof ArkUnionType) {
@@ -1011,11 +1014,14 @@ class TypeChecker {
   }
 
   // Replace type variables by the types they stand for, and unbound type
-  // variables by Any, in the types of every expression and location.
+  // variables by Any, in the types of every expression and location. The
+  // type variables of polymorphic functions, those that are generalized or
+  // named by type parameters (and their instances), are kept.
   resolveTypes() {
+    const keep = (v: ArkTypeVar) => this.polymorphic.has(v) || v.name !== undefined
     const resolve = (ty: ArkType) => mapType(
       ty,
-      (t) => (t instanceof ArkTypeVar ? ArkAnyType : undefined),
+      (t) => (t instanceof ArkTypeVar && !keep(t) ? ArkAnyType : undefined),
     )
     const resolveParams = (params: ArkTypedId[] | undefined) => {
       params?.forEach((p) => {
