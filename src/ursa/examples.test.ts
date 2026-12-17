@@ -10,20 +10,18 @@ import tmp from 'tmp'
 import util from 'util'
 
 import {
-  ursaTest, ursaDirTest, ursaCommand, run,
+  ursaTest, ursaRelaxedTest, ursaRelaxedDirTest, ursaCommand, run,
 } from '../testutil.js'
 
 [
   ['Increment a variable in a loop', 'test/increment-variable-in-loop'],
   ['Sum ints from 1 to 10', 'test/sum-ints-from-1-to-10'],
   ['Call first-class function', 'test/first-class-function'],
-  ['Factorial (recurse with function argument)', 'test/fac-function-argument'],
   ['Factorial (recurse with let fn)', 'test/fac-fn-let'],
   ['Sum list (break result)', 'test/sum-list-break'],
   ['Sum list (return result)', 'test/sum-list-return'],
   ['Sum list (with iterator)', 'test/sum-list-iterator'],
   ['Sum list (with for)', 'test/sum-list-for'],
-  ['Sum map (with iterator)', 'test/sum-map-iterator'],
   ['Sum map (with for)', 'test/sum-map-for'],
   ['Sum map (with values iterator)', 'test/sum-map-values'],
   ['Get map keys as list', 'test/map-keys-to-list'],
@@ -32,23 +30,18 @@ import {
   ['Two closures', 'test/two-closures'],
   ['Two double closures', 'test/two-double-closures'],
   ['Mutated capture', 'test/mutated-capture'],
-  ['Test JSON', 'test/json'],
   ['Test mixed lets and exps', 'test/mixed-lets-and-exps'],
   ['Mutual recursion', 'test/mutual-recursion'],
   ['String with line continuation', 'test/string-line-continuation'],
   ['Literal string', 'test/literal-string'],
   ['Test I/O', 'test/print'],
-  ['use jslib.fs', 'test/use-jslib-fs'],
   ['Two sequential loops', 'test/two-sequential-loops'],
   ['else-if', 'test/else-if'],
-  ['yield', 'test/yield'],
   ['generator', 'test/generator'],
   ['launch', 'test/launch'],
 
   // Compiler error tests
   ['Test error on bad function call', 'test/bad-call'],
-  ['Test error on invalid method invocation', 'test/sum-map-iterator-invalid-method'],
-  ['Test error on invalid property access', 'test/sum-map-iterator-invalid-property'],
   ['Test error on assignment to non-lvalue', 'test/bad-assignment'],
   ['Test error on re-assignment with wrong type', 'test/bad-reassignment'],
   ["Test error on duplicate identifiers in 'let'", 'test/duplicate-let'],
@@ -59,7 +52,6 @@ import {
   ['Accumulator factory', 'rosettacode/Accumulator factory'],
   ['Ackermann function', 'rosettacode/Ackermann function'],
   ['Averages/Arithmetic mean', 'rosettacode/Averages-Arithmetic mean'],
-  ['Averages/Mode', 'rosettacode/Averages-Mode'],
   ['Averages/Root mean square', 'rosettacode/Averages-Root mean square'],
   // This program has an unbound variable
   // ['Conditional structures', 'rosettacode/Conditional structures'],
@@ -76,13 +68,30 @@ import {
   ['Man or boy test', 'rosettacode/Man or boy test'],
 ].map(([title, file]) => ursaTest(title, file))
 
+// Tests of programs that use Any, so need relaxed mode.
+// (Factorial (recurse with function argument) needs a recursive type; the
+// entries of a Map's iterator are List<Any>; yield's value is Any.)
+const relaxedTests = [
+  ['Factorial (recurse with function argument)', 'test/fac-function-argument'],
+  ['Sum map (with iterator)', 'test/sum-map-iterator'],
+  ['Test JSON', 'test/json'],
+  ['use jslib.fs', 'test/use-jslib-fs'],
+  ['yield', 'test/yield'],
+  ['Averages/Mode', 'rosettacode/Averages-Mode'],
+  ['Test error on invalid method invocation', 'test/sum-map-iterator-invalid-method'],
+  ['Test error on invalid property access', 'test/sum-map-iterator-invalid-property'],
+]
+for (const [title, file] of relaxedTests) {
+  ursaRelaxedTest(title, file)
+}
+
 // Tests with extra arguments
-ursaTest('Advent of Code 2023 day 25', 'test/advent-of-code-2023-day-25', ['./test/advent-of-code-2023-day-25-input.txt'])
-ursaTest('Find symbols in input', 'test/syms', ['./test/use-jslib-fs.ursa'])
-ursaDirTest('fs', 'test/fs', 'test/fs.result')
+ursaRelaxedTest('Advent of Code 2023 day 25', 'test/advent-of-code-2023-day-25', ['./test/advent-of-code-2023-day-25-input.txt'])
+ursaRelaxedTest('Find symbols in input', 'test/syms', ['./test/use-jslib-fs.ursa'])
+ursaRelaxedDirTest('fs', 'test/fs', 'test/fs.result')
 
 // Rosetta code examples with command-line arguments
-ursaTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt'])
+ursaRelaxedTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt'])
 
 // Test executable script generation
 test('Executable scripts', async (t) => {
@@ -90,6 +99,7 @@ test('Executable scripts', async (t) => {
     const tempExecFile = tmp.fileSync({discardDescriptor: true})
     t.teardown(() => tempExecFile.removeCallback())
     await execa(ursaCommand, [
+      '--relaxed',
       `--target=${target}`,
       'compile',
       '--executable',
@@ -104,7 +114,7 @@ test('Executable scripts', async (t) => {
 // Complex tests
 test('Web server', async (t) => {
   t.timeout(60000)
-  const proc = run(['./test/web-server.ursa'], {
+  const proc = run(['--relaxed', './test/web-server.ursa'], {
     buffer: false, stdout: 'pipe', stderr: 'inherit', detached: true, reject: false,
   })
   // Always kill the server, even if the test fails, and wait until it has

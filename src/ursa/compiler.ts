@@ -49,7 +49,15 @@ type ParserArgs = {
   inGenerator?: boolean
   // Type variables bound by the type parameters of enclosing functions.
   typeVars?: Map<string, ArkTypeVar>
+  // Whether Any is allowed.
+  relaxed?: boolean
   errors: ArkCompilerError[]
+}
+
+// Options for `compile`.
+type CompileOptions = {
+  // Allow types to involve Any.
+  relaxed?: boolean
 }
 
 type ParserNode = Node<ParserOperations>
@@ -410,16 +418,11 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     const innerEnv = this.args.a.env.push([iterLocation])
     const compiledIterator = iterator.toExp({...this.args.a, env: innerEnv})
     const loopEnv = innerEnv.push([iterVarLocation])
-    // The iterator returns null when it is finished, so the test for null
-    // refers to the loop variable through a location of type Any; the
-    // loop variable itself has the type of the iterator's other results.
+    // The iterator returns null when it is finished. The type checker
+    // allows any value to be compared with null, so the loop variable has
+    // the type of the iterator's other results.
     // FIXME: give the iterator the type Union<T, Null>, and narrow it.
-    const iterVarRef = symRef(loopEnv, iterVar) as ArkLocal
-    const compiledIterVar = new ArkLocal(
-      iterVarRef.index,
-      new Location(iterVar, ArkAnyType, false),
-    )
-    compiledIterVar.debug = iterVarRef.debug
+    const compiledIterVar = symRef(loopEnv, iterVar)
     const localsDepth = this.args.a.env.top().locals.length
     const loop = new ArkLoop(new ArkExp(), localsDepth + 1)
     const compiledForBody = body.toExp({...this.args.a, env: loopEnv, outerLoop: loop})
@@ -625,6 +628,9 @@ semantics.addOperation<ArkType>('toType(a)', {
       this.args.a.errors.push(new ArkCompilerError('Bad type', ident.source))
       return ArkUnknownType
     }
+    if (basicTy === ArkAnyType && !this.args.a.relaxed) {
+      this.args.a.errors.push(new ArkCompilerError('Any is only allowed in relaxed mode', ident.source))
+    }
     const args = typeArgs.children.length > 0
       ? typeArgs.children[0].children[1].asIteration().children.map(
         (child) => child.toType(this.args.a),
@@ -701,6 +707,7 @@ export function compile(
   expr: string,
   env: Environment = new Environment(),
   startRule?: string,
+  options: CompileOptions = {},
 ): ArkExp {
   const matchResult = grammar.match(expr, startRule)
   if (matchResult.failed()) {
@@ -708,14 +715,19 @@ export function compile(
   }
   const ast = semantics(matchResult)
   const args = {
-    env, outerLoop: undefined, outerFn: undefined, atSeqTop: true, errors: [] as ArkCompilerError[],
+    env,
+    outerLoop: undefined,
+    outerFn: undefined,
+    atSeqTop: true,
+    relaxed: options.relaxed,
+    errors: [] as ArkCompilerError[],
   }
   const exp = ast.toExp(args)
   if (args.errors.length > 0) {
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))
   }
   if (args.errors.length === 0) {
-    const typeErrors = typecheck(exp)
+    const typeErrors = typecheck(exp, options.relaxed)
     if (typeErrors.length > 0) {
       throw new ArkCompilerErrors(typeErrors.map((e) => e.message))
     }

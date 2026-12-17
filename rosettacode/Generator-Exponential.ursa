@@ -6,13 +6,13 @@ let count = gen(): Num {
     }
 }
 
-let powers = gen(m: Num): Any { // FIXME: return type should be Num
+let powers = gen(m: Num): Num {
     for n in count() {
         yield n ** m
     }
 }
 
-let filtered = gen(s1: Fn, s2: Fn): Any {
+let filtered = gen(s1: fn(): Num, s2: fn(): Num): Num {
     var v = s1()
     var f = s2()
     loop {

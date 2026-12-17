@@ -1,4 +1,4 @@
-let a = fn(k: Num, x1: Fn, x2: Fn, x3: Fn, x4: Fn, x5: Fn): Num {
+let a = fn(k: Num, x1: fn(): Num, x2: fn(): Num, x3: fn(): Num, x4: fn(): Num, x5: fn(): Num): Num {
   if k <= 0 {
     x4() + x5()
   } else {

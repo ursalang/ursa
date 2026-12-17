@@ -1,1 +1,1 @@
-let m = gen (): Any {}
+let m = gen (): Null {}

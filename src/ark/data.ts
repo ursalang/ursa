@@ -573,14 +573,25 @@ function writeString(str: string) {
   }
 }
 
+// Make the list of command-line arguments.
+export function argvList(args: string[]): ArkList {
+  const list = new ArkList(args.map((s) => ArkString(s)))
+  list.type = new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])
+  return list
+}
+
 export const globals = new Map<string, ArkVal>([
   // Placeholder (will be set at start-up).
-  ['argv', new ArkList([])],
+  ['argv', argvList([])],
 
   // Ursa's prelude (see also prelude.ursa).
   ['version', ArkString(programVersion)],
   ['debug', new NativeFn([new ArkTypedId('obj', ArkAnyType)], ArkNullTraitType, (obj) => {
     debug(obj)
+    return ArkNull()
+  })],
+  ['print', new NativeFn(undefined, ArkNullTraitType, (...args: ArkVal[]) => {
+    console.log(...args.map(toJs))
     return ArkNull()
   })],
   ['write', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkNullTraitType, (str: ArkStringVal) => {

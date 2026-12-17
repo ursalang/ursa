@@ -23,7 +23,7 @@ import {
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined,
 } from './data.js'
-import {type ArkType} from './type.js'
+import {type ArkType, ArkFnType} from './type.js'
 import {
   ArkCapture, ArkLocal, type ArkNamedLoc,
 } from './code.js'
@@ -98,7 +98,15 @@ class ArkFlatClosure extends ArkClosure {
     return evalFlat(new ArkState(this.body, new ArkFrame(locals, this.captures)))
   }
 }
-class ArkFlatGeneratorClosure extends ArkFlatClosure {}
+class ArkFlatGeneratorClosure extends ArkFlatClosure {
+  constructor(params: ArkTypedId[], returnType: ArkType, captures: ArkRef[], body: ArkInst) {
+    super(params, returnType, captures, body)
+    // Calling a generator function returns a generator, which returns the
+    // next value each time it is called. This is the type the compiler
+    // gives to generator functions: see ArkGenerator.
+    this.type = new ArkFnType(true, params, new ArkFnType(false, undefined, returnType))
+  }
+}
 
 function evalRef(frame: ArkFrame, lexp: ArkNamedLoc): ArkRef {
   if (lexp instanceof ArkLocal) {

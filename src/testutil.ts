@@ -81,7 +81,12 @@ export function testArkGroup(title: string, tests: [string, unknown, ArkType][])
 }
 
 export function testUrsaGroup(title: string, tests: [string, unknown, ArkType][]) {
-  return doTestGroup(title, ursaCompile, tests)
+  return doTestGroup(title, (expr) => ursaCompile(expr), tests)
+}
+
+// Test expressions that use Any, so need relaxed mode.
+export function testUrsaRelaxedGroup(title: string, tests: [string, unknown, ArkType][]) {
+  return doTestGroup(title, (expr) => ursaCompile(expr, undefined, undefined, {relaxed: true}), tests)
 }
 
 // The interpreter is able to underline the extent of an error location,
@@ -100,6 +105,7 @@ async function doCliTest(
   extraArgs?: string[],
   replInputBasename?: string,
   target: string = 'ark',
+  globalArgs: string[] = [],
 ) {
   const actualSourceBasename = replInputBasename ?? realSourceBasename ?? inputBasename
   const resultJsonFilename = `${actualSourceBasename}.result.json`
@@ -114,7 +120,7 @@ async function doCliTest(
     expectedStderr = fs.readFileSync(stderrFilename, {encoding: 'utf-8'})
   }
   const inputFile = `${realSourceBasename ?? inputBasename}.${syntax}`
-  const args = [`--syntax=${syntax}`, `--target=${target}`]
+  const args = [...globalArgs, `--syntax=${syntax}`, `--target=${target}`]
   let tempFile: tmp.FileResult
   if (inputBasename !== undefined) {
     tempFile = tmp.fileSync()
@@ -250,7 +256,8 @@ async function makeReformattedSource(
   return tempSourceName
 }
 
-const reformattingCliTest = test.macro(async (
+// `globalArgs` are given to Ursa before the command, as for `--relaxed`.
+const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   t: ExecutionContext,
   inputBasename?: string,
   extraArgs?: string[],
@@ -266,6 +273,7 @@ const reformattingCliTest = test.macro(async (
       extraArgs,
       replInputBasename,
       target,
+      globalArgs,
     )
   }
   if (!syntaxErrorExpected && inputBasename !== undefined) {
@@ -276,11 +284,13 @@ const reformattingCliTest = test.macro(async (
       await makeReformattedSource(t, inputBasename),
       extraArgs,
       replInputBasename,
+      undefined,
+      globalArgs,
     )
   }
 })
 
-const reformattingCliDirTest = test.macro(async (
+const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
   t: ExecutionContext,
   inputBasename: string | undefined,
   expectedDirPath: string,
@@ -301,6 +311,7 @@ const reformattingCliDirTest = test.macro(async (
           [tmpDirPath, ...extraArgs ?? []],
           replInputBasename,
           target,
+          globalArgs,
         )
       ),
     )
@@ -317,6 +328,8 @@ const reformattingCliDirTest = test.macro(async (
           await makeReformattedSource(t, inputBasename),
           [tmpDirPath, ...extraArgs ?? []],
           replInputBasename,
+          undefined,
+          globalArgs,
         )
       ),
     )
@@ -329,5 +342,8 @@ function mkTester<Args extends unknown[]>(macro: Macro<Args, unknown>) {
   }
 }
 
-export const ursaTest = mkTester(reformattingCliTest)
-export const ursaDirTest = mkTester(reformattingCliDirTest)
+export const ursaTest = mkTester(reformattingCliTest([]))
+
+// Tests of programs that need relaxed mode, as they use Any.
+export const ursaRelaxedTest = mkTester(reformattingCliTest(['--relaxed']))
+export const ursaRelaxedDirTest = mkTester(reformattingCliDirTest(['--relaxed']))

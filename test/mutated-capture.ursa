@@ -1,4 +1,4 @@
-let f = fn(initial: Num): Fn {
+let f = fn(initial: Num): fn(y: Num): Num {
   var state = 0
   let ret = fn(y: Num): Num {
     if (y != 0) { state := y }

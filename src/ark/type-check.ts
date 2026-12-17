@@ -33,6 +33,11 @@
 // * The elements of a list literal, and the keys and the values of a map
 //   literal, must all have the same type; if they do not, that type is
 //   `Any`.
+// * Unless the checker is in relaxed mode, no expression whose value is
+//   used may have a type that involves `Any`, or a type that cannot be
+//   inferred. Function types are not checked, as the results of calls
+//   are; so a function may accept arguments of any type. Type variables of polymorphic functions
+//   that remain unbound are not errors.
 // * A type parameter may have a trait bound, as in `fn<T: Num>`. A type
 //   variable with bounds may only be bound to a type that implements its
 //   bounds' traits, and methods of those traits may be invoked on values of
@@ -317,6 +322,16 @@ class TypeChecker {
   // Why the last attempt to bind a type variable with bounds failed.
   boundFailure: string | undefined
 
+  // Type variables of polymorphic functions: generalized variables and
+  // their instances.
+  polymorphic = new Set<ArkTypeVar>()
+
+  // Expressions whose value is discarded.
+  unused = new Set<ArkExp>()
+
+  // Why the checker gave some expressions the type Any.
+  anyReasons = new Map<ArkExp, string>()
+
   error(message: string, sourceLoc?: Interval) {
     this.errors.push(new ArkCompilerError(message, sourceLoc))
   }
@@ -361,6 +376,19 @@ class TypeChecker {
       () => types.every((ty) => this.unify(elemType, ty)),
     )
     return ok ? elemType : ArkAnyType
+  }
+
+  // Find the type of a list or map literal, recording why it involves Any
+  // if its elements, keys or values have different types.
+  literalType(exp: ArkExp, base: ArkTraitType, typeLists: [ArkType[], string][]): ArkType {
+    const args = typeLists.map(([types, what]) => {
+      const ty = this.elementType(types)
+      if (ty === ArkAnyType) {
+        this.anyReasons.set(exp, `${what} have different types`)
+      }
+      return ty
+    })
+    return new ArkInstantiatedType(base, args)
   }
 
   // An instance of a generic type whose type arguments are to be inferred.
@@ -498,6 +526,7 @@ class TypeChecker {
     forEachTypeVar(ty, (v) => {
       if (v.level === undefined || v.level > level) {
         vars.add(v)
+        this.polymorphic.add(v)
       }
     })
     return vars
@@ -509,6 +538,7 @@ class TypeChecker {
       if (t instanceof ArkTypeVar && vars.has(t)) {
         if (!fresh.has(t)) {
           const v = new ArkTypeVar(this.level, t.name)
+          this.polymorphic.add(v)
           fresh.set(t, v)
           // The bounds may refer to generalized variables too.
           v.bounds = t.bounds.map((b) => mapType(b, freshen))
@@ -698,7 +728,12 @@ class TypeChecker {
           const prop = d.exp.prop
           if ([...this.traits].every((t) => !t.methods.has(prop))) {
             this.error(`Invalid method \`${prop}'`, d.exp.sourceLoc)
+            this.anyReasons.set(d.exp, '')
+          } else {
+            this.anyReasons.set(d.exp, `Cannot infer the type of the object whose method \`${prop}' is called`)
           }
+        } else {
+          this.anyReasons.set(d.exp, `Cannot infer the type of the object whose property \`${d.exp.prop}' is used`)
         }
         this.unify(d.result, ArkAnyType)
       }
@@ -708,6 +743,9 @@ class TypeChecker {
   // Infer the type of `exp`. `used` is false when the value of `exp` is
   // discarded, as for a statement in the middle of a sequence.
   infer(exp: ArkExp, used = true): ArkType {
+    if (!used) {
+      this.unused.add(exp)
+    }
     const ty = this.doInfer(exp, used)
     exp.type = ty
     this.exps.push(exp)
@@ -803,8 +841,11 @@ class TypeChecker {
       }
       return exp.type
     } else if (exp instanceof ArkListLiteral) {
-      const elemType = this.elementType(exp.list.map((v) => this.infer(v)))
-      return new ArkInstantiatedType(ArkListTraitType, [elemType])
+      return this.literalType(
+        exp,
+        ArkListTraitType,
+        [[exp.list.map((v) => this.infer(v)), 'List elements']],
+      )
     } else if (exp instanceof ArkMapLiteral) {
       const keyTypes = []
       const valueTypes = []
@@ -812,9 +853,10 @@ class TypeChecker {
         keyTypes.push(this.infer(k))
         valueTypes.push(this.infer(v))
       }
-      return new ArkInstantiatedType(
+      return this.literalType(
+        exp,
         ArkMapTraitType,
-        [this.elementType(keyTypes), this.elementType(valueTypes)],
+        [[keyTypes, 'Map keys'], [valueTypes, 'Map values']],
       )
     } else if (exp instanceof ArkLet) {
       const outerLevel = this.level
@@ -904,6 +946,67 @@ class TypeChecker {
     return exp.type
   }
 
+  // How a type involves Any, other than in function types: 'any' if it
+  // contains Any, 'unknown' if it contains a type
+  // variable that is unbound and not polymorphic, or undefined if neither.
+  anyIn(ty_: ArkType): 'any' | 'unknown' | undefined {
+    const ty = prune(ty_)
+    if (ty === ArkAnyType) {
+      return 'any'
+    }
+    if (ty instanceof ArkTypeVar) {
+      return this.polymorphic.has(ty) ? undefined : 'unknown'
+    }
+    // A function's type is not checked: its result will be.
+    let types: ArkType[] = []
+    if (ty instanceof ArkInstantiatedType) {
+      types = [...ty.typeArguments.values()]
+    } else if (ty instanceof ArkUnionType) {
+      types = [...ty.types]
+    }
+    const kinds = types.map((t) => this.anyIn(t))
+    return kinds.includes('any') ? 'any' : kinds.find((k) => k !== undefined)
+  }
+
+  // Report used expressions whose types involve Any. To avoid reporting
+  // the consequences of an Any, report only the innermost such expressions,
+  // and not references to variables, whose types come from elsewhere.
+  checkForAny() {
+    const found: {exp: ArkExp, kind: 'any' | 'unknown'}[] = []
+    for (const exp of this.exps) {
+      const kind = this.anyIn(exp.type)
+      if (kind !== undefined && !this.unused.has(exp) && exp.sourceLoc !== undefined) {
+        found.push({exp, kind})
+      }
+    }
+    const within = (inner: Interval, outer: Interval) => inner.startIdx >= outer.startIdx
+      && inner.endIdx <= outer.endIdx
+    const size = (interval: Interval) => interval.endIdx - interval.startIdx
+    const reported = new Set<ArkExp>()
+    const errorLocs = this.errors.map((e) => e.source).filter((l) => l !== undefined)
+    for (const [i, {exp, kind}] of found.entries()) {
+      const loc = exp.sourceLoc!
+      // Don't report the consequences of other errors.
+      if (errorLocs.some((l) => within(l, loc))) {
+        continue
+      }
+      // Expressions are found children first, so an earlier expression
+      // with the same source location is an inner one.
+      const hasInner = found.some((other, j) => j !== i && within(other.exp.sourceLoc!, loc)
+        && (j < i || size(other.exp.sourceLoc!) < size(loc)))
+      if (!hasInner && !(exp instanceof ArkNamedLoc) && !reported.has(exp)) {
+        reported.add(exp)
+        const reason = this.anyReasons.get(exp)
+        if (reason !== '') {
+          const message = reason ?? (kind === 'any'
+            ? `Expression has type ${typeName(exp.type)}, but Any is only allowed in relaxed mode`
+            : 'Cannot infer the type of this expression')
+          this.error(message, loc)
+        }
+      }
+    }
+  }
+
   // Replace type variables by the types they stand for, and unbound type
   // variables by Any, in the types of every expression and location.
   resolveTypes() {
@@ -929,10 +1032,14 @@ class TypeChecker {
   }
 }
 
-export function typecheck(exp: ArkExp): ArkCompilerError[] {
+// Type-check an expression. In relaxed mode, types may involve Any.
+export function typecheck(exp: ArkExp, relaxed = false): ArkCompilerError[] {
   const checker = new TypeChecker()
   checker.infer(exp)
   checker.resolveAllDeferred()
+  if (!relaxed) {
+    checker.checkForAny()
+  }
   checker.resolveTypes()
   return checker.errors
 }

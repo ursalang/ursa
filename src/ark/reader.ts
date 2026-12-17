@@ -321,7 +321,8 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
 
 export function compile(expr: unknown, env = new Environment()): ArkExp {
   const exp = doCompile(env, expr)
-  typecheck(exp)
+  // Ark code is already type-checked, so allow Any.
+  typecheck(exp, true)
   return exp
 }
 

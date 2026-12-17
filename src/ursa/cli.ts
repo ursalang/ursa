@@ -18,7 +18,7 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, toJs, ArkNull, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
+  globals, jsGlobals, argvList, toJs, ArkNull, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
 } from '../ark/data.js'
 import {
   type ArkExp, ArkLet, ArkListLiteral, ArkStructLiteral, ArkSequence,
@@ -66,6 +66,9 @@ your option) any later version. There is no warranty.`,
 parser.add_argument('--syntax', {
   default: 'ursa', choices: ['ursa', 'json'], help: 'syntax to use [default: ursa]',
 })
+parser.add_argument('--relaxed', {
+  action: 'store_true', help: 'allow the type Any',
+})
 parser.add_argument('--target', {
   default: 'ark', choices: ['ark', 'js'], help: 'compile target to use [default: ark]',
 })
@@ -106,6 +109,7 @@ fmtParser.add_argument('--indent', {metavar: 'STRING', help: 'indent string'})
 interface Args {
   // Global arguments
   syntax: string
+  relaxed: boolean
   func: (args: Args) => Promise<void>
 
   // Run/compile/eval arguments
@@ -172,7 +176,7 @@ function compile(
   if (args.syntax === 'json') {
     compiled = arkCompile(JSON.parse(exp), env)
   } else {
-    compiled = ursaCompile(exp, env, startRule)
+    compiled = ursaCompile(exp, env, startRule, {relaxed: args.relaxed})
   }
   if (process.env.DEBUG) {
     console.log('Compiled Ark')
@@ -291,9 +295,7 @@ async function runCode(source: string, args: Args) {
   // Any otherwise uncaught exception is reported as an error.
   const ark = new ArkState()
   // Add command-line arguments.
-  const ursaArgv = new ArkList(
-    [ArkString(prog ?? process.argv[1]), ...args.argument.map((s) => ArkString(s))],
-  )
+  const ursaArgv = argvList([prog ?? process.argv[1], ...args.argument])
   globals.set('argv', ursaArgv)
   jsGlobals.set('argv', ursaArgv)
   // Run the program
@@ -409,13 +411,22 @@ function fmtCommand(args: Args) {
 }
 
 // Execute given commands and options.
-if (process.argv.length >= 3) {
-  // If our first argument is not a command or option, assume it's a file to run.
-  const filename = process.argv[2]
+// If our first argument after any global options is not a command, assume
+// it's a file to run.
+let firstArg = 2
+while (firstArg < process.argv.length && process.argv[firstArg].startsWith('-')) {
+  // Skip the value of a global option given as a separate argument.
+  if (['--syntax', '--target'].includes(process.argv[firstArg])) {
+    firstArg += 1
+  }
+  firstArg += 1
+}
+if (firstArg < process.argv.length) {
+  const filename = process.argv[firstArg]
   // The next line accesses a private field of subparsers to get the command names.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
-  if (!filename.startsWith('-') && !new Set(Object.keys((subparsers as any).choices)).has(filename)) {
-    process.argv.splice(2, 0, 'run')
+  if (!new Set(Object.keys((subparsers as any).choices)).has(filename)) {
+    process.argv.splice(firstArg, 0, 'run')
   }
 }
 

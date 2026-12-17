@@ -7,14 +7,10 @@ use js.JSON
 use js.process
 use js.RegExp
 use js.document
-use js.console
 use js.setTimeout
 use js.Infinity
 
 Struct {
-  // Basic facilities
-  print = console.log
-
   // Various JavaScript facilities
   JSON = JSON
   RegExp = RegExp
@@ -25,15 +21,15 @@ Struct {
   // Maths
   pi = Math.PI
   infinity = Infinity
-  sqrt = Math.sqrt
-  exp = Math.exp
-  log = Math.log
-  sin = Math.sin
-  cos = Math.cos
-  tan = Math.tan
+  sqrt = fn(x: Num): Num {Math.sqrt(x)}
+  exp = fn(x: Num): Num {Math.exp(x)}
+  log = fn(x: Num): Num {Math.log(x)}
+  sin = fn(x: Num): Num {Math.sin(x)}
+  cos = fn(x: Num): Num {Math.cos(x)}
+  tan = fn(x: Num): Num {Math.tan(x)}
 
   // Range iterator
-  range = gen(n: Num): Any { // FIXME: return type should be Num
+  range = gen(n: Num): Num {
     var i = 0
     loop {
       if i == n { return null }

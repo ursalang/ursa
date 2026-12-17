@@ -11,7 +11,7 @@ import {ArkCompilerError} from '../ark/error.js'
 // import {ArkState} from '../ark/interpreter.js'
 import {compile /* , runWithTraceback */} from './compiler.js'
 
-import {testUrsaGroup as testGroup} from '../testutil.js'
+import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 // import {expToInst} from '../ark/flatten.js'
 import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
@@ -221,6 +221,9 @@ testGroup('Generic types', [
   ['var t = 0; for x in [1, 2].iter() { t := t + x }; t', 3, ArkNumberTraitType],
   ['var t = 0; for v in {"a": 1, "b": 2}.values() { t := t + v }; t', 3, ArkNumberTraitType],
   ['let m = {"a": [1]}; m.get("a").push(2); m.get("a").len()', 2, ArkNumberTraitType],
+])
+
+testRelaxedGroup('Generic types in relaxed mode', [
   ['[1, "a"]', [1, 'a'], ArkListTraitType],
 ])
 
@@ -288,14 +291,77 @@ The bound of type parameter T must be a trait`)
 })
 
 test('Inferred generic types', (t) => {
+  const relaxed = {relaxed: true}
   t.is(typeName(compile('[1, 2]').type), 'List<Num>')
   t.is(typeName(compile('[[], [1]]').type), 'List<List<Num>>')
   t.is(typeName(compile('{"a": 1}').type), 'Map<Str, Num>')
-  t.is(typeName(compile('[1, "a"]').type), 'List<Any>')
-  t.is(typeName(compile('{"a": 1, 3: 4}').type), 'Map<Any, Num>')
+  t.is(typeName(compile('[1, "a"]', undefined, undefined, relaxed).type), 'List<Any>')
+  t.is(typeName(compile('{"a": 1, 3: 4}', undefined, undefined, relaxed).type), 'Map<Any, Num>')
   t.is(typeName(compile('let f = fn(l) {l.push(1)}; f').type), 'fn (List<Num>): List<Num>')
   t.is(typeName(compile('let f = fn(l: List) {l.get(0) + 1}; f').type), 'fn (List<Num>): Num')
-  t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f').type), 'fn (Any): List<Any>')
+  t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f', undefined, undefined, relaxed).type), 'fn (Any): List<Any>')
+})
+
+test('Any is allowed in relaxed mode', (t) => {
+  const relaxed = {relaxed: true}
+  t.notThrows(() => compile('JSON.parse("1") + 2', undefined, undefined, relaxed))
+  t.notThrows(() => compile('let f = fn(x: Any): Num {1}; f(2)', undefined, undefined, relaxed))
+  t.notThrows(() => compile('let f = fn(l) {l.get(0)}; f', undefined, undefined, relaxed))
+})
+
+test('Any from JavaScript is an error', (t) => {
+  const error = t.throws(() => compile('JSON.parse("1") + 2'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 1:
+> 1 | JSON.parse("1") + 2
+      ^~~~
+
+Expression has type Any, but Any is only allowed in relaxed mode`)
+})
+
+test('Any annotation is an error', (t) => {
+  const error = t.throws(() => compile('fn(x: Any): Num {1}'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 7:
+> 1 | fn(x: Any): Num {1}
+            ^~~
+
+Any is only allowed in relaxed mode`)
+})
+
+test('List elements of different types are an error', (t) => {
+  const error = t.throws(() => compile('[1, "a"]'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 1:
+> 1 | [1, "a"]
+      ^~~~~~~~
+
+List elements have different types`)
+})
+
+test('Uninferrable type is an error', (t) => {
+  const error = t.throws(() => compile('let l = []; l.len()'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 9:
+> 1 | let l = []; l.len()
+              ^~
+
+Cannot infer the type of this expression`)
+})
+
+test('Uninferrable method receiver is an error', (t) => {
+  const error = t.throws(() => compile('let f = fn(l) {l.get(0)}; f'), {instanceOf: ArkCompilerError})
+  t.not(error, undefined)
+  t.is(error.message, `\
+Line 1, col 16:
+> 1 | let f = fn(l) {l.get(0)}; f
+                     ^~~~~~~~
+
+Cannot infer the type of the object whose method \`get' is called`)
 })
 
 test('Wrong element type for List', (t) => {
@@ -420,6 +486,10 @@ testGroup('Lists', [
   ['[1, 2].push(3).len()', 3, ArkNumberTraitType],
   ['[1, 2, 3].get(1)', 2, ArkNumberTraitType],
   ['let l = [1, 2, 3]; l.set(1, 4); l', [1, 4, 3], ArkListTraitType],
+  ['let x = [1]; x == x', true, ArkBooleanTraitType],
+])
+
+testRelaxedGroup('Lists in relaxed mode', [
   ['let x = []; x == x', true, ArkBooleanTraitType],
 ])
 
@@ -446,6 +516,12 @@ testGroup('Structs', [
 // })
 
 testGroup('Maps', [
+  ['{"a": 1, "b": 2 + 0}', new Map<unknown, unknown>([['a', 1], ['b', 2]]), ArkMapTraitType],
+  ['let x = {"a": 1}; x == x', true, ArkBooleanTraitType],
+  ['let t = {"a": 1}; t.set("b", 2); t', new Map<unknown, unknown>([['a', 1], ['b', 2]]), ArkMapTraitType],
+])
+
+testRelaxedGroup('Maps in relaxed mode', [
   ['{}', new Map<unknown, unknown>(), ArkMapTraitType],
   ['let x = {}; x == x', true, ArkBooleanTraitType],
   ['{"a": 1, "b": 2 + 0, 3: 4}', new Map<unknown, unknown>([['a', 1], ['b', 2], [3, 4]]), ArkMapTraitType],
