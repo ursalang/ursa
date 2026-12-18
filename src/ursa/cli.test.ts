@@ -9,4 +9,5 @@ ursaTest('REPL: Test let followed by reference', undefined, [], 'test/repl-let-v
 ursaTest('REPL: Test syntax error', undefined, [], 'test/repl-syntax-error', true)
 ursaTest('REPL: Run a loop', undefined, [], 'test/repl-loop')
 ursaTest('REPL: Compile a generator', undefined, [], 'test/repl-generator')
+ursaTest('REPL: Any is allowed by default', undefined, [], 'test/repl-relaxed')
 ursaRelaxedTest('REPL: Test values compiled in a script', 'test/yield', [], 'test/script-then-interact')

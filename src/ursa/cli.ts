@@ -66,8 +66,12 @@ your option) any later version. There is no warranty.`,
 parser.add_argument('--syntax', {
   default: 'ursa', choices: ['ursa', 'json'], help: 'syntax to use [default: ursa]',
 })
-parser.add_argument('--relaxed', {
-  action: 'store_true', help: 'allow the type Any',
+const strictness = parser.add_mutually_exclusive_group()
+strictness.add_argument('--relaxed', {
+  action: 'store_true', default: undefined, help: 'allow the type Any [default in interactive mode]',
+})
+strictness.add_argument('--strict', {
+  action: 'store_false', dest: 'relaxed', help: 'forbid the type Any [default otherwise]',
 })
 parser.add_argument('--target', {
   default: 'ark', choices: ['ark', 'js'], help: 'compile target to use [default: ark]',
@@ -109,7 +113,7 @@ fmtParser.add_argument('--indent', {metavar: 'STRING', help: 'indent string'})
 interface Args {
   // Global arguments
   syntax: string
-  relaxed: boolean
+  relaxed: boolean | undefined
   func: (args: Args) => Promise<void>
 
   // Run/compile/eval arguments
@@ -252,7 +256,8 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
   rl.on('SIGINT', rlSigintHandler)
   for await (const line of rl) {
     try {
-      const exp = addReturnValues(compile(args, line, env))
+      // Interactive mode is relaxed unless --strict is given.
+      const exp = addReturnValues(compile({...args, relaxed: args.relaxed ?? true}, line, env))
       ark.inst = expToInst(exp)
       if (process.stdin.isTTY) {
         process.stdin.setRawMode(false)
