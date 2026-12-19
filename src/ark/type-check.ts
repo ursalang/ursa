@@ -57,7 +57,7 @@ import {type Interval} from 'ohm-js'
 import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
-  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkOr,
+  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -299,6 +299,8 @@ function boundTrait(bound: ArkType): ArkTraitType | undefined {
 function isUnknown(ty: ArkType): ty is ArkTypeVar {
   return ty instanceof ArkTypeVar && ty.bounds.length === 0
 }
+
+const globalTypeSet = new Set(globalTypes.values())
 
 // All the traits we know about, other than Struct, whose methods every
 // type has.
@@ -726,10 +728,15 @@ class TypeChecker {
     for (const d of this.deferred) {
       if (d.exp instanceof ArkInvoke && eligible(d)) {
         const prop = d.exp.prop
-        const traits = [...this.traits].filter((t) => t.methods.has(prop))
-        if (traits.length === 1) {
-          const trait = traits[0]
-          this.unify(d.receiver, isGeneric(trait) ? this.freshInstance(trait) : trait)
+        const traits = [...this.traits, ...d.exp.scope.traits].filter((t) => t.methods.has(prop))
+        const structs = d.exp.scope.structs.filter((s) => s.methods.has(prop))
+        if (traits.length + structs.length === 1) {
+          if (structs.length === 1) {
+            const struct = structs[0]
+            this.unify(d.receiver, isGeneric(struct) ? this.freshInstance(struct) : struct)
+          } else {
+            this.unifyWithTrait(d.receiver, traits[0])
+          }
           return true
         }
       }
@@ -744,7 +751,7 @@ class TypeChecker {
     for (const d of this.deferred) {
       if (d.exp instanceof ArkProperty && eligible(d)) {
         const prop = d.exp.prop
-        const structs = d.exp.structs.filter((s) => s.members.has(prop))
+        const structs = d.exp.scope.structs.filter((s) => s.members.has(prop))
         if (structs.length === 1) {
           this.unify(d.receiver, structs[0])
           return true
@@ -752,6 +759,19 @@ class TypeChecker {
       }
     }
     return false
+  }
+
+  // Constrain a receiver to have a trait's methods: a built-in trait is
+  // also a type, which the receiver becomes; a user-defined trait is only a
+  // bound, which the receiver's type variable acquires.
+  unifyWithTrait(receiver_: ArkType, trait: ArkTraitType) {
+    const receiver = prune(receiver_)
+    if (globalTypeSet.has(trait) || !(receiver instanceof ArkTypeVar)) {
+      this.unify(receiver, isGeneric(trait) ? this.freshInstance(trait) : trait)
+    } else {
+      this.save(receiver)
+      receiver.bounds = [...receiver.bounds, isGeneric(trait) ? this.freshInstance(trait) : trait]
+    }
   }
 
   // Resolve deferred invocations and property accesses whose receiver's
@@ -788,7 +808,8 @@ class TypeChecker {
         this.deferred.splice(this.deferred.indexOf(d), 1)
         if (d.exp instanceof ArkInvoke) {
           const prop = d.exp.prop
-          if ([...this.traits].every((t) => !t.methods.has(prop))) {
+          if ([...this.traits, ...d.exp.scope.traits].every((t) => !t.getMethod(prop))
+            && d.exp.scope.structs.every((st) => !st.methods.has(prop))) {
             this.error(`Invalid method \`${prop}'`, d.exp.sourceLoc)
             this.anyReasons.set(d.exp, '')
           } else {
@@ -952,6 +973,12 @@ class TypeChecker {
         this.error('Type error in assignment', exp.sourceLoc)
       }
       return ty
+    } else if (exp instanceof ArkImpl) {
+      this.infer(exp.descriptor)
+      for (const method of exp.methods.values()) {
+        this.infer(method)
+      }
+      return ArkNullTraitType
     } else if (exp instanceof ArkStructDecl) {
       for (const [name, fn] of exp.defaults) {
         this.infer(fn)

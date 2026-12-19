@@ -26,7 +26,7 @@ import {
   ArkGeneratorBlockOpenInst, ArkLetCopyInst,
   ArkLaunchBlockOpenInst, ArkLaunchBlockCloseInst, ArkLetBlockOpenInst,
   ArkLocalInst, ArkCaptureInst, ArkListLiteralInst, ArkLiteralInst, ArkMapLiteralInst,
-  ArkStructLiteralInst, ArkStructDeclInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
+  ArkStructLiteralInst, ArkStructDeclInst, ArkImplInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
   ArkSetNamedLocInst, ArkSetPropertyInst, ArkGlobalInst,
 } from '../flatten.js'
 import {
@@ -274,6 +274,15 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
           objInits.push(`[${util.inspect(k)}, ${v.description}]`)
         }
         return sourceNode(letAssign(inst.id, `new ArkStruct(${inst.descriptorId?.description ?? 'ArkAnonymousStruct'}, new Map([${objInits.join(', ')}]))`))
+      } else if (inst instanceof ArkImplInst) {
+        const methodInits: string[] = []
+        for (const [k, v] of inst.methods.entries()) {
+          methodInits.push(`[${util.inspect(k)}, ${v.description}]`)
+        }
+        return sourceNode([
+          `${inst.descriptorId.description}.addMethods(new Map([${methodInits.join(', ')}]))\n`,
+          letAssign(inst.id, 'ArkNull()'),
+        ])
       } else if (inst instanceof ArkStructDeclInst) {
         const defaultInits: string[] = []
         for (const [k, v] of inst.defaults.entries()) {

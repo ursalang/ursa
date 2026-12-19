@@ -7,10 +7,10 @@ import {type Interval} from 'ohm-js'
 import {type Location} from './compiler-utils.js'
 import {
   ArkNull, type ArkVal, type ArkTypedId,
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkNullTraitType,
 } from './data.js'
 import {
-  type ArkType, ArkFnType, ArkUnknownType, type ArkStructType,
+  type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -131,12 +131,22 @@ export class ArkCall extends ArkExp {
   }
 }
 
+// The user-defined types in scope at an expression, used to infer the type
+// of an object from the name of a property or method.
+export type ArkTypeScope = {
+  structs: ArkStructType[]
+  traits: ArkTraitType[]
+}
+
+export const emptyTypeScope: ArkTypeScope = {structs: [], traits: []}
+
 export class ArkInvoke extends ArkExp {
   constructor(
     public obj: ArkExp,
     public prop: string,
     public args: ArkExp[],
     sourceLoc?: Interval,
+    public scope: ArkTypeScope = emptyTypeScope,
   ) {
     super(sourceLoc)
   }
@@ -199,11 +209,26 @@ export class ArkProperty extends ArkLvalue {
     public obj: ArkExp,
     public prop: string,
     sourceLoc?: Interval,
-    // The declared structs in scope, used to infer the type of an object
-    // from the name of a property.
-    public structs: ArkStructType[] = [],
+    public scope: ArkTypeScope = emptyTypeScope,
   ) {
     super(sourceLoc)
+  }
+}
+
+// An impl: adds methods to a struct's descriptor when it runs. Its methods
+// are closures, or, for a trait's default methods, expressions giving the
+// trait's closures.
+export class ArkImpl extends ArkExp {
+  constructor(
+    public descriptor: ArkExp,
+    public methods: Map<string, ArkExp>,
+    sourceLoc?: Interval,
+    // The struct type and trait, if any, of the impl, for the type checker.
+    public structType?: ArkType,
+    public trait?: ArkType,
+  ) {
+    super(sourceLoc)
+    this.type = ArkNullTraitType
   }
 }
 

@@ -749,3 +749,55 @@ testRelaxedGroup('Maps in relaxed mode', [
   ['{"a": 1, "b": 2 + 0, 3: 4}', new Map<unknown, unknown>([['a', 1], ['b', 2], [3, 4]]), ArkMapTraitType],
   ['let t = {"a": 1, "b": 2 + 0, 3: 4}; t.set("b", 1); t', new Map<unknown, unknown>([['a', 1], ['b', 1], [3, 4]]), ArkMapTraitType],
 ])
+
+testGroup('Methods', [
+  ['struct Point { x: Num; y: Num }; impl Point { norm2: fn(self) { self.x * self.x + self.y * self.y }; scaled: fn(self, k: Num): Self { Point {x = self.x * k; y = self.y * k} } }; Point {x = 3; y = 4}.scaled(2).norm2()', 100, ArkNumberTraitType],
+  // Several impls for one struct; methods may assign var members.
+  ['struct C { var n: Num }; impl C { inc: fn(self) { self.n := self.n + 1; self } }; impl C { get: fn(self) { self.n } }; let c = C {n = 0}; c.inc().inc().get()', 2, ArkNumberTraitType],
+  // Methods may call each other, and capture variables.
+  ['struct C { n: Num }; impl C { f: fn(self) { self.g() }; g: fn(self) { self.n } }; C {n = 7}.f()', 7, ArkNumberTraitType],
+  ['struct C { n: Num }; let k = 3; impl C { addk: fn(self) { self.n + k } }; C {n = 1}.addk()', 4, ArkNumberTraitType],
+  // Impls are hoisted to just after the block's lets.
+  ['struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }', 4, ArkNumberTraitType],
+  // The type of an object is inferred from the name of a method.
+  ['struct C { n: Num }; impl C { twice: fn(self) { self.n * 2 } }; let g = fn(c) { c.twice() }; g(C {n = 5})', 10, ArkNumberTraitType],
+  // Operators invoke methods.
+  ['struct V { x: Num }; impl V { add: fn(self, o: V): V { V {x = self.x + o.x} } }; (V {x = 1} + V {x = 2}).x', 3, ArkNumberTraitType],
+  // Methods with omitted annotations.
+  ['struct C { n: Num }; impl C { addTo: fn(self, m) { self.n + m } }; C {n = 1}.addTo(2)', 3, ArkNumberTraitType],
+])
+
+testCompileError('Duplicate method', 'struct C { n: Num }; impl C { get: fn(self) { self.n } }; impl C { get: fn(self) { 1 } }', `\
+Line 1, col 68:
+> 1 | struct C { n: Num }; impl C { get: fn(self) { self.n } }; impl C { get: fn(self) { 1 } }
+                                                                         ^~~
+
+Duplicate method \`get' for struct C`)
+
+testCompileError('Method without self', 'struct C { n: Num }; impl C { get: fn(x) { 1 } }', `\
+Line 1, col 39:
+> 1 | struct C { n: Num }; impl C { get: fn(x) { 1 } }
+                                            ^
+
+The first parameter of method \`get' must be \`self'`)
+
+testCompileError('Impl for a built-in type', 'impl Num { f: fn(self) { 1 } }', `\
+Line 1, col 6:
+> 1 | impl Num { f: fn(self) { 1 } }
+           ^~~
+
+Only structs may have impls, not Num`)
+
+testCompileError('Self outside a trait or impl', 'fn(x: Self) { x }', `\
+Line 1, col 7:
+> 1 | fn(x: Self) { x }
+            ^~~~
+
+Self may only be used in a trait or impl`)
+
+testCompileError('Invalid method of a struct', 'struct C { n: Num }; C {n = 1}.f()', `\
+Line 1, col 22:
+> 1 | struct C { n: Num }; C {n = 1}.f()
+                           ^~~~~~~~~~~~~
+
+Invalid method \`f'`)

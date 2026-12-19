@@ -16,11 +16,12 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkMemberType, isGeneric,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkMemberType, ArkMethodType, isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
-  ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkListLiteral, ArkMapLiteral,
+  ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
+  type ArkTypeScope, emptyTypeScope,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
 } from '../ark/code.js'
@@ -52,6 +53,8 @@ type ParserArgs = {
   // The types in scope, by name: the global types, and the structs
   // declared in enclosing blocks. Undefined means just the global types.
   types?: Map<string, ArkType>
+  // The impls declared in enclosing blocks, by the start of their source.
+  impls?: Map<number, ImplInfo>
   // Whether Any is allowed.
   relaxed?: boolean
   errors: ArkCompilerError[]
@@ -204,21 +207,30 @@ function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
     : new ArkLiteral(ArkNull())
 }
 
-// The declared structs in a type scope, cached so that the property
-// accesses in a scope share one list.
-const structsInScope = new WeakMap<Map<string, ArkType>, ArkStructType[]>()
+// The user-defined types in a type environment, cached so that the
+// property accesses and method invocations in a scope share one object.
+const typeScopes = new WeakMap<Map<string, ArkType>, ArkTypeScope>()
 
-function declaredStructs(a: ParserArgs): ArkStructType[] {
+function typeScope(a: ParserArgs): ArkTypeScope {
   if (a.types === undefined) {
-    return []
+    return emptyTypeScope
   }
-  let structs = structsInScope.get(a.types)
-  if (structs === undefined) {
-    structs = [...a.types.values()].filter((ty) => ty instanceof ArkStructType)
-    structsInScope.set(a.types, structs)
+  const cached = typeScopes.get(a.types)
+  if (cached !== undefined) {
+    return cached
   }
-  return structs
+  const types = [...new Set(a.types.values())]
+  const scope: ArkTypeScope = {
+    structs: types.filter((ty): ty is ArkStructType => ty instanceof ArkStructType),
+    traits: types.filter(
+      (ty): ty is ArkTraitType => ty instanceof ArkTraitType && !builtinTypes.has(ty),
+    ),
+  }
+  typeScopes.set(a.types, scope)
+  return scope
 }
+
+const builtinTypes = new Set(globalTypes.values())
 
 function makeProperty(
   a: ParserArgs,
@@ -226,7 +238,7 @@ function makeProperty(
   object: ParserNonterminalNode,
   property: ParserNode,
 ) {
-  return new ArkProperty(object.toExp(a), property.sourceString, exp.source, declaredStructs(a))
+  return new ArkProperty(object.toExp(a), property.sourceString, exp.source, typeScope(a))
 }
 
 // The name of the location that holds a struct's descriptor. It cannot
@@ -252,16 +264,148 @@ function makeMonomorphic(ty: ArkType) {
   }
 }
 
-// Declare the structs declared in a block, so that they are in scope in
-// the whole block, whatever the order of the declarations; this allows
-// recursive and mutually recursive structs.
-function declareStructs(a: ParserArgs, exps: ParserNode[]): ParserArgs {
-  const decls = exps.map((e) => e.children[0]).filter((e) => e.ctorName === 'StructDecl')
-  if (decls.length === 0) {
+// A method of an impl, whose type is known before its body is compiled.
+type MethodInfo = {
+  node: ParserNode
+  name: string
+  fn: ArkFn
+}
+
+// An impl, declared before the block containing it is compiled.
+type ImplInfo = {
+  structType: ArkStructType
+  // The arguments of the impl's methods' bodies, in which Self is defined.
+  a: ParserArgs
+  methods: MethodInfo[]
+}
+
+// The name of a struct type, for error messages.
+function structName(ty: ArkStructType): string {
+  return ty.name ?? 'Struct'
+}
+
+// Compile the signature of a method, given the type of `self`. The body
+// is compiled later; the method's closure is returned with an empty body.
+function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): MethodInfo {
+  const [_pub, ident, _colon, fnTypeNode] = method.children
+  const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = fnTypeNode.children
+  const name = ident.sourceString
+  if (typeParams.children.length > 0) {
+    a.errors.push(new ArkCompilerError('Generic methods are not supported yet', typeParams.source))
+  }
+  const fnType = compileFnType(withTypeParams(a, typeParams), fnKeyword, typeParams, params, typeAnnotation)
+  const paramNodes = params.asIteration().children
+  if (paramNodes.length === 0 || paramNodes[0].children[0].sourceString !== 'self') {
+    a.errors.push(new ArkCompilerError(`The first parameter of method \`${name}' must be \`self'`, params.source))
+  } else if (paramNodes[0].children[1].children.length === 0) {
+    // An unannotated `self` has type Self.
+    fnType.params![0].type = selfType
+  }
+  const CodeConstructor = fnType.isGenerator ? ArkGenerator : ArkFn
+  const fn = new CodeConstructor(fnType.params!, fnType.returnType, [], new ArkExp(), method.source)
+  makeMonomorphic(fn.type)
+  return {node: method, name, fn}
+}
+
+// Declare an impl: compile the signatures of its methods, and add them to
+// its struct's type.
+function declareImpl(a: ParserArgs, impl: ParserNode) {
+  const [_impl, typeParams, target, forClause, _open, methods] = impl.children
+  if (typeParams.children.length > 0) {
+    a.errors.push(new ArkCompilerError('Generic impls are not supported yet', typeParams.source))
+    return
+  }
+  if (forClause.children.length > 0) {
+    a.errors.push(new ArkCompilerError('Traits are not supported yet', forClause.source))
+    return
+  }
+  const structType = target.toType(a)
+  if (!(structType instanceof ArkStructType)) {
+    if (structType !== ArkUnknownType) {
+      a.errors.push(new ArkCompilerError(`Only structs may have impls, not ${target.sourceString}`, target.source))
+    }
+    return
+  }
+  const types = new Map(a.types)
+  types.set('Self', structType)
+  const implA = {...a, types}
+  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, structType))
+  for (const info of infos) {
+    if (structType.methods.has(info.name)) {
+      a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for struct ${structName(structType)}`, info.node.children[1].source))
+    }
+    structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
+  }
+  a.impls!.set(impl.source.startIdx, {structType, a: implA, methods: infos})
+}
+
+// Compile an impl, which has already been declared by `declareTypes`, to
+// code that adds its methods to its struct's descriptor.
+function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
+  const info = a.impls?.get(impl.source.startIdx)
+  if (info === undefined) {
+    return new ArkLiteral(ArkNull()) // An error has been reported.
+  }
+  const methods = new Map<string, ArkExp>()
+  for (const {node, name, fn} of info.methods) {
+    const innerEnv = a.env.pushFrame(
+      new Frame(fn.params.map((p) => new Location(p.name, p.type, false)), [], name),
+    )
+    fn.body = node.children[4].toExp({
+      ...info.a,
+      env: innerEnv,
+      outerLoop: undefined,
+      outerFn: fn,
+      inGenerator: fn instanceof ArkGenerator,
+      impls: a.impls,
+    })
+    fn.capturedVars = innerEnv.top().captures.map(
+      (c) => symRef(a.env, c.name) as ArkNamedLoc,
+    )
+    methods.set(name, fn)
+  }
+  const descriptor = descriptorRef(a, info.structType, impl.children[2].source)
+  return new ArkImpl(descriptor, methods, impl.source, info.structType)
+}
+
+// A reference to the descriptor of a struct.
+function descriptorRef(a: ParserArgs, structType: ArkStructType, source: Interval): ArkExp {
+  const name = structName(structType)
+  try {
+    return symRefWithSource(a.env, descriptorName(name), source)
+  } catch {
+    a.errors.push(new ArkCompilerError(`Struct ${name} used before its declaration`, source))
+    return new ArkLiteral(ArkNull())
+  }
+}
+
+// Move a block's impls to just after its lets, so that a block's methods
+// exist before its other code runs.
+function hoistImpls(statements: ParserNode[]): ParserNode[] {
+  const isImpl = (s: ParserNode) => s.children[0].ctorName === 'Implementation'
+  const impls = statements.filter(isImpl)
+  if (impls.length === 0) {
+    return statements
+  }
+  const others = statements.filter((s) => !isImpl(s))
+  const lastLet = others.findLastIndex(
+    (s) => ['Lets', 'Use', 'StructDecl', 'TraitDecl'].includes(s.children[0].ctorName),
+  )
+  return [...others.slice(0, lastLet + 1), ...impls, ...others.slice(lastLet + 1)]
+}
+
+// Declare the types and impls declared in a block, so that they are in
+// scope in the whole block, whatever the order of the declarations; this
+// allows recursive and mutually recursive structs.
+function declareTypes(a: ParserArgs, exps: ParserNode[]): ParserArgs {
+  const statements = exps.map((e) => e.children[0])
+  const decls = statements.filter((e) => e.ctorName === 'StructDecl')
+  const implDecls = statements.filter((e) => e.ctorName === 'Implementation')
+  if (decls.length === 0 && implDecls.length === 0) {
     return a
   }
   const types = new Map(a.types ?? globalTypes)
-  const innerA = {...a, types}
+  const innerA = {...a, types, impls: new Map(a.impls)}
   const declared: [ParserNode, ArkStructType][] = []
   const names = new Set<string>()
   for (const decl of decls) {
@@ -296,11 +440,14 @@ function declareStructs(a: ParserArgs, exps: ParserNode[]): ParserArgs {
       ))
     }
   }
+  for (const impl of implDecls) {
+    declareImpl(innerA, impl)
+  }
   return innerA
 }
 
 // Compile a struct declaration, which has already been declared by
-// `declareStructs`, to a let-binding of its descriptor.
+// `declareTypes`, to a let-binding of its descriptor.
 function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
   const name = decl.children[1].sourceString
   const structType = a.types!.get(name) as ArkStructType
@@ -451,7 +598,11 @@ function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
 semantics.addOperation<ArkExp>('toExp(a)', {
   Sequence(exps, _sc) {
     const statements = exps.asIteration().children
-    return makeSequence(declareStructs(this.args.a, statements), this, statements)
+    return makeSequence(declareTypes(this.args.a, statements), this, hoistImpls(statements))
+  },
+
+  Implementation(_impl, _typeParams, _target, _forClause, _open, _methods, _sc, _close) {
+    return compileImpl(this.args.a, this)
   },
 
   PrimaryExp_paren(_open, exp, _close) {
@@ -494,15 +645,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       }
       return new ArkStructLiteral(undefined, inits, undefined, this.source)
     }
-    const name = compiledType.name!
-    const descriptor = () => {
-      try {
-        return symRefWithSource(a.env, descriptorName(name), type.source)
-      } catch {
-        a.errors.push(new ArkCompilerError(`Struct ${name} used before its declaration`, type.source))
-        return new ArkLiteral(ArkNull())
-      }
-    }
+    const descriptor = () => descriptorRef(a, compiledType, type.source)
     // Members that are not given take their defaults.
     for (const [member, memberType] of compiledType.members) {
       if (memberType.hasDefault && !inits.has(member)) {
@@ -521,6 +664,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       property.sourceString,
       makeArguments(this.args.a, args).args,
       this.source,
+      typeScope(this.args.a),
     )
   },
   PostfixExp_call(exp, _spaces, _open, args, _maybeComma, _close) {
@@ -795,7 +939,12 @@ semantics.addOperation<ArkType>('toType(a)', {
     }
     const basicTy = (this.args.a.types ?? globalTypes).get(ident.sourceString)
     if (basicTy === undefined) {
-      this.args.a.errors.push(new ArkCompilerError(`Bad type \`${ident.sourceString}'`, ident.source))
+      this.args.a.errors.push(new ArkCompilerError(
+        ident.sourceString === 'Self'
+          ? 'Self may only be used in a trait or impl'
+          : `Bad type \`${ident.sourceString}'`,
+        ident.source,
+      ))
       return ArkUnknownType
     }
     if (basicTy === ArkAnyType && !this.args.a.relaxed) {

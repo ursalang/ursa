@@ -355,9 +355,12 @@ export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
 }
 
 // The run-time descriptor of a struct: its name, the names of its members,
-// and a closure for each member that has a default, which computes the
-// default. The default closures are the descriptor's members.
+// a closure for each member that has a default, which computes the
+// default, and its methods. The default closures are the descriptor's
+// members. Methods are added by impls when they run.
 export class ArkStructDescriptor extends ArkStructBase {
+  public methods = new Map<string, ArkCallable>()
+
   constructor(
     public name: string,
     public memberNames: string[],
@@ -365,6 +368,12 @@ export class ArkStructDescriptor extends ArkStructBase {
   ) {
     super()
     this.members = defaults
+  }
+
+  addMethods(methods: Map<string, ArkVal>) {
+    for (const [name, method] of methods) {
+      this.methods.set(name, method as ArkCallable)
+    }
   }
 }
 
@@ -382,6 +391,10 @@ export class ArkStruct extends ArkStructBase {
     super()
     this.members = members
     this.type = type
+  }
+
+  getMethod(prop: string): ArkCallable | undefined {
+    return this.descriptor.methods.get(prop) ?? super.getMethod(prop)
   }
 }
 

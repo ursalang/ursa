@@ -79,6 +79,7 @@ testGroup('Structs', [
   ['{"a":1,"b":["str","x"]}', {a: 1, b: 'x'}, ArkAnyType],
   ['["let",[["const","$P","Struct",["struct","P",["x","y"],{}]]],["new","$P",{"x":1,"y":2}]]', {x: 1, y: 2}, ArkAnyType],
   ['["let",[["const","$P","Struct",["struct","P",["x","y"],{"y":["fn",[],"Num",3]}]]],["prop","y",["new","$P",{"x":1,"y":[["prop","y","$P"]]}]]]', 3, ArkAnyType],
+  ['["let",[["const","$P","Struct",["struct","P",["x"],{}]]],["seq",["impl","$P",{"twice":["fn",[["self","Any"]],"Num",["invoke",["prop","x","self"],"mul",2]]}],["invoke",["new","$P",{"x":4}],"twice"]]]', 8, ArkAnyType],
 ])
 
 testGroup('Lists', [
@@ -127,6 +128,7 @@ test('Invalid struct forms', (t) => {
   t.throws(() => compile(['struct', 'P', ['x', 'x'], {}]))
   t.throws(() => compile(['struct', 'P', ['x'], {y: ['fn', [], 'Num', 3]}]))
   t.throws(() => compile(['new', 'P']))
+  t.throws(() => compile(['impl', 'P']))
 })
 
 test('Declared structs are nominal; anonymous structs are structural', (t) => {

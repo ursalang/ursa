@@ -18,7 +18,7 @@ import {
 } from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
-  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkMapLiteral,
+  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkImpl, ArkMapLiteral,
   ArkFn, ArkGenerator, ArkReturn, ArkYield,
   ArkProperty, ArkLet, ArkCall, ArkInvoke, ArkLiteral, ArkBoundVar, ArkNamedLoc,
   ArkGlobal,
@@ -317,6 +317,14 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             defaults.set(k, fn)
           }
           return new ArkStructDecl(structType, defaults)
+        }
+        case 'impl': {
+          if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null
+            || value[2] instanceof Array) {
+            throw new ArkCompilerError("Invalid 'impl'")
+          }
+          const descriptor = doCompile(env, value[1], outerFn, outerLoop)
+          return new ArkImpl(descriptor, structInits(value[2] as {[key: string]: unknown}))
         }
         case 'new': {
           if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null

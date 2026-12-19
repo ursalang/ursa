@@ -75,11 +75,20 @@ export class ArkStructType {
     public typeParameters: ArkTypeVar[] = [],
   ) {}
 
+  // The struct's methods, from its impls: its inherent methods, and the
+  // methods of the traits it implements, with their types as they are for
+  // this struct.
+  public methods = new Map<string, ArkMethodType>()
+
   public isAnonymous(): boolean {
     return this.name === undefined
   }
 
   public getMethod(name: string): ArkMethodType | undefined {
+    const method = this.methods.get(name)
+    if (method !== undefined) {
+      return method
+    }
     for (const t of this.traits) {
       const m = t.getMethod(name)
       if (m !== undefined) {

@@ -13,7 +13,7 @@ import {
   ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, type ArkInst, ArkInvokeInst,
   ArkLaunchBlockCloseInst, ArkLaunchBlockOpenInst, ArkLetBlockCloseInst, ArkLetBlockOpenInst,
   ArkLetCopyInst, ArkListLiteralInst, ArkLiteralInst, ArkLocalInst, ArkLoopBlockCloseInst,
-  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkPropertyInst, ArkReturnInst,
+  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkImplInst, ArkPropertyInst, ArkReturnInst,
   ArkSetCaptureInst, ArkSetLocalInst, ArkSetNamedLocInst, ArkSetPropertyInst, ArkYieldInst,
 } from './flatten.js'
 import {ArkError} from './error.js'
@@ -375,6 +375,14 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
         ? ArkAnonymousStruct
         : mem.get(inst.descriptorId) as ArkStructDescriptor
       mem.set(inst.id, new ArkStruct(descriptor, members))
+      inst = inst.next
+    } else if (inst instanceof ArkImplInst) {
+      const methods = new Map<string, ArkVal>()
+      for (const [k, v] of inst.methods) {
+        methods.set(k, mem.get(v)!)
+      }
+      (mem.get(inst.descriptorId) as ArkStructDescriptor).addMethods(methods)
+      mem.set(inst.id, ArkNull())
       inst = inst.next
     } else if (inst instanceof ArkStructDeclInst) {
       const defaults = new Map<string, ArkVal>()

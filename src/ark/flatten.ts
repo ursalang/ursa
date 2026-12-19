@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkStructDecl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -269,6 +269,16 @@ export class ArkStructDeclInst extends ArkInst {
   }
 }
 
+export class ArkImplInst extends ArkInst {
+  constructor(
+    sourceLoc: Interval | undefined,
+    public descriptorId: symbol,
+    public methods: Map<string, symbol>,
+  ) {
+    super(sourceLoc)
+  }
+}
+
 export class ArkStructLiteralInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
@@ -486,6 +496,17 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
         descriptorId = descriptorInsts.id
       }
       return ArkInsts.chain(...insts, new ArkStructLiteralInst(exp.sourceLoc, descriptorId, valMap))
+    } else if (exp instanceof ArkImpl) {
+      const descriptorInsts = doExpToInsts(exp.descriptor, innerLoop, innerFn)
+      const insts: ArkInsts[] = [descriptorInsts]
+      const methodIds = new Map([...exp.methods.entries()].map(
+        ([name, method]) => {
+          const methodInsts = doExpToInsts(method, innerLoop, innerFn, name)
+          insts.push(methodInsts)
+          return [name, methodInsts.id]
+        },
+      ))
+      return ArkInsts.chain(...insts, new ArkImplInst(exp.sourceLoc, descriptorInsts.id, methodIds))
     } else if (exp instanceof ArkStructDecl) {
       const insts: ArkInsts[] = []
       const defaultIds = new Map([...exp.defaults.entries()].map(

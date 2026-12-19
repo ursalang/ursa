@@ -16,7 +16,7 @@ import {
   ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkYield,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkImpl, ArkYield,
   ArkGlobal,
 } from './code.js'
 import {debug} from './util.js'
@@ -96,6 +96,12 @@ export function valToJs(val: ArkVal | ArkExp) {
         (obj as {[key: string]: unknown})[k] = doValToJs(v)
       }
       return val.descriptor === undefined ? obj : ['new', doValToJs(val.descriptor), obj]
+    } else if (val instanceof ArkImpl) {
+      const methods = {}
+      for (const [k, v] of val.methods) {
+        (methods as {[key: string]: unknown})[k] = doValToJs(v)
+      }
+      return ['impl', doValToJs(val.descriptor), methods]
     } else if (val instanceof ArkStructDecl) {
       const defaults = {}
       for (const [k, v] of val.defaults) {
