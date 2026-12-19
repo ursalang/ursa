@@ -11,7 +11,7 @@ import {
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType,
 } from './type.js'
-import {FsMap} from './fsmap.js'
+import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
 import {debug} from './util.js'
 import {type ArkState} from './interpreter.js'
@@ -572,6 +572,19 @@ export class ArkMap extends ArkStructBase {
   }
 }
 
+// The values that a directory holds: a string (a file), or a map whose
+// keys are strings and whose values are, recursively, such values (a
+// directory).
+// FIXME: the map's type should be Map<Str, DirValue>, which needs
+// recursive types.
+const DirValueType = new ArkUnionType(new Set([ArkStringTraitType, ArkMapTraitType]))
+const DirMapType = new ArkInstantiatedType(ArkMapTraitType, [ArkStringTraitType, DirValueType])
+// FIXME: the type of `Dir.set''s value should be DirValueType, but the type
+// checker does not yet accept a member of a union as an argument whose
+// parameter type is the union, so for now `set' takes Any, and checks its
+// argument at run time.
+const DirSetValueType = ArkAnyType
+
 // A directory on disk, as a map from names to file contents (strings) and
 // subdirectories. See FsMap.
 // FIXME: `get' returns null for a missing file, so its type should be
@@ -582,7 +595,7 @@ ArkDirTraitType.methods = new Map([
   ['dir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
     false,
-    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkStringTraitType)],
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirSetValueType)],
     ArkSelfType,
   ))],
   ['mkdir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
@@ -591,7 +604,38 @@ ArkDirTraitType.methods = new Map([
   ['isDir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
   ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
   ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
+  ['toMap', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], DirMapType))],
 ])
+
+// Convert an Ursa value to a ValueTree that can be stored in the file
+// system: a string, or a map whose keys are strings and whose values are
+// such values. FsMap checks the keys.
+function valueTreeFromArk(val: ArkVal): ValueTree {
+  if (val instanceof ArkStringVal) {
+    return val.val
+  }
+  if (val instanceof ArkMap) {
+    const res = new Map<string, ValueTree>()
+    for (const [key, subval] of val.map) {
+      if (!(key instanceof ArkStringVal)) {
+        throw new FsMapError(`file name ${String(toJs(key))} is not a string`)
+      }
+      res.set(key.val, valueTreeFromArk(subval))
+    }
+    return res
+  }
+  throw new FsMapError('only strings, and maps whose keys are strings, can be stored in the file system')
+}
+
+// Convert a ValueTree read from the file system to an Ursa value.
+function valueTreeToArk(value: ValueTree): ArkVal {
+  if (typeof value === 'string') {
+    return ArkString(value)
+  }
+  const map = new ArkMap(new Map([...value].map(([key, subval]) => [ArkString(key), valueTreeToArk(subval)])))
+  map.type = DirMapType
+  return map
+}
 
 export class ArkDir extends ArkStructBase {
   static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
@@ -613,10 +657,10 @@ export class ArkDir extends ArkStructBase {
       })],
       ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
       ['set', new NativeFn(
-        [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkStringTraitType)],
+        [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirSetValueType)],
         ArkDirTraitType,
-        (thisVal: ArkDir, name: ArkStringVal, val: ArkStringVal) => {
-          thisVal.dir.set(name.val, val.val)
+        (thisVal: ArkDir, name: ArkStringVal, val: ArkVal) => {
+          thisVal.dir.set(name.val, valueTreeFromArk(val))
           return thisVal
         },
       )],
@@ -629,6 +673,7 @@ export class ArkDir extends ArkStructBase {
       ['isDir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.isDir(name.val)))],
       ['keys', keys],
       ['iter', keys],
+      ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => valueTreeToArk(thisVal.dir.toStruct()))],
     ])
   }
 

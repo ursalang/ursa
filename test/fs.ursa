@@ -1,10 +1,8 @@
 // Use a directory as a map from names to files and subdirectories.
 let root = fs(argv.get(1))
 root.set("hello", "Hello, world!")
-let sub = root.mkdir("foo")
-sub.set("a", "abc")
-sub.set("z", "xyz")
-sub.set("tmp", "to be deleted")
+root.set("foo", {"a": "abc", "z": "xyz", "tmp": "to be deleted"})
+let sub = root.dir("foo")
 sub.delete("tmp")
 root.mkdir("gone").set("x", "y")
 root.delete("gone")
@@ -20,4 +18,8 @@ let count = fn(d: Dir): Num {
   n
 }
 print(count(root), count(sub), sub.get("missing") == null)
+let tree = root.toMap()
+for name in tree.keys() {
+  print(name, tree.get(name))
+}
 root.dir("foo").get("a")
