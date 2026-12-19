@@ -1,6 +1,11 @@
-// Simple file system interface.
-// © Reuben Thomas 2023
+// Map a subset of JSON onto the file system.
+// © Reuben Thomas 2023-2026
 // Released under the MIT license.
+//
+// A directory is a map whose keys are file names. A string is stored as a
+// file containing it, and a map with string keys as a directory whose
+// entries are its keys, recursively. Reading a directory gives back an
+// `FsMap`, and reading a file gives its contents as a string.
 
 import fs from 'fs'
 import path from 'path'
@@ -9,71 +14,119 @@ export type ValueTree =
   | string
   | Map<string, ValueTree>
 
+export class FsMapError extends Error {}
+
+// Throw an error unless `key` can be used as the name of an entry in a
+// directory.
+function checkKey(key: unknown): asserts key is string {
+  if (typeof key !== 'string') {
+    throw new FsMapError(`file name ${String(key)} is not a string`)
+  }
+  if (['', '.', '..'].includes(key)) {
+    throw new FsMapError(`\`${key}' is not a valid file name`)
+  }
+  if (key.includes('/') || key.includes(path.sep) || key.includes('\0')) {
+    throw new FsMapError(`file name \`${key}' contains an invalid character`)
+  }
+}
+
+// Throw an error unless `value` can be stored in the file system.
+function checkValue(value: unknown): asserts value is ValueTree {
+  if (typeof value === 'string') {
+    return
+  }
+  if (value instanceof Map) {
+    for (const [key, subval] of value) {
+      checkKey(key)
+      checkValue(subval)
+    }
+    return
+  }
+  throw new FsMapError('only strings, and maps whose keys are strings, can be stored in the file system')
+}
+
+function writeValue(fspath: string, value: ValueTree) {
+  if (typeof value === 'string') {
+    fs.writeFileSync(fspath, value)
+  } else {
+    fs.mkdirSync(fspath)
+    for (const [key, subval] of value) {
+      writeValue(path.join(fspath, key), subval)
+    }
+  }
+}
+
 export class FsMap {
   directory: string
 
   constructor(fspath: string) {
-    if (!path.isAbsolute(fspath)) {
-      fspath = path.join(process.cwd(), fspath)
-    } else if (!fs.statSync(fspath).isDirectory()) {
-      throw new Error(`\`${fspath}' does not exist or is not a directory`)
+    fspath = path.resolve(fspath)
+    if (!fs.statSync(fspath, {throwIfNoEntry: false})?.isDirectory()) {
+      throw new FsMapError(`\`${fspath}' does not exist or is not a directory`)
     }
     this.directory = fspath
   }
 
+  private path(key: unknown): string {
+    checkKey(key)
+    return path.join(this.directory, key)
+  }
+
   get(key: string): FsMap | string | undefined {
-    key = key.replace(path.sep, '_')
-    const fspath = path.join(this.directory, key.toString())
+    const fspath = this.path(key)
     const stats = fs.statSync(fspath, {throwIfNoEntry: false})
     if (stats === undefined) {
-      return stats
+      return undefined
     }
     if (stats.isFile()) {
       return fs.readFileSync(fspath, {encoding: 'utf-8'})
-    } else if (stats.isDirectory()) {
-      return new FsMap(fspath)
-    } else {
-      throw new Error(`${key} is not a file or directory in ValueDirectory`)
     }
+    if (stats.isDirectory()) {
+      return new FsMap(fspath)
+    }
+    throw new FsMapError(`\`${fspath}' is not a file or directory`)
   }
 
-  set(key: string, value: ValueTree): FsMap {
-    key = key.replace(path.sep, '_')
-    const fspath = path.join(this.directory, key)
-    if (typeof value === 'string') {
-      fs.writeFileSync(fspath, value)
-    } else {
-      fs.mkdirSync(fspath)
-      const dir = new FsMap(fspath)
-      for (const [key, subval] of value) {
-        dir.set(key, subval)
-      }
+  has(key: string): boolean {
+    return fs.existsSync(this.path(key))
+  }
+
+  // Store `value` under `key`, replacing any existing file or directory.
+  // Storing `null` deletes the entry.
+  set(key: string, value: ValueTree | null): this {
+    const fspath = this.path(key)
+    if (value !== null) {
+      checkValue(value)
+    }
+    fs.rmSync(fspath, {recursive: true, force: true})
+    if (value !== null) {
+      writeValue(fspath, value)
     }
     return this
   }
 
   delete(key: string): boolean {
-    const fspath = path.join(this.directory, key)
-    if (fs.existsSync(fspath)) {
-      fs.unlinkSync(fspath)
-      return true
+    const fspath = this.path(key)
+    if (!fs.existsSync(fspath)) {
+      return false
     }
-    return false
+    fs.rmSync(fspath, {recursive: true})
+    return true
   }
 
+  // The names of the entries in the directory, in sorted order.
   keys(): string[] {
-    return fs.readdirSync(this.directory)
+    return fs.readdirSync(this.directory).toSorted()
   }
 
-  toStruct() {
-    const res: ValueTree = new Map()
+  toStruct(): Map<string, ValueTree> {
+    const res = new Map<string, ValueTree>()
     for (const key of this.keys()) {
       const subobj = this.get(key)
-      if (typeof subobj === 'string') {
+      if (subobj instanceof FsMap) {
+        res.set(key, subobj.toStruct())
+      } else if (subobj !== undefined) {
         res.set(key, subobj)
-      } else {
-        const fspath = path.join(this.directory, key)
-        res.set(key, new FsMap(fspath).toStruct())
       }
     }
     return res

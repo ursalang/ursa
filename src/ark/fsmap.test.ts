@@ -1,7 +1,10 @@
+import fs from 'fs'
+import path from 'path'
 import test from 'ava'
+import tmp from 'tmp'
 
 import {dirTest} from '../testutil.js'
-import {FsMap, type ValueTree} from './fsmap.js'
+import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 
 function objTest(title: string, dir: string, value: ValueTree) {
   test(title, (t) => {
@@ -52,3 +55,72 @@ objTest(
   'test/fsmap/subdir-with-contents',
   new Map<string, ValueTree>([['a', new Map([['x', 'abc'], ['y', 'xyz']])]]),
 )
+
+test(
+  'Replace a directory with a file, and a file with a directory',
+  dirTest,
+  'test/fsmap/one-file',
+  (_t, dir) => {
+    const dirMap = new FsMap(dir)
+    dirMap.set('a', new Map([['x', new Map([['y', 'z']])]]))
+    dirMap.set('a', 'abc')
+    dirMap.set('a', new Map())
+    dirMap.set('a', 'xyz')
+  },
+)
+
+test(
+  'Delete directories with contents, with delete or by setting null',
+  dirTest,
+  'test/fsmap/one-file',
+  (t, dir) => {
+    const dirMap = new FsMap(dir)
+    dirMap.set('a', 'xyz')
+    dirMap.set('b', new Map([['x', new Map([['y', 'z']])]]))
+    t.true(dirMap.delete('b'))
+    t.false(dirMap.delete('b'))
+    dirMap.set('c', new Map([['x', 'y']]))
+    dirMap.set('c', null)
+    dirMap.set('c', null)
+  },
+)
+
+test('Read a missing entry, and test for entries', (t) => {
+  const dirMap = new FsMap('test/fsmap/subdir-with-contents')
+  t.is(dirMap.get('b'), undefined)
+  t.true(dirMap.has('a'))
+  t.false(dirMap.has('b'))
+  const sub = dirMap.get('a')
+  t.true(sub instanceof FsMap)
+  t.is((sub as FsMap).get('x'), 'abc')
+  t.deepEqual((sub as FsMap).keys(), ['x', 'y'])
+})
+
+test('Invalid file names are errors', (t) => {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tmpDir.removeCallback)
+  const dirMap = new FsMap(tmpDir.name)
+  for (const key of ['', '.', '..', 'a/b', `a${path.sep}b`, 'a\0b']) {
+    t.throws(() => dirMap.set(key, 'x'), {instanceOf: FsMapError}, key)
+    t.throws(() => dirMap.get(key), {instanceOf: FsMapError}, key)
+    t.throws(() => dirMap.delete(key), {instanceOf: FsMapError}, key)
+  }
+  t.throws(() => dirMap.set('a', new Map([['b/c', 'x']])), {instanceOf: FsMapError})
+  // Nothing is written if any part of the value is invalid.
+  t.deepEqual(fs.readdirSync(tmpDir.name), [])
+})
+
+test('Only strings and maps with string keys can be stored', (t) => {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tmpDir.removeCallback)
+  const dirMap = new FsMap(tmpDir.name)
+  for (const value of [1, true, ['a'], {a: 'b'}, new Map([[1, 'x']]), new Map([['a', 1]])]) {
+    t.throws(() => dirMap.set('a', value as unknown as ValueTree), {instanceOf: FsMapError})
+  }
+  t.deepEqual(fs.readdirSync(tmpDir.name), [])
+})
+
+test('Binding a missing directory or a file is an error', (t) => {
+  t.throws(() => new FsMap('test/fsmap/no-such-directory'), {instanceOf: FsMapError})
+  t.throws(() => new FsMap('test/fs.ursa'), {instanceOf: FsMapError})
+})
