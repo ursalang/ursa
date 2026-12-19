@@ -119,6 +119,7 @@ Ursa {
     | Lets
     | Use
     | StructDecl
+    | TraitDecl
     | Implementation
     | break Exp?      -- break
     | continue        -- continue
@@ -149,10 +150,9 @@ Ursa {
   Member = var? ident TypeAnnotation? Initializer?
 
   // Traits
-  // TODO: super-traits
   // TODO: (associated) type declarations
-  TraitDecl = trait ident TypeParams? "{" ListOf<MethodDecl, #sc> #sc "}"
-  TraitBound = ListOf<ident, "+">
+  TraitDecl = trait ident TypeParams? SuperTraits? "{" ListOf<MethodDecl, #sc> #sc "}"
+  SuperTraits = ":" NonemptyListOf<NamedType, "+">
   MethodDecl = pub? ident ":" FnType Block?
   Method = pub? ident ":" FnType Block
   ForClause = for NamedType
