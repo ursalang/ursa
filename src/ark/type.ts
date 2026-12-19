@@ -85,6 +85,10 @@ export class ArkStructType {
   // this struct.
   public methods = new Map<string, ArkMethodType>()
 
+  // The type arguments of the generic traits the struct implements, in
+  // terms of its type parameters.
+  public traitArgs = new Map<ArkTraitType, ArkType[]>()
+
   public isAnonymous(): boolean {
     return this.name === undefined
   }

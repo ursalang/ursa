@@ -869,3 +869,56 @@ Line 1, col 81:
                                                                                       ^
 
 Num does not implement Shape, the bound of T`)
+
+testGroup('Generic structs and traits', [
+  ['struct Box<T> { v: T }; let b = Box {v = 1}; b.v + 1', 2, ArkNumberTraitType],
+  ['struct Box<T> { v: T }; Box<Num> {v = 1}.v', 1, ArkNumberTraitType],
+  ['struct Box<T> { v: T }; impl<T> Box<T> { get: fn(self): T { self.v } }; [Box {v = 1}.get() + 1, Box {v = "a"}.get().len()]', [2, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['struct Pair<A, B> { a: A; b: B }; impl<A, B> Pair<A, B> { swap: fn(self): Pair<B, A> { Pair {a = self.b; b = self.a} } }; let f = fn() { let p = Pair {a = 1; b = "x"}.swap(); p.a.len() + p.b }; f()', 2, ArkNumberTraitType],
+  // A default of a generic member.
+  ['struct L<T> { xs: List<T> = [] }; let l = L {}; l.xs.push(1); l.xs.len()', 1, ArkNumberTraitType],
+  // A generic trait, implemented for a struct and for a generic struct.
+  ['trait Container<T> { get: fn(self, i: Num): T; first: fn(self): T { self.get(0) } }; struct Bag { items: List<Num> }; impl Container<Num> for Bag { get: fn(self, i) { self.items.get(i) } }; struct Box<T> { v: T }; impl<T> Container<T> for Box<T> { get: fn(self, i) { self.v } }; let firstOf = fn<U, C: Container<U>>(c: C): U { c.first() }; [firstOf(Bag {items = [3, 4]}), Bag {items = [5]}.get(0), Box {v = 7}.first(), firstOf(Box {v = 8})]', [3, 5, 7, 8], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+])
+
+testCompileError('Wrong type argument of a generic struct literal', 'struct Box<T> { v: T }; Box<Str> {v = 1}', `\
+Line 1, col 39:
+> 1 | struct Box<T> { v: T }; Box<Str> {v = 1}
+                                            ^
+
+Member \`v' of struct Box should be Str, but is Num`)
+
+testCompileError('Wrong argument of a method of a generic struct', 'struct Box<T> { var v: T }; impl<T> Box<T> { set: fn(self, x: T) { self.v := x } }; let b = Box {v = 1}; b.set("a")', `\
+Line 1, col 112:
+> 1 | struct Box<T> { var v: T }; impl<T> Box<T> { set: fn(self, x: T) { self.v := x } }; let b = Box {v = 1}; b.set("a")
+                                                                                                                     ^~~
+
+Expecting Num found Str`)
+
+testCompileError('Unsatisfied generic trait bound', 'trait Container<T> { get: fn(self, i: Num): T }; struct Box<T> { v: T }; impl<T> Container<T> for Box<T> { get: fn(self, i) { self.v } }; let s = fn<C: Container<Str>>(c: C) { c.get(0) }; s(Box {v = 1})', `\
+Line 1, col 191:
+> 1 | trait Container<T> { get: fn(self, i: Num): T }; struct Box<T> { v: T }; impl<T> Container<T> for Box<T> { get: fn(self, i) { self.v } }; let s = fn<C: Container<Str>>(c: C) { c.get(0) }; s(Box {v = 1})
+                                                                                                                                                                                                    ^~~~~~~~~~~
+
+Box<Num> does not implement Container<Str>, the bound of C`)
+
+testCompileError('Impl for an instance of a generic struct', 'struct Box<T> { v: T }; impl Box<Num> { get: fn(self) { self.v } }', `\
+Line 1, col 30:
+> 1 | struct Box<T> { v: T }; impl Box<Num> { get: fn(self) { self.v } }
+                                   ^~~~~~~~
+
+An impl for Box must be for all its instances, as in impl<T> Box<T>`)
+
+testCompileError('Impl with type arguments of a non-generic struct', 'struct P { a: Num }; impl<T> P<T> { get: fn(self) { self.a } }', `\
+Line 1, col 30:
+> 1 | struct P { a: Num }; impl<T> P<T> { get: fn(self) { self.a } }
+                                   ^~~~
+
+Struct P is not generic`)
+
+testCompileError('Conditional impl', 'struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }', `\
+Line 1, col 66:
+> 1 | struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }
+                                                                       ^~~~~~~
+
+Conditional impls (with bounds on their type parameters) are not supported yet`)

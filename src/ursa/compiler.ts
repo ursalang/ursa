@@ -279,6 +279,8 @@ type MethodInfo = {
 type DeclInfo = {
   // For an impl, the struct it is for; for a trait, the trait.
   type: ArkStructType | ArkTraitType
+  // For an impl, the type of Self.
+  selfType?: ArkType
   // For an impl of a trait, the trait.
   trait?: ArkTraitType
   // The arguments with which to compile the methods' bodies, in which Self
@@ -337,10 +339,7 @@ function methodBody(method: ParserNode): ParserNode {
 // when a method is used. Default methods' bodies are checked once, with
 // Self standing for any type that implements the trait.
 function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
-  const [_trait, _ident, typeParams, superTraits, _open, methods] = decl.children
-  if (typeParams.children.length > 0) {
-    a.errors.push(new ArkCompilerError('Generic traits are not supported yet', typeParams.source))
-  }
+  const [_trait, _ident, _typeParams, superTraits, _open, methods] = decl.children
   if (superTraits.children.length > 0) {
     for (const node of superTraits.children[0].children[1].asIteration().children) {
       const superTrait = node.toType({...a, inBound: true})
@@ -352,11 +351,11 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
     }
   }
   const selfVar = new ArkTypeVar(0, 'Self')
-  selfVar.bounds = [trait]
+  selfVar.bounds = [isGeneric(trait) ? new ArkInstantiatedType(trait, trait.typeParameters) : trait]
   selfVar.isSelf = true
   const types = new Map(a.types)
   types.set('Self', selfVar)
-  const traitA = {...a, types}
+  const traitA = {...a, types, typeVars: declTypeVars.get(trait)}
   const infos: MethodInfo[] = []
   for (const method of methods.asIteration().children) {
     const info = declareMethod(traitA, method, selfVar)
@@ -383,34 +382,69 @@ function checkMethodClash(a: ParserArgs, structType: ArkStructType, name: string
 // its trait, to its struct's type.
 function declareImpl(a: ParserArgs, impl: ParserNode) {
   const [_impl, typeParams, target, forClause, _open, methods] = impl.children
-  if (typeParams.children.length > 0) {
-    a.errors.push(new ArkCompilerError('Generic impls are not supported yet', typeParams.source))
+  const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : target
+  const structType = (a.types ?? globalTypes).get(structNode.children[0].sourceString)
+  if (!(structType instanceof ArkStructType)) {
+    if (structType !== undefined) {
+      a.errors.push(new ArkCompilerError(`Only structs may have impls, not ${structNode.children[0].sourceString}`, structNode.source))
+    } else {
+      structNode.toType(a) // Report the bad type.
+    }
     return
   }
+  // The impl's type parameters are the struct's: `impl<T> Box<T>`.
+  const typeVars = new Map(a.typeVars)
+  const implParams = typeParams.children.length > 0
+    ? typeParams.children[0].children[1].asIteration().children
+    : []
+  const structArgs = structNode.children[1].children.length > 0
+    ? structNode.children[1].children[0].children[1].asIteration().children
+    : []
+  const argNames = structArgs.map((arg) => arg.sourceString)
+  const paramNames = implParams.map((p) => p.children[0].sourceString)
+  if (structArgs.length !== structType.typeParameters.length
+    || argNames.some((name, i) => argNames.indexOf(name) !== i || !paramNames.includes(name))
+    || paramNames.some((name) => !argNames.includes(name))) {
+    const params = structType.typeParameters.map((p) => p.name!).join(', ')
+    a.errors.push(new ArkCompilerError(
+      structType.typeParameters.length === 0
+        ? `Struct ${structName(structType)} is not generic`
+        : `An impl for ${structName(structType)} must be for all its instances, as in impl<${params}> ${structName(structType)}<${params}>`,
+      structNode.source,
+    ))
+    return
+  }
+  for (const p of implParams) {
+    if (p.children[1].children.length > 0) {
+      a.errors.push(new ArkCompilerError('Conditional impls (with bounds on their type parameters) are not supported yet', p.source))
+      return
+    }
+    const name = p.children[0].sourceString
+    typeVars.set(name, structType.typeParameters[argNames.indexOf(name)])
+  }
+  const selfType = isGeneric(structType)
+    ? new ArkInstantiatedType(structType, structType.typeParameters)
+    : structType
+  const types = new Map(a.types)
+  types.set('Self', selfType)
+  const implA = {...a, types, typeVars}
   let trait: ArkTraitType | undefined
-  let structNode = target
+  let traitArgs: ArkType[] | undefined
   if (forClause.children.length > 0) {
-    const traitType = target.toType({...a, inBound: true})
-    if (!isUserTrait(traitType)) {
+    const traitType = target.toType({...implA, inBound: true})
+    const base = traitType instanceof ArkInstantiatedType ? traitType.baseType : traitType
+    if (!isUserTrait(base)) {
       if (traitType !== ArkUnknownType) {
         a.errors.push(new ArkCompilerError(`${target.sourceString} is not a user-defined trait`, target.source))
       }
       return
     }
-    trait = traitType
-    structNode = forClause.children[0].children[1]
-  }
-  const structType = structNode.toType(a)
-  if (!(structType instanceof ArkStructType)) {
-    if (structType !== ArkUnknownType) {
-      a.errors.push(new ArkCompilerError(`Only structs may have impls, not ${structNode.sourceString}`, structNode.source))
+    trait = base
+    if (traitType instanceof ArkInstantiatedType) {
+      traitArgs = [...traitType.typeArguments.values()]
     }
-    return
   }
-  const types = new Map(a.types)
-  types.set('Self', structType)
-  const implA = {...a, types}
-  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, structType))
+  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType))
   const names = new Set<string>()
   for (const info of infos) {
     const source = info.node.children[1].source
@@ -436,9 +470,12 @@ function declareImpl(a: ParserArgs, impl: ParserNode) {
       checkMethodClash(a, structType, name, target.source, trait)
     }
     structType.traits.add(trait)
+    if (traitArgs !== undefined) {
+      structType.traitArgs.set(trait, traitArgs)
+    }
   }
   a.decls!.set(impl.source.startIdx, {
-    type: structType, trait, a: implA, methods: infos,
+    type: structType, selfType, trait, a: implA, methods: infos,
   })
 }
 
@@ -466,6 +503,10 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
     }
   }
 }
+
+// The type variables in scope in a struct or trait declaration: those of
+// the enclosing functions, and the declaration's type parameters.
+const declTypeVars = new WeakMap<ArkStructType | ArkTraitType, Map<string, ArkTypeVar> | undefined>()
 
 // The names of the default methods of a trait.
 const traitDefaultNames = new WeakMap<ArkTraitType, Set<string>>()
@@ -518,7 +559,7 @@ function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
   const forClause = impl.children[3]
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : impl.children[2]
   const descriptor = descriptorRef(a, structType, structNode.source)
-  return new ArkImpl(descriptor, methods, impl.source, structType, info.trait)
+  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, structType.traitArgs.get(info.trait!))
 }
 
 // Compile a trait declaration to a let-binding of its descriptor: a struct
@@ -586,17 +627,26 @@ function declareTypes(a: ParserArgs, exps: ParserNode[]): ParserArgs {
     types.set(name, ty)
     return ty
   }
-  const structs: [ParserNode, ArkStructType][] = structDecls.map((decl) => {
-    const typeParams = decl.children[2]
-    if (typeParams.children.length > 0) {
-      a.errors.push(new ArkCompilerError('Generic structs are not supported yet', typeParams.source))
-    }
-    return [decl, declare(decl, 'struct', new ArkStructType(decl.children[1].sourceString, new Map())) as ArkStructType]
-  })
+  const structs: [ParserNode, ArkStructType][] = structDecls.map(
+    (decl) => [decl, declare(decl, 'struct', new ArkStructType(decl.children[1].sourceString, new Map())) as ArkStructType],
+  )
   const traits: [ParserNode, ArkTraitType][] = traitDecls.map(
     (decl) => [decl, declare(decl, 'trait', new ArkTraitType(decl.children[1].sourceString)) as ArkTraitType],
   )
+  // Now that all the names are declared, declare the type parameters,
+  // whose bounds may refer to them.
+  for (const [decl, ty] of [...structs, ...traits]) {
+    const typeParams = decl.children[2]
+    const paramA = withTypeParams(innerA, typeParams)
+    if (typeParams.children.length > 0) {
+      ty.typeParameters = typeParams.children[0].children[1].asIteration().children.map(
+        (p) => paramA.typeVars!.get(p.children[0].sourceString)!,
+      )
+    }
+    declTypeVars.set(ty, paramA.typeVars)
+  }
   for (const [decl, structType] of structs) {
+    const memberA = {...innerA, typeVars: declTypeVars.get(structType)}
     for (const member of decl.children[4].asIteration().children) {
       const [isVar, ident, typeAnnotation, initializer] = member.children
       const name = ident.sourceString
@@ -605,7 +655,7 @@ function declareTypes(a: ParserArgs, exps: ParserNode[]): ParserArgs {
       }
       // A member with neither a type annotation nor a default has a type
       // inferred from its uses.
-      const ty = maybeType(innerA, typeAnnotation)
+      const ty = maybeType(memberA, typeAnnotation)
       makeMonomorphic(ty)
       structType.members.set(name, new ArkMemberType(
         ty,
@@ -646,7 +696,7 @@ function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
         outerLoop: undefined,
         outerFn: fn,
         inGenerator: false,
-        typeVars: a.typeVars,
+        typeVars: declTypeVars.get(structType) ?? a.typeVars,
         types: a.types,
         relaxed: a.relaxed,
         errors: a.errors,
@@ -823,20 +873,26 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     if (compiledType === ArkStructTraitType) {
       return new ArkStructLiteral(undefined, inits, undefined, this.source)
     }
-    if (!(compiledType instanceof ArkStructType)) {
+    const structType = compiledType instanceof ArkInstantiatedType
+      ? compiledType.baseType
+      : compiledType
+    if (!(structType instanceof ArkStructType)) {
       if (compiledType !== ArkUnknownType) {
         a.errors.push(new ArkCompilerError(`${type.sourceString} is not a struct`, type.source))
       }
       return new ArkStructLiteral(undefined, inits, undefined, this.source)
     }
-    const descriptor = () => descriptorRef(a, compiledType, type.source)
+    const descriptor = () => descriptorRef(a, structType, type.source)
     // Members that are not given take their defaults.
-    for (const [member, memberType] of compiledType.members) {
+    for (const [member, memberType] of structType.members) {
       if (memberType.hasDefault && !inits.has(member)) {
-        inits.set(member, new ArkCall(new ArkStructDefault(descriptor(), member, compiledType), []))
+        inits.set(member, new ArkCall(new ArkStructDefault(descriptor(), member, structType), []))
       }
     }
-    return new ArkStructLiteral(compiledType, inits, descriptor(), this.source)
+    const literal = new ArkStructLiteral(structType, inits, descriptor(), this.source)
+    // The type of a literal of a generic struct is an instance of it.
+    literal.type = compiledType
+    return literal
   },
 
   PostfixExp_property(exp, _dot, property) {

@@ -68,7 +68,7 @@ import {
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
+  ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkTypeVar, ArkMethodType,
   ArkInstantiatedType, ArkMemberType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -264,6 +264,41 @@ function substSelf<T extends ArkType>(ty: T, selfType: ArkType, envType = selfTy
     }
     return t instanceof ArkTypeVar ? env.get(t) : undefined
   }) as T
+}
+
+// Substitute type arguments for type parameters in a type.
+function substParams(ty: ArkType, params: ArkTypeVar[], args: ArkType[]): ArkType {
+  const env = new Map(params.map((p, i) => [p, args[i]]))
+  return mapType(ty, (t) => (t instanceof ArkTypeVar ? env.get(t) : undefined))
+}
+
+// The type of a method of a trait, as implemented by a struct: the trait's
+// type parameters are replaced by the impl's type arguments.
+function traitMethodForStruct(
+  structType: ArkStructType,
+  trait: ArkTraitType,
+  method: ArkMethodType,
+): ArkMethodType {
+  const args = structType.traitArgs.get(trait)
+  return args === undefined
+    ? method
+    : new ArkMethodType(substParams(method.type, trait.typeParameters, args) as ArkFnType, method.isPub)
+}
+
+// Find a method of a struct: an inherent method, or a method of a trait it
+// implements.
+function structMethod(structType: ArkStructType, name: string): ArkMethodType | undefined {
+  const method = structType.methods.get(name)
+  if (method !== undefined) {
+    return method
+  }
+  for (const trait of structType.traits) {
+    const traitMethod = trait.methods.get(name)
+    if (traitMethod !== undefined) {
+      return traitMethodForStruct(structType, trait, traitMethod)
+    }
+  }
+  return undefined
 }
 
 // Whether a type implements a trait.
@@ -492,8 +527,8 @@ class TypeChecker {
     }
     for (const bound_ of v.bounds) {
       const bound = prune(bound_)
-      const ok = bound instanceof ArkInstantiatedType && ty instanceof ArkInstantiatedType
-        ? ty.baseType === bound.baseType && this.unify(ty, bound)
+      const ok = bound instanceof ArkInstantiatedType
+        ? this.satisfiesGenericBound(ty, bound)
         : implementsTrait(ty, boundTrait(bound)!)
       if (!ok) {
         this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(v)}`
@@ -503,13 +538,34 @@ class TypeChecker {
     return true
   }
 
+  // Whether a type satisfies a bound that is an instance of a generic
+  // trait: it is an instance of the trait whose type arguments unify with
+  // the bound's, or a struct that implements such an instance.
+  satisfiesGenericBound(ty: ArkType, bound: ArkInstantiatedType): boolean {
+    if (ty instanceof ArkInstantiatedType && ty.baseType === bound.baseType) {
+      return this.unify(ty, bound)
+    }
+    const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+    if (!(structType instanceof ArkStructType) || !(bound.baseType instanceof ArkTraitType)) {
+      return false
+    }
+    const args = structType.traitArgs.get(bound.baseType)
+    if (args === undefined) {
+      return false
+    }
+    const boundArgs = [...bound.typeArguments.values()]
+    return args.every((arg, i) => this.unify(substSelf(arg, ty), boundArgs[i]))
+  }
+
   unify(t1_: ArkType, t2_: ArkType): boolean {
     const t1 = prune(t1_)
     const t2 = prune(t2_)
     if (t1 === t2) {
       return true
     }
-    if (t1 instanceof ArkTypeVar) {
+    // Bind an ordinary type variable rather than a polymorphic one, such
+    // as a type parameter of a generic struct.
+    if (t1 instanceof ArkTypeVar && !(this.polymorphic.has(t1) && t2 instanceof ArkTypeVar)) {
       return this.bindVar(t1, t2)
     }
     if (t2 instanceof ArkTypeVar) {
@@ -653,8 +709,9 @@ class TypeChecker {
       || receiver instanceof ArkInstantiatedType) {
       const baseType = receiver instanceof ArkInstantiatedType ? receiver.baseType : receiver
       // A struct has the methods of every type, such as `equals`.
-      const method = baseType.getMethod(exp.prop)
-        ?? (baseType instanceof ArkStructType ? universalMethod : undefined)
+      const method = baseType instanceof ArkStructType
+        ? structMethod(baseType, exp.prop) ?? universalMethod
+        : baseType.getMethod(exp.prop)
       if (method === undefined) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
@@ -838,20 +895,39 @@ class TypeChecker {
   }
 
   // Check the members of a literal of a declared struct.
-  checkStructLiteral(exp: ArkStructLiteral, structType: ArkStructType) {
+  checkStructLiteral(exp: ArkStructLiteral, structType: ArkStructType): ArkType {
+    // A literal of a generic struct is an instance of it, whose type
+    // arguments are inferred unless they are given.
+    let literalType = prune(exp.type)
+    if (isGeneric(structType) && !(literalType instanceof ArkInstantiatedType)) {
+      literalType = this.freshInstance(structType)
+    }
+    if (literalType instanceof ArkInstantiatedType) {
+      this.adopt(literalType, this.level)
+    }
     for (const [name, v] of exp.members) {
       const ty = this.infer(v)
       const member = structType.members.get(name)
       if (member === undefined) {
         this.error(`Struct ${structType.name} has no member \`${name}'`, v.sourceLoc ?? exp.sourceLoc)
-      } else if (!this.unifyMember(member.type, ty)) {
-        this.error(`Member \`${name}' of struct ${structType.name} should be ${typeName(member.type)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
+        continue
+      }
+      const memberType = substSelf(member.type, literalType)
+      // A default has already been checked against the member's type;
+      // the value of a default of a generic member has the instance's type.
+      if (v instanceof ArkCall && v.fn instanceof ArkStructDefault) {
+        v.type = memberType
+        continue
+      }
+      if (!this.unifyMember(memberType, ty)) {
+        this.error(`Member \`${name}' of struct ${structType.name} should be ${typeName(memberType)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
       }
     }
     const missing = [...structType.members.keys()].filter((name) => !exp.members.has(name))
     if (missing.length > 0) {
       this.error(`Missing member${missing.length > 1 ? 's' : ''} of struct ${structType.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, exp.sourceLoc)
     }
+    return literalType
   }
 
   // Check that the member assigned by an assignment to a property of a
@@ -978,9 +1054,12 @@ class TypeChecker {
       for (const [name, method] of exp.methods) {
         // The type of a method of a trait impl is that of the trait's
         // method, for the impl's struct.
-        const traitMethod = exp.trait?.getMethod(name)
+        const traitMethod = exp.trait?.methods.get(name)
         if (method instanceof ArkFn && traitMethod !== undefined) {
-          const expected = substSelf(traitMethod.type, exp.structType!)
+          const traitType = exp.traitArgs === undefined
+            ? traitMethod.type
+            : substParams(traitMethod.type, exp.trait!.typeParameters, exp.traitArgs)
+          const expected = substSelf(traitType, exp.structType!)
           if (!this.unify(method.type, expected)) {
             this.error(`Method \`${name}' should have type ${typeName(expected)}, as in trait ${exp.trait!.name}, but has type ${typeName(method.type)}`, method.sourceLoc)
           }
@@ -989,6 +1068,10 @@ class TypeChecker {
       }
       return ArkNullTraitType
     } else if (exp instanceof ArkStructDecl) {
+      // A generic struct's type parameters are polymorphic.
+      for (const v of exp.structType.typeParameters) {
+        this.polymorphic.add(v)
+      }
       for (const [name, fn] of exp.defaults) {
         this.infer(fn)
         if (!this.unifyMember(exp.structType.members.get(name)!.type, fn.returnType)) {
@@ -1012,8 +1095,7 @@ class TypeChecker {
         }
         return new ArkStructType(undefined, members)
       }
-      this.checkStructLiteral(exp, exp.structType)
-      return exp.type
+      return this.checkStructLiteral(exp, exp.structType)
     } else if (exp instanceof ArkListLiteral) {
       return this.literalType(
         exp,
