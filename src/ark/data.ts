@@ -82,7 +82,7 @@ export class NativeFn<T extends ArkVal[]> extends ArkCallable {
 export const ArkStructTraitType = new ArkTraitType('Struct')
 // Need to define ArkBooleanTraitType before setting methods
 
-export class ArkStructBase extends ArkAbstractStructBase {
+class ArkStructBase extends ArkAbstractStructBase {
   type: ArkType = ArkStructTraitType
 
   public members: Map<string, ArkVal> = new Map()

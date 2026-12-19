@@ -62,7 +62,7 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType, ArkStructBase,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType,
   ArkStructTraitType, ArkTypedId, globalTypes,
 } from './data.js'
 import {
@@ -691,14 +691,6 @@ class TypeChecker {
     const objType = prune(objType_)
     if (isDynamic(objType)) {
       return ArkAnyType
-    }
-    if (exp.obj instanceof ArkGlobal && exp.obj.val instanceof ArkStructBase) {
-      const member = exp.obj.val.members.get(exp.prop)
-      if (member === undefined) {
-        this.error(`Invalid property \`${exp.prop}'`, exp.sourceLoc)
-        return ArkAnyType
-      }
-      return member.type
     }
     const structType = objType instanceof ArkInstantiatedType ? objType.baseType : objType
     if (structType instanceof ArkStructType) {
