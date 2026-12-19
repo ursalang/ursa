@@ -96,6 +96,19 @@ test('Read a missing entry, and test for entries', (t) => {
   t.deepEqual((sub as FsMap).keys(), ['x', 'y'])
 })
 
+test('Read files and subdirectories by kind', (t) => {
+  const dirMap = new FsMap('test/fsmap/subdir-with-contents')
+  t.true(dirMap.isDir('a'))
+  t.false(dirMap.isDir('b'))
+  const sub = dirMap.getDir('a')
+  t.false(sub.isDir('x'))
+  t.is(sub.getFile('x'), 'abc')
+  t.is(sub.getFile('nonexistent'), undefined)
+  t.throws(() => dirMap.getFile('a'), {instanceOf: FsMapError, message: /is a directory/})
+  t.throws(() => sub.getDir('x'), {instanceOf: FsMapError, message: /is not a directory/})
+  t.throws(() => sub.getDir('nonexistent'), {instanceOf: FsMapError, message: /is not a directory/})
+})
+
 test('Invalid file names are errors', (t) => {
   const tmpDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tmpDir.removeCallback)

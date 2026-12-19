@@ -1,3 +1,23 @@
-let f = fs(argv.get(1))
-f.set("foo", {"a": "abc", "z": "xyz"})
-f.get("foo").get("a")
+// Use a directory as a map from names to files and subdirectories.
+let root = fs(argv.get(1))
+root.set("hello", "Hello, world!")
+let sub = root.mkdir("foo")
+sub.set("a", "abc")
+sub.set("z", "xyz")
+sub.set("tmp", "to be deleted")
+sub.delete("tmp")
+root.mkdir("gone").set("x", "y")
+root.delete("gone")
+for name in root.dir("foo").keys() {
+  print(name)
+}
+print(root.has("hello"), root.isDir("foo"), root.isDir("hello"), root.has("gone"))
+let count = fn(d: Dir): Num {
+  var n = 0
+  for entry in d.keys() {
+    n := n + 1
+  }
+  n
+}
+print(count(root), count(sub), sub.get("missing") == null)
+root.dir("foo").get("a")

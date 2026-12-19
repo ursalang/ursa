@@ -10,7 +10,7 @@ import tmp from 'tmp'
 import util from 'util'
 
 import {
-  ursaTest, ursaRelaxedTest, ursaRelaxedDirTest, ursaCommand, run,
+  ursaTest, ursaDirTest, ursaRelaxedTest, ursaCommand, run,
 } from '../testutil.js'
 
 [
@@ -90,8 +90,7 @@ for (const [title, file] of relaxedTests) {
 // Tests with extra arguments
 ursaRelaxedTest('Advent of Code 2023 day 25', 'test/advent-of-code-2023-day-25', ['./test/advent-of-code-2023-day-25-input.txt'])
 ursaRelaxedTest('Find symbols in input', 'test/syms', ['./test/use-jslib-fs.ursa'])
-ursaRelaxedDirTest('fs', 'test/fs', 'test/fs.result')
-ursaRelaxedDirTest('fs: set, get, has, keys and delete', 'test/fs-ops', 'test/fs-ops.result')
+ursaDirTest('fs', 'test/fs', 'test/fs.result')
 
 // Rosetta code examples with command-line arguments
 ursaRelaxedTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt'])

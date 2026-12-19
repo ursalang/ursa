@@ -87,8 +87,30 @@ export class FsMap {
     throw new FsMapError(`\`${fspath}' is not a file or directory`)
   }
 
+  // Read a file; undefined if there is no such entry.
+  getFile(key: string): string | undefined {
+    const value = this.get(key)
+    if (value instanceof FsMap) {
+      throw new FsMapError(`\`${key}' is a directory`)
+    }
+    return value
+  }
+
+  // Get a subdirectory, which must exist.
+  getDir(key: string): FsMap {
+    const value = this.get(key)
+    if (!(value instanceof FsMap)) {
+      throw new FsMapError(`\`${key}' is not a directory`)
+    }
+    return value
+  }
+
   has(key: string): boolean {
     return fs.existsSync(this.path(key))
+  }
+
+  isDir(key: string): boolean {
+    return fs.statSync(this.path(key), {throwIfNoEntry: false})?.isDirectory() ?? false
   }
 
   // Store `value` under `key`, replacing any existing file or directory.

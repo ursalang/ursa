@@ -4,9 +4,9 @@
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkUndefined, NativeStruct,
+  ArkUndefined, NativeStruct, ArkDir,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
+  ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
@@ -49,6 +49,8 @@ function typeToStr(ty: ArkType): string {
       return 'Map'
     case ArkStructTraitType:
       return 'Struct'
+    case ArkDirTraitType:
+      return 'Dir'
     default:
   }
   if (ty instanceof ArkFnType) {
@@ -66,6 +68,9 @@ export function valToJs(val: ArkVal | ArkExp) {
   function doValToJs(val: ArkVal | ArkExp): unknown {
     if (val instanceof NativeStruct) {
       return val.obj
+    }
+    if (val instanceof ArkDir) {
+      return val.dir
     }
     if (val instanceof ArkExp && val.debug !== undefined) {
       const name = val.debug.name

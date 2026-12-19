@@ -572,6 +572,72 @@ export class ArkMap extends ArkStructBase {
   }
 }
 
+// A directory on disk, as a map from names to file contents (strings) and
+// subdirectories. See FsMap.
+// FIXME: `get' returns null for a missing file, so its type should be
+// Union<Str, Null>.
+export const ArkDirTraitType = new ArkTraitType('Dir', new Map(), new Set([ArkStructTraitType]))
+ArkDirTraitType.methods = new Map([
+  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType))],
+  ['dir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
+  ['set', new ArkMethodType(new ArkFnType(
+    false,
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkStringTraitType)],
+    ArkSelfType,
+  ))],
+  ['mkdir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
+  ['delete', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['has', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['isDir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
+  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
+])
+
+export class ArkDir extends ArkStructBase {
+  static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
+
+  static {
+    const keys = new NativeFn([], new ArkFnType(true, undefined, ArkStringTraitType), (thisVal: ArkDir) => {
+      const generator = (function* dirKeysGenerator() {
+        for (const key of thisVal.dir.keys()) {
+          yield ArkString(key)
+        }
+        return ArkNull()
+      }())
+      return new NativeFn([], ArkStringTraitType, () => generator.next().value)
+    })
+    ArkDir.addMethods([
+      ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkDir, name: ArkStringVal) => {
+        const contents = thisVal.dir.getFile(name.val)
+        return contents === undefined ? ArkNull() : ArkString(contents)
+      })],
+      ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
+      ['set', new NativeFn(
+        [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkStringTraitType)],
+        ArkDirTraitType,
+        (thisVal: ArkDir, name: ArkStringVal, val: ArkStringVal) => {
+          thisVal.dir.set(name.val, val.val)
+          return thisVal
+        },
+      )],
+      ['mkdir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => {
+        thisVal.dir.set(name.val, new Map())
+        return new ArkDir(thisVal.dir.getDir(name.val))
+      })],
+      ['delete', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.delete(name.val)))],
+      ['has', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.has(name.val)))],
+      ['isDir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.isDir(name.val)))],
+      ['keys', keys],
+      ['iter', keys],
+    ])
+  }
+
+  constructor(public dir: FsMap) {
+    super()
+    this.type = ArkDirTraitType
+  }
+}
+
 export class ArkRef {
   constructor(public val: ArkVal = ArkNull()) {}
 
@@ -628,7 +694,7 @@ export const globals = new Map<string, ArkVal>([
     writeString(str.val)
     return ArkNull()
   })],
-  ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkAnyType, (path: ArkStringVal) => new NativeStruct(new FsMap(path.val)))],
+  ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkDirTraitType, (path: ArkStringVal) => new ArkDir(new FsMap(path.val)))],
   // FIXME: type
   ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkNullTraitType, function* gen(ms) {
     yield* sleep((ms as ArkNumberVal).val)
@@ -762,6 +828,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Struct', ArkStructTraitType],
   ['List', ArkListTraitType],
   ['Map', ArkMapTraitType],
+  ['Dir', ArkDirTraitType],
   ['Fn', new ArkFnType(false, undefined, ArkAnyType)],
 
   // TODO: implement union types.

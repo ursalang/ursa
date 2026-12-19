@@ -34,7 +34,7 @@ import {
   ArkNumber, ArkNullVal, ArkNumberVal, ArkStruct, ArkString,
   ArkStringVal, ArkVal, NativeFn, ArkOperation, ArkTypedId,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
+  ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkAnonymousStruct,
 } from '../data.js'
 import {
@@ -79,6 +79,8 @@ function typeToJs(ty: ArkType): string {
       return 'ArkMapTraitType'
     case ArkStructTraitType:
       return 'ArkStructTraitType'
+    case ArkDirTraitType:
+      return 'ArkDirTraitType'
     default:
   }
   if (ty instanceof ArkFnType) {
@@ -134,6 +136,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkListTraitType,
   ArkMap,
   ArkMapTraitType,
+  ArkDirTraitType,
   ArkOperation,
   ArkTypedId,
   ArkUnionType,

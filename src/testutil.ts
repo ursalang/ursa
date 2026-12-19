@@ -343,7 +343,7 @@ function mkTester<Args extends unknown[]>(macro: Macro<Args, unknown>) {
 }
 
 export const ursaTest = mkTester(reformattingCliTest([]))
+export const ursaDirTest = mkTester(reformattingCliDirTest([]))
 
 // Tests of programs that need relaxed mode, as they use Any.
 export const ursaRelaxedTest = mkTester(reformattingCliTest(['--relaxed']))
-export const ursaRelaxedDirTest = mkTester(reformattingCliDirTest(['--relaxed']))
