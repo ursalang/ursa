@@ -17,7 +17,7 @@ import {compile} from './reader.js'
 import {testArkGroup as testGroup} from '../testutil.js'
 import {expToInst} from './flatten.js'
 import {
-  ArkAnyType, ArkFnType, ArkMethodType, ArkTraitType, ArkUnionType,
+  ArkAnyType, ArkFnType, ArkMethodType, ArkTraitType, ArkUnionType, ArkStructType, ArkMemberType,
 } from './type.js'
 import {typeEquals} from './type-check.js'
 
@@ -76,6 +76,9 @@ testGroup('let', [
 
 testGroup('Structs', [
   ['{"a":1,"=":2,"!=":3}', {a: 1, '=': 2, '!=': 3}, ArkAnyType],
+  ['{"a":1,"b":["str","x"]}', {a: 1, b: 'x'}, ArkAnyType],
+  ['["let",[["const","$P","Struct",["struct","P",["x","y"],{}]]],["new","$P",{"x":1,"y":2}]]', {x: 1, y: 2}, ArkAnyType],
+  ['["let",[["const","$P","Struct",["struct","P",["x","y"],{"y":["fn",[],"Num",3]}]]],["prop","y",["new","$P",{"x":1,"y":[["prop","y","$P"]]}]]]', 3, ArkAnyType],
 ])
 
 testGroup('Lists', [
@@ -118,4 +121,21 @@ test('Trait method lookup through several supertraits', (t) => {
   const child = new ArkTraitType('Child', new Map(), new Set([parent]))
   t.is(child.getMethod('m'), method)
   t.is(child.getMethod('n'), undefined)
+})
+
+test('Invalid struct forms', (t) => {
+  t.throws(() => compile(['struct', 'P', ['x', 'x'], {}]))
+  t.throws(() => compile(['struct', 'P', ['x'], {y: ['fn', [], 'Num', 3]}]))
+  t.throws(() => compile(['new', 'P']))
+})
+
+test('Declared structs are nominal; anonymous structs are structural', (t) => {
+  const members = () => new Map([['a', new ArkMemberType(ArkNumberTraitType)]])
+  t.false(typeEquals(new ArkStructType('P', members()), new ArkStructType('P', members()), undefined))
+  t.true(typeEquals(new ArkStructType(undefined, members()), new ArkStructType(undefined, members()), undefined))
+  t.false(typeEquals(
+    new ArkStructType(undefined, members()),
+    new ArkStructType(undefined, new Map([['b', new ArkMemberType(ArkNumberTraitType)]])),
+    undefined,
+  ))
 })

@@ -8,16 +8,16 @@ import {
   debug,
 } from '../ark/util.js'
 import {ArkCompilerError} from '../ark/error.js'
-// import {ArkState} from '../ark/interpreter.js'
-import {compile /* , runWithTraceback */} from './compiler.js'
+import {compile} from './compiler.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
-// import {expToInst} from '../ark/flatten.js'
 import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkMapTraitType, ArkListTraitType,
 } from '../ark/data.js'
-import {typeName} from '../ark/type.js'
+import {
+  type ArkType, typeName, ArkAnyType, ArkStructType, ArkMemberType, ArkInstantiatedType,
+} from '../ark/type.js'
 
 testGroup('Comments', [
   ['// Comment', null, ArkNullTraitType],
@@ -533,27 +533,209 @@ testRelaxedGroup('Lists in relaxed mode', [
   ['let x = []; x == x', true, ArkBooleanTraitType],
 ])
 
-testGroup('Structs', [
-  // ['Struct {;}', {}],
+// A record type: the type of an anonymous struct.
+function recordType(members: [string, ArkType][]): ArkStructType {
+  return new ArkStructType(
+    undefined,
+    new Map(members.map(([name, ty]) => [name, new ArkMemberType(ty)])),
+  )
+}
+
+// Test that compiling `source` gives the error `message`, in both strict
+// and relaxed mode, or only in strict mode if `strictOnly` is true.
+function testCompileError(title: string, source: string, message: string, strictOnly = false) {
+  test(title, (t) => {
+    const error = t.throws(() => compile(source), {instanceOf: ArkCompilerError})
+    t.is(error.message, message)
+    const relaxed = () => compile(source, undefined, undefined, {relaxed: true})
+    if (strictOnly) {
+      t.notThrows(relaxed)
+    } else {
+      const relaxedError = t.throws(relaxed, {instanceOf: ArkCompilerError})
+      t.is(relaxedError.message, message)
+    }
+  })
+}
+
+testGroup('Anonymous structs', [
+  ['Struct {;}', {}, recordType([])],
   ['let x = {;}; x == x', true, ArkBooleanTraitType],
-  // ['Struct {a = 1; b = 2; c=3}', {a: 1, b: 2, c: 3}],
-  // FIXME: use this test again once we have classes
-  // ['let o = Struct {a = 1; b = 2}; o.b := 3; o', {a: 1, b: 3}],
+  ['Struct {a = 1; b = 2; c=3}', {a: 1, b: 2, c: 3}, recordType([['a', ArkNumberTraitType], ['b', ArkNumberTraitType], ['c', ArkNumberTraitType]])],
+  ['Struct {a = 1; b = "x"}', {a: 1, b: 'x'}, recordType([['a', ArkNumberTraitType], ['b', ArkStringTraitType]])],
+  ['Struct {a = 1; b = "x"}.b', 'x', ArkStringTraitType],
+  ['let s = Struct {a = 1}; s == s', true, ArkBooleanTraitType],
+  ['let r = if true { Struct {a = 1; b = "x"} } else { Struct {b = "y"; a = 2} }; r.a', 1, ArkNumberTraitType],
 ])
 
-// FIXME: reactivate once we can define structs
-// test('Struct assign invalid property', async (t) => {
-//   const error = await t.throwsAsync(async () => runWithTraceback(
-//     new ArkState(expToInst(compile('let o = Struct {a = 1; b = 2}; o.c := "abc"'))),
-//   ), {instanceOf: ArkCompilerError})
-//   t.not(error, undefined)
-//   t.is(error.message, `\
-// Line 1, col 32:
-// > 1 | let o = Struct {a = 1; b = 2}; o.c := "abc"
-//                                      ^~~
+// The type of an object whose property is used is never inferred to be a
+// record type.
+testRelaxedGroup('Anonymous structs in relaxed mode', [
+  ['let f = fn(r) { r.a }; f(Struct {a = 3})', 3, ArkAnyType],
+])
 
-// Invalid property \`c'`)
-// })
+testCompileError('Anonymous structs with different members', 'let r = if true { Struct {a = 1} } else { Struct {b = 2} }; r', `\
+Line 1, col 9:
+> 1 | let r = if true { Struct {a = 1} } else { Struct {b = 2} }; r
+              ^~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Branches of \`if' have different types: {a: Num} and {b: Num}`)
+
+testCompileError('Anonymous structs with different member types', 'let r = if true { Struct {a = 1} } else { Struct {a = "x"} }; r', `\
+Line 1, col 9:
+> 1 | let r = if true { Struct {a = 1} } else { Struct {a = "x"} }; r
+              ^~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Branches of \`if' have different types: {a: Num} and {a: Str}`)
+
+testCompileError('Struct assign invalid property', 'let o = Struct {a = 1; b = 2}; o.c := "abc"', `\
+Line 1, col 32:
+> 1 | let o = Struct {a = 1; b = 2}; o.c := "abc"
+                                     ^~~
+
+Invalid property \`c'`)
+
+testCompileError('Anonymous struct members are not var', 'let o = Struct {a = 1; b = 2}; o.b := 3', `\
+Line 1, col 32:
+> 1 | let o = Struct {a = 1; b = 2}; o.b := 3
+                                     ^~~
+
+Cannot assign to non-'var' member \`b'`)
+
+testCompileError('A declared struct is not an anonymous struct', 'struct P { a: Num }; let f = fn(p: P) { p }; f(Struct {a = 1})', `\
+Line 1, col 48:
+> 1 | struct P { a: Num }; let f = fn(p: P) { p }; f(Struct {a = 1})
+                                                     ^~~~~~~~~~~~~~
+
+Expecting P found {a: Num}`)
+
+testGroup('Structs', [
+  ['struct Point { x: Num; y: Num }; let p = Point {x = 3; y = 4}; p.x + p.y', 7, ArkNumberTraitType],
+  ['struct Point { x: Num; y: Num }; Point {y = 4; x = 3}', {x: 3, y: 4}, ArkAnyType],
+  ['struct P { a: Num; b: Str }; let p = P {a = 1; b = "x"}; p.b', 'x', ArkStringTraitType],
+  ['struct P { a: Num }; let p = P {a = 1}; let q = P {a = 1}; [p == p, p == q, p != q]', [true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // Defaults.
+  ['struct P { x: Num; y = 0 }; P {x = 1}', {x: 1, y: 0}, ArkAnyType],
+  ['struct P { x: Num; y = 0 }; P {x = 1; y = 2}.y', 2, ArkNumberTraitType],
+  ['struct P { a = "x" }; P {}.a', 'x', ArkStringTraitType],
+  ['let k = 10; struct P { a = k + 1 }; let f = fn() { P {} }; f().a', 11, ArkNumberTraitType],
+  // A default is evaluated afresh for each literal.
+  ['struct P { xs: List<Num> = [] }; let p = P {}; let q = P {}; p.xs.push(1); [p.xs.len(), q.xs.len()]', [1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // var members.
+  ['struct O { a: Num; var b: Num }; let o = O {a = 1; b = 2}; o.b := 3; o', {a: 1, b: 3}, ArkAnyType],
+  ['struct P { x: Num; var visits = 0 }; let p = P {x = 1}; p.visits := p.visits + 1; p.visits', 1, ArkNumberTraitType],
+  // Member types inferred from uses.
+  ['struct P { a }; let p = P {a = 3}; p.a + 1', 4, ArkNumberTraitType],
+  // Recursive and mutually recursive structs.
+  ['struct Node { v: Num; var next: Union<Node, Null> }; let n = Node {v = 1; next = Node {v = 2; next = null}}; n.next := null; n.v', 1, ArkNumberTraitType],
+  ['struct A { n: Num; b: Union<B, Null> }; struct B { a: A }; let b = B {a = A {n = 5; b = null}}; b.a.n', 5, ArkNumberTraitType],
+  // Struct names are block-scoped, and may be shadowed.
+  ['struct P { a: Num }; let x = { struct P { b: Str }; P {b = "x"}.b }; P {a = 1}.a', 1, ArkNumberTraitType],
+  ['let f = fn() { struct P { a: Num }; P {a = 2} }; f().a', 2, ArkNumberTraitType],
+  // A struct name does not clash with a variable name.
+  ['struct P { a: Num }; let P = 3; P {a = P}.a', 3, ArkNumberTraitType],
+  // The type of an object is inferred from the name of a property.
+  ['struct P { a: Num; b: Str }; let f = fn(p) { p.b }; f(P {a = 1; b = "x"})', 'x', ArkStringTraitType],
+  ['struct P { a: Num }; struct Q { b: Num }; let f = fn(p) { p.a + 1 }; f(P {a = 2})', 3, ArkNumberTraitType],
+])
+
+test('Type of a struct literal', (t) => {
+  t.is(typeName(compile('struct P { a: Num }; P {a = 1}').type), 'P')
+})
+
+testRelaxedGroup('Structs in relaxed mode', [
+  ['struct P { a }; let f = fn(p: P) { p.a }; 1', 1, ArkNumberTraitType],
+])
+
+testCompileError('Struct literal with a missing member', 'struct P { x: Num; y: Num }; P {x = 1}', `\
+Line 1, col 30:
+> 1 | struct P { x: Num; y: Num }; P {x = 1}
+                                   ^~~~~~~~~
+
+Missing member of struct P: \`y'`)
+
+testCompileError('Struct literal with an unknown member', 'struct P { x: Num }; P {x = 1; z = 2}', `\
+Line 1, col 36:
+> 1 | struct P { x: Num }; P {x = 1; z = 2}
+                                         ^
+
+Struct P has no member \`z'`)
+
+testCompileError('Struct literal with a duplicate member', 'struct P { x: Num }; P {x = 1; x = 2}', `\
+Line 1, col 32:
+> 1 | struct P { x: Num }; P {x = 1; x = 2}
+                                     ^
+
+Duplicate member \`x' in struct literal`)
+
+testCompileError('Struct literal with a member of the wrong type', 'struct P { x: Num }; P {x = "a"}', `\
+Line 1, col 29:
+> 1 | struct P { x: Num }; P {x = "a"}
+                                  ^~~
+
+Member \`x' of struct P should be Num, but is Str`)
+
+testCompileError('Struct with a duplicate member', 'struct P { a: Num; a: Str }', `\
+Line 1, col 20:
+> 1 | struct P { a: Num; a: Str }
+                         ^
+
+Duplicate member \`a' in struct P`)
+
+testCompileError('Duplicate struct in a block', 'struct P { a: Num }; struct P { b: Num }', `\
+Line 1, col 29:
+> 1 | struct P { a: Num }; struct P { b: Num }
+                                  ^
+
+Duplicate struct P in block`)
+
+testCompileError('Default of the wrong type', 'struct P { a: Num = "x" }', `\
+Line 1, col 21:
+> 1 | struct P { a: Num = "x" }
+                          ^~~
+
+Default of member \`a' does not match its type`)
+
+testCompileError('Assigning a non-var member', 'struct P { x: Num }; let p = P {x = 1}; p.x := 2', `\
+Line 1, col 41:
+> 1 | struct P { x: Num }; let p = P {x = 1}; p.x := 2
+                                              ^~~
+
+Cannot assign to non-'var' member \`x'`)
+
+testCompileError('Struct out of scope', 'let f = {struct P { a: Num }; P {a = 1}}; P {a = 2}', `\
+Line 1, col 43:
+> 1 | let f = {struct P { a: Num }; P {a = 1}}; P {a = 2}
+                                                ^
+
+Bad type \`P'`)
+
+testCompileError('Struct used before its declaration', 'P {a = 1}; struct P { a: Num }', `\
+Line 1, col 1:
+> 1 | P {a = 1}; struct P { a: Num }
+      ^
+
+Struct P used before its declaration`)
+
+testCompileError('Literal of a type that is not a struct', 'Num {a = 1}', `\
+Line 1, col 1:
+> 1 | Num {a = 1}
+      ^~~
+
+Num is not a struct`)
+
+testCompileError('Uninferred struct member', 'struct P { a }; let f = fn(p: P) { p.a }; 1', `\
+Line 1, col 36:
+> 1 | struct P { a }; let f = fn(p: P) { p.a }; 1
+                                         ^~~
+
+Cannot infer the type of this expression`, true)
+
+testCompileError('Invalid struct property', 'struct P { a: Num }; P {a = 1}.b', `\
+Line 1, col 22:
+> 1 | struct P { a: Num }; P {a = 1}.b
+                           ^~~~~~~~~~~
+
+Invalid property \`b'`)
 
 testGroup('Maps', [
   ['{"a": 1, "b": 2 + 0}', new Map<unknown, unknown>([['a', 1], ['b', 2]]), ArkMapTraitType],
