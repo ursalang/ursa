@@ -38,6 +38,14 @@
 //   inferred. Function types are not checked, as the results of calls
 //   are; so a function may accept arguments of any type. Type variables of polymorphic functions
 //   that remain unbound are not errors.
+// * Declared structs are compared by identity (nominally). The type of an
+//   anonymous `Struct {…}` literal is a closed record type, compared
+//   structurally: two record types are the same if they have the same
+//   members, whose types are the same. There is no subtyping between
+//   records. A struct member may be assigned only if it is declared `var`.
+//   When the type of an object whose property is used is not yet known, it
+//   is inferred to be the declared struct in scope that has a member of
+//   that name, if there is exactly one.
 // * A type parameter may have a trait bound, as in `fn<T: Num>`. A type
 //   variable with bounds may only be bound to a type that implements its
 //   bounds' traits, and methods of those traits may be invoked on values of
@@ -49,8 +57,8 @@ import {type Interval} from 'ohm-js'
 import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
-  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkOr, ArkReturn, ArkSequence, ArkSet,
-  ArkYield, ArkProperty,
+  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkOr,
+  ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
@@ -61,7 +69,7 @@ import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
-  ArkInstantiatedType,
+  ArkInstantiatedType, ArkMemberType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
 
@@ -76,6 +84,24 @@ function typeArgumentPairs(
     pairs.push([ty, t2.typeArguments.get(param)!])
   }
   return pairs
+}
+
+// Whether a type is the type of an anonymous struct: a record type.
+function isRecord(ty: ArkType): ty is ArkStructType {
+  return ty instanceof ArkStructType && ty.isAnonymous()
+}
+
+// Whether two struct types have the same member names.
+function sameMemberNames(t1: ArkStructType, t2: ArkStructType): boolean {
+  if (t1.members.size !== t2.members.size) {
+    return false
+  }
+  for (const name of t1.members.keys()) {
+    if (!t2.members.has(name)) {
+      return false
+    }
+  }
+  return true
 }
 
 // Structural type equality, without unification. Distinct type variables
@@ -131,6 +157,11 @@ export function typeEquals(
   if (t2 instanceof ArkInstantiatedType && t2.baseType === t1) {
     return true
   }
+  if (isRecord(t1) && isRecord(t2)) {
+    return sameMemberNames(t1, t2) && [...t1.members].every(
+      ([name, m]) => typeEquals(m.type, t2.members.get(name)!.type, sourceLoc, selfType),
+    )
+  }
   if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
     // Each union's members must all match some member of the other.
     const subset = (u1: ArkUnionType, u2: ArkUnionType) => [...u1.types].every(
@@ -176,6 +207,11 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
       [...ty.typeArguments.values()].map((t) => mapType(t, f)),
     )
   }
+  if (isRecord(ty)) {
+    return new ArkStructType(undefined, new Map([...ty.members].map(
+      ([name, m]) => [name, new ArkMemberType(mapType(m.type, f), m.isVar, m.hasDefault)],
+    )))
+  }
   return ty
 }
 
@@ -200,6 +236,8 @@ function forEachTypeVar(
     ty.types.forEach((t) => forEachTypeVar(t, f, seen))
   } else if (ty instanceof ArkInstantiatedType) {
     ty.typeArguments.forEach((t) => forEachTypeVar(t, f, seen))
+  } else if (isRecord(ty)) {
+    ty.members.forEach((m) => forEachTypeVar(m.type, f, seen))
   }
 }
 
@@ -508,6 +546,16 @@ class TypeChecker {
       || (t2 instanceof ArkInstantiatedType && t2.baseType === t1)) {
       return true
     }
+    if (isRecord(t1) && isRecord(t2)) {
+      if (!sameMemberNames(t1, t2)) {
+        return false
+      }
+      let ok = true
+      for (const [name, m] of t1.members) {
+        ok = this.unify(m.type, t2.members.get(name)!.type) && ok
+      }
+      return ok
+    }
     if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
       // FIXME: unify unions irrespective of the order of their members.
       const types1 = [...t1.types]
@@ -602,7 +650,9 @@ class TypeChecker {
     if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType
       || receiver instanceof ArkInstantiatedType) {
       const baseType = receiver instanceof ArkInstantiatedType ? receiver.baseType : receiver
+      // A struct has the methods of every type, such as `equals`.
       const method = baseType.getMethod(exp.prop)
+        ?? (baseType instanceof ArkStructType ? universalMethod : undefined)
       if (method === undefined) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
@@ -695,6 +745,23 @@ class TypeChecker {
     return false
   }
 
+  // Infer the type of an eligible deferred property access's object from a
+  // property name belonging to only one declared struct in scope. Return
+  // true if successful.
+  inferReceiverFromPropertyName(eligible: (d: Deferred) => boolean): boolean {
+    for (const d of this.deferred) {
+      if (d.exp instanceof ArkProperty && eligible(d)) {
+        const prop = d.exp.prop
+        const structs = d.exp.structs.filter((s) => s.members.has(prop))
+        if (structs.length === 1) {
+          this.unify(d.receiver, structs[0])
+          return true
+        }
+      }
+    }
+    return false
+  }
+
   // Resolve deferred invocations and property accesses whose receiver's
   // type variable is deeper than `level`, or all of them if `level` is
   // undefined.
@@ -718,7 +785,8 @@ class TypeChecker {
       if (progress) {
         continue
       }
-      if (!this.inferReceiverFromMethodName(eligible)) {
+      if (!this.inferReceiverFromMethodName(eligible)
+        && !this.inferReceiverFromPropertyName(eligible)) {
         break
       }
     }
@@ -738,6 +806,50 @@ class TypeChecker {
           this.anyReasons.set(d.exp, `Cannot infer the type of the object whose property \`${d.exp.prop}' is used`)
         }
         this.unify(d.result, ArkAnyType)
+      }
+    }
+  }
+
+  // Unify the type of a struct member with the type of a value given to
+  // it. A member whose type is a union may be given a value whose type is
+  // one of the union's members, so that, for example, a member of type
+  // `Union<Node, Null>` may be null.
+  // FIXME: union types in general.
+  unifyMember(memberType: ArkType, ty: ArkType): boolean {
+    const mt = prune(memberType)
+    if (mt instanceof ArkUnionType
+      && [...mt.types].some((t) => typeEquals(t, ty, undefined))) {
+      return true
+    }
+    return this.unify(memberType, ty)
+  }
+
+  // Check the members of a literal of a declared struct.
+  checkStructLiteral(exp: ArkStructLiteral, structType: ArkStructType) {
+    for (const [name, v] of exp.members) {
+      const ty = this.infer(v)
+      const member = structType.members.get(name)
+      if (member === undefined) {
+        this.error(`Struct ${structType.name} has no member \`${name}'`, v.sourceLoc ?? exp.sourceLoc)
+      } else if (!this.unifyMember(member.type, ty)) {
+        this.error(`Member \`${name}' of struct ${structType.name} should be ${typeName(member.type)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
+      }
+    }
+    const missing = [...structType.members.keys()].filter((name) => !exp.members.has(name))
+    if (missing.length > 0) {
+      this.error(`Missing member${missing.length > 1 ? 's' : ''} of struct ${structType.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, exp.sourceLoc)
+    }
+  }
+
+  // Check that the member assigned by an assignment to a property of a
+  // struct is declared `var`.
+  checkVarMember(lexp: ArkProperty) {
+    const objType = prune(lexp.obj.type)
+    const structType = objType instanceof ArkInstantiatedType ? objType.baseType : objType
+    if (structType instanceof ArkStructType) {
+      const member = structType.members.get(lexp.prop)
+      if (member !== undefined && !member.isVar) {
+        this.error(`Cannot assign to non-'var' member \`${lexp.prop}'`, lexp.sourceLoc)
       }
     }
   }
@@ -828,19 +940,51 @@ class TypeChecker {
       const objType = this.infer(exp.obj)
       const argTypes = exp.args.map((a) => this.infer(a))
       return this.invoke(exp, objType, argTypes)
+    } else if (exp instanceof ArkStructDefault) {
+      // The closure that computes a member's default.
+      this.infer(exp.obj)
+      const member = exp.structType.members.get(exp.prop)!
+      return new ArkFnType(false, [], member.type)
     } else if (exp instanceof ArkProperty) {
       return this.property(exp, this.infer(exp.obj))
     } else if (exp instanceof ArkSet) {
       const lvalType = this.infer(exp.lexp)
       const ty = this.infer(exp.exp)
-      if (!this.unify(lvalType, ty)) {
+      if (exp.lexp instanceof ArkProperty) {
+        this.checkVarMember(exp.lexp)
+      }
+      const ok = exp.lexp instanceof ArkProperty
+        ? this.unifyMember(lvalType, ty)
+        : this.unify(lvalType, ty)
+      if (!ok) {
         this.error('Type error in assignment', exp.sourceLoc)
       }
       return ty
-    } else if (exp instanceof ArkStructLiteral) {
-      for (const v of exp.members.values()) {
-        this.infer(v)
+    } else if (exp instanceof ArkStructDecl) {
+      for (const [name, fn] of exp.defaults) {
+        this.infer(fn)
+        if (!this.unifyMember(exp.structType.members.get(name)!.type, fn.returnType)) {
+          this.error(`Default of member \`${name}' does not match its type`, fn.body.sourceLoc)
+        }
       }
+      return exp.type
+    } else if (exp instanceof ArkStructLiteral) {
+      if (exp.descriptor !== undefined) {
+        this.infer(exp.descriptor)
+      }
+      if (exp.structType === undefined) {
+        const members = new Map<string, ArkMemberType>()
+        for (const [name, v] of exp.members) {
+          members.set(name, new ArkMemberType(this.infer(v)))
+        }
+        // A literal of a declared struct read from Ark code, which has no
+        // static types.
+        if (exp.descriptor !== undefined) {
+          return ArkStructTraitType
+        }
+        return new ArkStructType(undefined, members)
+      }
+      this.checkStructLiteral(exp, exp.structType)
       return exp.type
     } else if (exp instanceof ArkListLiteral) {
       return this.literalType(

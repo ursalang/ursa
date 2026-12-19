@@ -26,7 +26,7 @@ import {
   ArkGeneratorBlockOpenInst, ArkLetCopyInst,
   ArkLaunchBlockOpenInst, ArkLaunchBlockCloseInst, ArkLetBlockOpenInst,
   ArkLocalInst, ArkCaptureInst, ArkListLiteralInst, ArkLiteralInst, ArkMapLiteralInst,
-  ArkStructLiteralInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
+  ArkStructLiteralInst, ArkStructDeclInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
   ArkSetNamedLocInst, ArkSetPropertyInst, ArkGlobalInst,
 } from '../flatten.js'
 import {
@@ -35,10 +35,11 @@ import {
   ArkStringVal, ArkVal, NativeFn, ArkOperation, ArkTypedId,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
-  ArkUndefined, ArkCallable,
+  ArkUndefined, ArkCallable, ArkStructDescriptor, ArkAnonymousStruct,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
+  ArkStructType,
 } from '../type.js'
 import {type ArkExp} from '../code.js'
 import {debug} from '../util.js'
@@ -84,6 +85,9 @@ function typeToJs(ty: ArkType): string {
     return 'ArkCallable'
   } else if (ty instanceof ArkUnionType) {
     return 'ArkUnionType'
+  } else if (ty instanceof ArkStructType) {
+    // FIXME: the struct type is lost.
+    return 'ArkStructTraitType'
   }
   throw new Error('unknown type (typeToJs)')
 }
@@ -123,6 +127,8 @@ export const runtimeContext: Record<string, unknown> = {
   ArkStringTraitType,
   ArkStruct,
   ArkStructTraitType,
+  ArkStructDescriptor,
+  ArkAnonymousStruct,
   ArkCallable,
   ArkList,
   ArkListTraitType,
@@ -267,7 +273,13 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         for (const [k, v] of inst.members.entries()) {
           objInits.push(`[${util.inspect(k)}, ${v.description}]`)
         }
-        return sourceNode(letAssign(inst.id, `new ArkStruct(ArkAnyType, new Map([${objInits.join(', ')}]))`)) // FIXME: correct type, not Any
+        return sourceNode(letAssign(inst.id, `new ArkStruct(${inst.descriptorId?.description ?? 'ArkAnonymousStruct'}, new Map([${objInits.join(', ')}]))`))
+      } else if (inst instanceof ArkStructDeclInst) {
+        const defaultInits: string[] = []
+        for (const [k, v] of inst.defaults.entries()) {
+          defaultInits.push(`[${util.inspect(k)}, ${v.description}]`)
+        }
+        return sourceNode(letAssign(inst.id, `new ArkStructDescriptor(${util.inspect(inst.name)}, ${util.inspect(inst.memberNames)}, new Map([${defaultInits.join(', ')}]))`))
       } else if (inst instanceof ArkListLiteralInst) {
         return sourceNode(letAssign(inst.id, `new ArkList([${inst.valIds.map((id) => id.description).join(', ')}])`))
       } else if (inst instanceof ArkMapLiteralInst) {

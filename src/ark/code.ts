@@ -7,10 +7,10 @@ import {type Interval} from 'ohm-js'
 import {type Location} from './compiler-utils.js'
 import {
   ArkNull, type ArkVal, type ArkTypedId,
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
 } from './data.js'
 import {
-  type ArkType, ArkFnType, ArkUnknownType,
+  type ArkType, ArkFnType, ArkUnknownType, type ArkStructType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -162,16 +162,60 @@ export class ArkSet extends ArkExp {
   }
 }
 
-export class ArkStructLiteral extends ArkExp {
-  constructor(type: ArkType, public members: Map<string, ArkExp>, sourceLoc?: Interval) {
+// A struct declaration. Its value is the struct's run-time descriptor,
+// which holds a closure for each default, that computes the default.
+export class ArkStructDecl extends ArkExp {
+  constructor(
+    public structType: ArkStructType,
+    public defaults: Map<string, ArkFn>,
+    sourceLoc?: Interval,
+  ) {
     super(sourceLoc)
-    this.type = type
+    this.type = ArkStructTraitType
+  }
+}
+
+// A struct literal. A literal of a declared struct has the struct's type,
+// and `descriptor` evaluates to the struct's descriptor; the members it
+// does not give, which have defaults, are given by calls of the defaults'
+// closures. The type of an anonymous `Struct {…}` literal is inferred from
+// its members, and it has no descriptor.
+export class ArkStructLiteral extends ArkExp {
+  constructor(
+    public structType: ArkStructType | undefined,
+    public members: Map<string, ArkExp>,
+    public descriptor?: ArkExp,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+    if (structType !== undefined) {
+      this.type = structType
+    }
   }
 }
 
 export class ArkProperty extends ArkLvalue {
-  constructor(public obj: ArkExp, public prop: string, sourceLoc?: Interval) {
+  constructor(
+    public obj: ArkExp,
+    public prop: string,
+    sourceLoc?: Interval,
+    // The declared structs in scope, used to infer the type of an object
+    // from the name of a property.
+    public structs: ArkStructType[] = [],
+  ) {
     super(sourceLoc)
+  }
+}
+
+// The closure that computes the default value of a struct member: a
+// property of the struct's descriptor.
+export class ArkStructDefault extends ArkProperty {
+  constructor(
+    descriptor: ArkExp,
+    prop: string,
+    public structType: ArkStructType,
+  ) {
+    super(descriptor, prop)
   }
 }
 

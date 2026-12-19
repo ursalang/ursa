@@ -12,15 +12,15 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  globalTypes,
+  ArkStructTraitType, globalTypes,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, isGeneric,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkMemberType, isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
-  ArkStructLiteral, ArkListLiteral, ArkMapLiteral,
+  ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkListLiteral, ArkMapLiteral,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
 } from '../ark/code.js'
@@ -49,6 +49,9 @@ type ParserArgs = {
   inGenerator?: boolean
   // Type variables bound by the type parameters of enclosing functions.
   typeVars?: Map<string, ArkTypeVar>
+  // The types in scope, by name: the global types, and the structs
+  // declared in enclosing blocks. Undefined means just the global types.
+  types?: Map<string, ArkType>
   // Whether Any is allowed.
   relaxed?: boolean
   errors: ArkCompilerError[]
@@ -201,13 +204,138 @@ function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
     : new ArkLiteral(ArkNull())
 }
 
+// The declared structs in a type scope, cached so that the property
+// accesses in a scope share one list.
+const structsInScope = new WeakMap<Map<string, ArkType>, ArkStructType[]>()
+
+function declaredStructs(a: ParserArgs): ArkStructType[] {
+  if (a.types === undefined) {
+    return []
+  }
+  let structs = structsInScope.get(a.types)
+  if (structs === undefined) {
+    structs = [...a.types.values()].filter((ty) => ty instanceof ArkStructType)
+    structsInScope.set(a.types, structs)
+  }
+  return structs
+}
+
 function makeProperty(
   a: ParserArgs,
   exp: ParserNode,
   object: ParserNonterminalNode,
   property: ParserNode,
 ) {
-  return new ArkProperty(object.toExp(a), property.sourceString, exp.source)
+  return new ArkProperty(object.toExp(a), property.sourceString, exp.source, declaredStructs(a))
+}
+
+// The name of the location that holds a struct's descriptor. It cannot
+// clash with the name of a variable.
+function descriptorName(structName: string): string {
+  return `$${structName}`
+}
+
+// Give the type variables in a struct member's type, which have no level,
+// level 0, so that they are never generalized: a struct's members are
+// monomorphic.
+function makeMonomorphic(ty: ArkType) {
+  if (ty instanceof ArkTypeVar) {
+    ty.level ??= 0
+    ty.bounds.forEach(makeMonomorphic)
+  } else if (ty instanceof ArkFnType) {
+    ty.params?.forEach((p) => makeMonomorphic(p.type))
+    makeMonomorphic(ty.returnType)
+  } else if (ty instanceof ArkUnionType) {
+    ty.types.forEach(makeMonomorphic)
+  } else if (ty instanceof ArkInstantiatedType) {
+    ty.typeArguments.forEach(makeMonomorphic)
+  }
+}
+
+// Declare the structs declared in a block, so that they are in scope in
+// the whole block, whatever the order of the declarations; this allows
+// recursive and mutually recursive structs.
+function declareStructs(a: ParserArgs, exps: ParserNode[]): ParserArgs {
+  const decls = exps.map((e) => e.children[0]).filter((e) => e.ctorName === 'StructDecl')
+  if (decls.length === 0) {
+    return a
+  }
+  const types = new Map(a.types ?? globalTypes)
+  const innerA = {...a, types}
+  const declared: [ParserNode, ArkStructType][] = []
+  const names = new Set<string>()
+  for (const decl of decls) {
+    const [_struct, ident, typeParams] = decl.children
+    const name = ident.sourceString
+    if (names.has(name)) {
+      a.errors.push(new ArkCompilerError(`Duplicate struct ${name} in block`, ident.source))
+    }
+    names.add(name)
+    if (typeParams.children.length > 0) {
+      a.errors.push(new ArkCompilerError('Generic structs are not supported yet', typeParams.source))
+    }
+    const structType = new ArkStructType(name, new Map())
+    types.set(name, structType)
+    declared.push([decl, structType])
+  }
+  for (const [decl, structType] of declared) {
+    for (const member of decl.children[4].asIteration().children) {
+      const [isVar, ident, typeAnnotation, initializer] = member.children
+      const name = ident.sourceString
+      if (structType.members.has(name)) {
+        a.errors.push(new ArkCompilerError(`Duplicate member \`${name}' in struct ${structType.name}`, ident.source))
+      }
+      // A member with neither a type annotation nor a default has a type
+      // inferred from its uses.
+      const ty = maybeType(innerA, typeAnnotation)
+      makeMonomorphic(ty)
+      structType.members.set(name, new ArkMemberType(
+        ty,
+        isVar.children.length > 0,
+        initializer.children.length > 0,
+      ))
+    }
+  }
+  return innerA
+}
+
+// Compile a struct declaration, which has already been declared by
+// `declareStructs`, to a let-binding of its descriptor.
+function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
+  const name = decl.children[1].sourceString
+  const structType = a.types!.get(name) as ArkStructType
+  const location = new Location(descriptorName(name), ArkStructTraitType, false)
+  const innerEnv = a.env.push([location])
+  // Each default is computed by a closure, so that it is evaluated afresh
+  // for each struct literal that does not give the member.
+  const defaults = new Map<string, ArkFn>()
+  for (const member of decl.children[4].asIteration().children) {
+    const [_isVar, ident, _typeAnnotation, initializer] = member.children
+    if (initializer.children.length > 0 && !defaults.has(ident.sourceString)) {
+      const init = initializer.children[0].children[1]
+      const fnEnv = innerEnv.pushFrame(new Frame([], []))
+      const fn = new ArkFn([], new ArkTypeVar(), [], new ArkExp(), init.source)
+      fn.body = init.toExp({
+        env: fnEnv,
+        outerLoop: undefined,
+        outerFn: fn,
+        inGenerator: false,
+        typeVars: a.typeVars,
+        types: a.types,
+        relaxed: a.relaxed,
+        errors: a.errors,
+      })
+      fn.capturedVars = fnEnv.top().captures.map(
+        (c) => symRef(innerEnv, c.name) as ArkNamedLoc,
+      )
+      defaults.set(ident.sourceString, fn)
+    }
+  }
+  return new LetBinding([new ArkBoundVar(
+    location,
+    a.env.top().locals.length,
+    new ArkStructDecl(structType, defaults, decl.source),
+  )])
 }
 
 function makeIfChain(ifs: ArkIf[]): ArkIf {
@@ -290,8 +418,11 @@ semantics.addOperation<LetBinding>('toLet(a)', {
 function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkExp {
   const res = []
   for (const [i, exp] of exps.entries()) {
-    if (exp.children[0].ctorName === 'Lets' || exp.children[0].ctorName === 'Use') {
-      const compiledLet = exp.toLet(a)
+    const ctorName = exp.children[0].ctorName
+    if (['Lets', 'Use', 'StructDecl'].includes(ctorName)) {
+      const compiledLet = ctorName === 'StructDecl'
+        ? compileStructDecl(a, exp.children[0])
+        : exp.toLet(a)
       const innerEnv = a.env.push(compiledLet.boundVars.map((bv) => bv.location))
       let letBody: ArkExp
       if (i < exps.length - 1) {
@@ -319,7 +450,8 @@ function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
 
 semantics.addOperation<ArkExp>('toExp(a)', {
   Sequence(exps, _sc) {
-    return makeSequence(this.args.a, this, exps.asIteration().children)
+    const statements = exps.asIteration().children
+    return makeSequence(declareStructs(this.args.a, statements), this, statements)
   },
 
   PrimaryExp_paren(_open, exp, _close) {
@@ -342,13 +474,42 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   Struct(type, _open, elems, _maybeComma, _close) {
-    const compiledType = type.toType(this.args.a)
+    const a = this.args.a
+    const compiledType = type.toType(a)
     const inits = new Map<string, ArkExp>()
     elems.asIteration().children.forEach((value) => {
-      const elem = value.toDefinition(this.args.a)
-      inits.set(elem.ident.sourceString, elem.exp)
+      const elem = value.toDefinition(a)
+      const name = elem.ident.sourceString
+      if (inits.has(name)) {
+        a.errors.push(new ArkCompilerError(`Duplicate member \`${name}' in struct literal`, elem.ident.source))
+      }
+      inits.set(name, elem.exp)
     })
-    return new ArkStructLiteral(compiledType, inits, this.source)
+    if (compiledType === ArkStructTraitType) {
+      return new ArkStructLiteral(undefined, inits, undefined, this.source)
+    }
+    if (!(compiledType instanceof ArkStructType)) {
+      if (compiledType !== ArkUnknownType) {
+        a.errors.push(new ArkCompilerError(`${type.sourceString} is not a struct`, type.source))
+      }
+      return new ArkStructLiteral(undefined, inits, undefined, this.source)
+    }
+    const name = compiledType.name!
+    const descriptor = () => {
+      try {
+        return symRefWithSource(a.env, descriptorName(name), type.source)
+      } catch {
+        a.errors.push(new ArkCompilerError(`Struct ${name} used before its declaration`, type.source))
+        return new ArkLiteral(ArkNull())
+      }
+    }
+    // Members that are not given take their defaults.
+    for (const [member, memberType] of compiledType.members) {
+      if (memberType.hasDefault && !inits.has(member)) {
+        inits.set(member, new ArkCall(new ArkStructDefault(descriptor(), member, compiledType), []))
+      }
+    }
+    return new ArkStructLiteral(compiledType, inits, descriptor(), this.source)
   },
 
   PostfixExp_property(exp, _dot, property) {
@@ -402,6 +563,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       outerFn: fn,
       inGenerator: fnType.isGenerator,
       typeVars: a.typeVars,
+      types: this.args.a.types,
       relaxed: this.args.a.relaxed,
       errors: this.args.a.errors,
     })
@@ -631,7 +793,7 @@ semantics.addOperation<ArkType>('toType(a)', {
     if (typeVar !== undefined) {
       return typeVar
     }
-    const basicTy = globalTypes.get(ident.sourceString)
+    const basicTy = (this.args.a.types ?? globalTypes).get(ident.sourceString)
     if (basicTy === undefined) {
       this.args.a.errors.push(new ArkCompilerError(`Bad type \`${ident.sourceString}'`, ident.source))
       return ArkUnknownType

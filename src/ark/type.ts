@@ -56,17 +56,28 @@ export class ArkMemberType {
   constructor(
     public type: ArkType,
     public isVar: boolean = false,
+    // Whether the member has a default value, so that a struct literal
+    // need not give it.
+    public hasDefault: boolean = false,
   ) {}
 }
 
+// A struct type. A declared struct has a name, and is compared by
+// identity (nominally). The type of an anonymous `Struct {…}` literal has
+// no name, and is compared structurally: two anonymous struct types are the
+// same type if they have the same members, whose types are the same.
 export class ArkStructType {
   constructor(
-    public name: string,
+    public name: string | undefined,
     // public superType: ArkStructType,
     public members: Map<string, ArkMemberType>,
     public traits: Set<ArkTraitType> = new Set(),
     public typeParameters: ArkTypeVar[] = [],
   ) {}
+
+  public isAnonymous(): boolean {
+    return this.name === undefined
+  }
 
   public getMethod(name: string): ArkMethodType | undefined {
     for (const t of this.traits) {
@@ -123,7 +134,7 @@ export class ArkInstantiatedType {
     typeArguments: ArkType[],
   ) {
     if (typeArguments.length !== baseType.typeParameters.length) {
-      throw new Error(`wrong number of type arguments for ${baseType.name}`)
+      throw new Error(`wrong number of type arguments for ${baseType.name ?? 'Struct'}`)
     }
     this.typeArguments = new Map(
       baseType.typeParameters.map((param, i) => [param, typeArguments[i]]),
@@ -161,8 +172,11 @@ export function typeName(ty_: ArkType): string {
     return ty.name ?? `T${ty.id}`
   } else if (typeof ty === 'string') {
     return ty
+  } else if (ty instanceof ArkStructType && ty.name === undefined) {
+    const members = [...ty.members].map(([name, m]) => `${name}: ${typeName(m.type)}`)
+    return `{${members.join(', ')}}`
   } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
-    return ty.name
+    return ty.name!
   } else if (ty instanceof ArkFnType) {
     const types = []
     for (const t of ty.params ?? []) {
@@ -175,7 +189,7 @@ export function typeName(ty_: ArkType): string {
     return `fn${typeParams} (${params}): ${typeName(ty.returnType)}`
   } else if (ty instanceof ArkInstantiatedType) {
     const args = [...ty.typeArguments.values()].map(typeName)
-    return `${ty.baseType.name}<${args.join(', ')}>`
+    return `${ty.baseType.name ?? 'Struct'}<${args.join(', ')}>`
   } else { // ArkUnionType
     const types = []
     for (const t of ty.types) {

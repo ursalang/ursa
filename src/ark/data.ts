@@ -9,7 +9,7 @@ import {
 import {
   ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
-  ArkMemberType, ArkTypeVar, ArkInstantiatedType,
+  ArkTypeVar, ArkInstantiatedType,
 } from './type.js'
 import {FsMap} from './fsmap.js'
 import programVersion from '../version.js'
@@ -354,16 +354,33 @@ export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
   }
 }
 
+// The run-time descriptor of a struct: its name, the names of its members,
+// and a closure for each member that has a default, which computes the
+// default. The default closures are the descriptor's members.
+export class ArkStructDescriptor extends ArkStructBase {
+  constructor(
+    public name: string,
+    public memberNames: string[],
+    defaults: Map<string, ArkVal> = new Map(),
+  ) {
+    super()
+    this.members = defaults
+  }
+}
+
+// The descriptor shared by all anonymous `Struct {…}` values.
+export const ArkAnonymousStruct = new ArkStructDescriptor('Struct', [])
+
 export class ArkStruct extends ArkStructBase {
   static members: Map<string, ArkVal> = new Map()
 
-  constructor(type: ArkType /* FIXME: ArkStructType */, members: Map<string, ArkVal>) {
+  constructor(
+    public descriptor: ArkStructDescriptor,
+    members: Map<string, ArkVal>,
+    type: ArkType = ArkStructTraitType,
+  ) {
     super()
     this.members = members
-    const memberTypes = new Map<string, ArkMemberType>()
-    for (const [k, v] of members) {
-      memberTypes.set(k, new ArkMemberType(v.type))
-    }
     this.type = type
   }
 }
@@ -616,26 +633,26 @@ export const globals = new Map<string, ArkVal>([
   )],
 
   // JavaScript bindings—globals (with "use").
-  ['js', new ArkStruct(ArkAnyType, new Map([[
+  ['js', new ArkStruct(ArkAnonymousStruct, new Map([[
     'use', new NativeFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, (arg: ArkStringVal) => {
       const name = arg.val
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
       return fromJs((globalThis as any)[name])
     }),
-  ]]))],
+  ]]), ArkAnyType)],
 
   // JavaScript bindings—imported libraries (with "use").
-  ['jslib', new ArkStruct(ArkAnyType, new Map([[
+  ['jslib', new ArkStruct(ArkAnonymousStruct, new Map([[
     'use', new NativeAsyncFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, async (arg: ArkStringVal) => {
       const importPath = arg.val
       const module: unknown = await import(importPath)
       return fromJs(module)
     }),
-  ]]))],
+  ]]), ArkAnyType)],
 ])
 
 // Clone interpreter globals
-export const jsGlobals = new ArkStruct(ArkAnyType, new Map())
+export const jsGlobals = new ArkStruct(ArkAnonymousStruct, new Map(), ArkAnyType)
 for (const [k, v] of globals.entries()) {
   jsGlobals.set(k, v)
 }

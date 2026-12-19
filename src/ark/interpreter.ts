@@ -13,13 +13,13 @@ import {
   ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, type ArkInst, ArkInvokeInst,
   ArkLaunchBlockCloseInst, ArkLaunchBlockOpenInst, ArkLetBlockCloseInst, ArkLetBlockOpenInst,
   ArkLetCopyInst, ArkListLiteralInst, ArkLiteralInst, ArkLocalInst, ArkLoopBlockCloseInst,
-  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkPropertyInst, ArkReturnInst,
+  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkPropertyInst, ArkReturnInst,
   ArkSetCaptureInst, ArkSetLocalInst, ArkSetNamedLocInst, ArkSetPropertyInst, ArkYieldInst,
 } from './flatten.js'
 import {ArkError} from './error.js'
 import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
-  ArkStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
+  ArkStruct, ArkStructDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined,
 } from './data.js'
@@ -371,7 +371,17 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       for (const [k, v] of inst.members) {
         members.set(k, mem.get(v)!)
       }
-      mem.set(inst.id, new ArkStruct(inst.type, members))
+      const descriptor = inst.descriptorId === undefined
+        ? ArkAnonymousStruct
+        : mem.get(inst.descriptorId) as ArkStructDescriptor
+      mem.set(inst.id, new ArkStruct(descriptor, members))
+      inst = inst.next
+    } else if (inst instanceof ArkStructDeclInst) {
+      const defaults = new Map<string, ArkVal>()
+      for (const [k, v] of inst.defaults) {
+        defaults.set(k, mem.get(v)!)
+      }
+      mem.set(inst.id, new ArkStructDescriptor(inst.name, inst.memberNames, defaults))
       inst = inst.next
     } else if (inst instanceof ArkListLiteralInst) {
       mem.set(inst.id, new ArkList(inst.valIds.map((id) => mem.get(id)!)))

@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -258,10 +258,23 @@ export class ArkSetPropertyInst extends ArkInst {
   }
 }
 
+export class ArkStructDeclInst extends ArkInst {
+  constructor(
+    sourceLoc: Interval | undefined,
+    public name: string,
+    public memberNames: string[],
+    public defaults: Map<string, symbol>,
+  ) {
+    super(sourceLoc)
+  }
+}
+
 export class ArkStructLiteralInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
-    public type: ArkType /* FIXME: ArkStructType */,
+    // The id of the struct's descriptor, or undefined for an anonymous
+    // struct.
+    public descriptorId: symbol | undefined,
     public members: Map<string, symbol>,
   ) {
     super(sourceLoc)
@@ -466,7 +479,28 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
           return [prop, valInsts.id]
         },
       ))
-      return ArkInsts.chain(...insts, new ArkStructLiteralInst(exp.sourceLoc, exp.type, valMap))
+      let descriptorId: symbol | undefined
+      if (exp.descriptor !== undefined) {
+        const descriptorInsts = doExpToInsts(exp.descriptor, innerLoop, innerFn)
+        insts.unshift(descriptorInsts)
+        descriptorId = descriptorInsts.id
+      }
+      return ArkInsts.chain(...insts, new ArkStructLiteralInst(exp.sourceLoc, descriptorId, valMap))
+    } else if (exp instanceof ArkStructDecl) {
+      const insts: ArkInsts[] = []
+      const defaultIds = new Map([...exp.defaults.entries()].map(
+        ([prop, fn]) => {
+          const fnInsts = doExpToInsts(fn, innerLoop, innerFn, `${exp.structType.name}.${prop}`)
+          insts.push(fnInsts)
+          return [prop, fnInsts.id]
+        },
+      ))
+      return ArkInsts.chain(...insts, new ArkStructDeclInst(
+        exp.sourceLoc,
+        exp.structType.name!,
+        [...exp.structType.members.keys()],
+        defaultIds,
+      ))
     } else if (exp instanceof ArkListLiteral) {
       const valInsts = exp.list.map((v) => doExpToInsts(v, innerLoop, innerFn))
       const valIds = valInsts.map((insts) => insts.id)

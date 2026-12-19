@@ -13,10 +13,12 @@ import {
   globalTypes,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
-import {type ArkType, ArkAnyType} from './type.js'
+import {
+  type ArkType, ArkAnyType, ArkStructType, ArkMemberType,
+} from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
-  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkMapLiteral,
+  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkMapLiteral,
   ArkFn, ArkGenerator, ArkReturn, ArkYield,
   ArkProperty, ArkLet, ArkCall, ArkInvoke, ArkLiteral, ArkBoundVar, ArkNamedLoc,
   ArkGlobal,
@@ -107,6 +109,14 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
       ))
     }
     return bindings
+  }
+
+  function structInits(obj: {[key: string]: unknown}): Map<string, ArkExp> {
+    const inits = new Map<string, ArkExp>()
+    for (const [k, v] of Object.entries(obj)) {
+      inits.set(k, doCompile(env, v, outerFn, outerLoop))
+    }
+    return inits
   }
 
   function listToVals(env: Environment, l: unknown[]): ArkExp[] {
@@ -285,6 +295,41 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           }
           return new Constructor(outerFn)
         }
+        case 'struct': {
+          if (value.length !== 4 || typeof value[1] !== 'string' || !(value[2] instanceof Array)
+            || value[2].some((m) => typeof m !== 'string')
+            || typeof value[3] !== 'object' || value[3] === null || value[3] instanceof Array) {
+            throw new ArkCompilerError("Invalid 'struct'")
+          }
+          const memberNames = checkParamList(value[2].map(String))
+          // Static types are not encoded, so the members' types are Any.
+          const structType = new ArkStructType(
+            value[1],
+            new Map(memberNames.map((m) => [m, new ArkMemberType(ArkAnyType, true)])),
+          )
+          const defaults = new Map<string, ArkFn>()
+          for (const [k, v] of Object.entries(value[3] as {[key: string]: unknown})) {
+            const fn = doCompile(env, v, outerFn, outerLoop)
+            if (!memberNames.includes(k) || !(fn instanceof ArkFn)) {
+              throw new ArkCompilerError(`Invalid default for member ${k} in 'struct'`)
+            }
+            structType.members.get(k)!.hasDefault = true
+            defaults.set(k, fn)
+          }
+          return new ArkStructDecl(structType, defaults)
+        }
+        case 'new': {
+          if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null
+            || value[2] instanceof Array) {
+            throw new ArkCompilerError("Invalid 'new'")
+          }
+          const descriptor = doCompile(env, value[1], outerFn, outerLoop)
+          return new ArkStructLiteral(
+            undefined,
+            structInits(value[2] as {[key: string]: unknown}),
+            descriptor,
+          )
+        }
         case 'invoke': {
           if (value.length < 3 || typeof value[2] !== 'string') {
             throw new ArkCompilerError("Invalid 'invoke'")
@@ -302,19 +347,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
     }
   }
   if (typeof value === 'object') {
-    const inits = new Map<string, ArkExp>()
-    for (const key in value) {
-      if (Object.hasOwn(value, key)) {
-        const compiled = doCompile(
-          env,
-          (value as {[key: string]: unknown})[key],
-          outerFn,
-          outerLoop,
-        )
-        inits.set(key, compiled)
-      }
-    }
-    return new ArkStructLiteral(ArkAnyType, inits) // FIXME encode and read type
+    return new ArkStructLiteral(undefined, structInits(value as {[key: string]: unknown}))
   }
   throw new ArkCompilerError(`Invalid value ${value}`)
 }

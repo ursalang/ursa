@@ -6,7 +6,7 @@ import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
   ArkUndefined, NativeStruct,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkListTraitType, ArkMapTraitType,
+  ArkListTraitType, ArkMapTraitType, ArkStructTraitType,
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
@@ -16,7 +16,7 @@ import {
   ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkYield,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkYield,
   ArkGlobal,
 } from './code.js'
 import {debug} from './util.js'
@@ -47,6 +47,8 @@ function typeToStr(ty: ArkType): string {
       return 'List'
     case ArkMapTraitType: // TODO Generics
       return 'Map'
+    case ArkStructTraitType:
+      return 'Struct'
     default:
   }
   if (ty instanceof ArkFnType) {
@@ -93,7 +95,13 @@ export function valToJs(val: ArkVal | ArkExp) {
       for (const [k, v] of val.members) {
         (obj as {[key: string]: unknown})[k] = doValToJs(v)
       }
-      return obj
+      return val.descriptor === undefined ? obj : ['new', doValToJs(val.descriptor), obj]
+    } else if (val instanceof ArkStructDecl) {
+      const defaults = {}
+      for (const [k, v] of val.defaults) {
+        (defaults as {[key: string]: unknown})[k] = doValToJs(v)
+      }
+      return ['struct', val.structType.name, [...val.structType.members.keys()], defaults]
     } else if (val instanceof ArkStruct) {
       const obj = {}
       for (const [k, v] of (val.constructor as typeof ArkStruct).members) {
