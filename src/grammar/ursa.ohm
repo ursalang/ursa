@@ -119,6 +119,7 @@ Ursa {
     | Lets
     | Use
     | StructDecl
+    | Implementation
     | break Exp?      -- break
     | continue        -- continue
     | return Exp?     -- return
@@ -154,8 +155,8 @@ Ursa {
   TraitBound = ListOf<ident, "+">
   MethodDecl = pub? ident ":" FnType Block?
   Method = pub? ident ":" FnType Block
-  ForClause = for ident TypeParams?
-  Implementation = impl TypeParams? ident ForClause? "{" ListOf<Method, #sc> #sc "}"
+  ForClause = for NamedType
+  Implementation = impl TypeParams? NamedType ForClause? "{" ListOf<Method, #sc> #sc "}"
 
   // Convenience rules for parsing keyword tokens.
   and = "and" ~identifierPart
