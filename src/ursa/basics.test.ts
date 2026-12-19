@@ -617,7 +617,7 @@ testGroup('Structs', [
   ['struct P { x: Num; y = 0 }; P {x = 1}', {x: 1, y: 0}, ArkAnyType],
   ['struct P { x: Num; y = 0 }; P {x = 1; y = 2}.y', 2, ArkNumberTraitType],
   ['struct P { a = "x" }; P {}.a', 'x', ArkStringTraitType],
-  ['let k = 10; struct P { a = k + 1 }; let f = fn() { P {} }; f().a', 11, ArkNumberTraitType],
+  ['let k = 10; { struct P { a = k + 1 }; let f = fn() { P {} }; f().a }', 11, ArkNumberTraitType],
   // A default is evaluated afresh for each literal.
   ['struct P { xs: List<Num> = [] }; let p = P {}; let q = P {}; p.xs.push(1); [p.xs.len(), q.xs.len()]', [1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // var members.
@@ -709,12 +709,74 @@ Line 1, col 43:
 
 Bad type \`P'`)
 
+testCompileError('Method using a later variable of its block', 'struct C { n: Num }; impl C { addk: fn(self) { self.n + k } }; let k = 3; C {n = 1}.addk()', `\
+Line 1, col 57:
+> 1 | struct C { n: Num }; impl C { addk: fn(self) { self.n + k } }; let k = 3; C {n = 1}.addk()
+                                                              ^
+
+\`k' is not available here: it is declared later in the block`)
+
+testCompileError('Default using a later variable of its block', 'struct P { a = k + 1 }; let k = 10; P {}.a', `\
+Line 1, col 16:
+> 1 | struct P { a = k + 1 }; let k = 10; P {}.a
+                     ^
+
+\`k' is not available here: it is declared later in the block`)
+
 testCompileError('Struct used before its declaration', 'P {a = 1}; struct P { a: Num }', `\
 Line 1, col 1:
 > 1 | P {a = 1}; struct P { a: Num }
       ^
 
 Struct P used before its declaration`)
+
+testCompileError('Method used before its impl', 'struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }', `\
+Line 1, col 41:
+> 1 | struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }
+                                              ^~~~~~~~~
+
+Method \`twice' of C is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Method used before its impl in an earlier function', 'struct C { n: Num }; let f = fn(c: C) { c.twice() }; impl C { twice: fn(self) { self.n * 2 } }; f(C {n = 1})', `\
+Line 1, col 41:
+> 1 | struct C { n: Num }; let f = fn(c: C) { c.twice() }; impl C { twice: fn(self) { self.n * 2 } }; f(C {n = 1})
+                                              ^~~~~~~~~
+
+Method \`twice' of C is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Method used outside the block of its impl', 'let make = fn(early: Bool) { struct C { n: Num }; if early { return C {n = 1} }; impl C { get: fn(self) { self.n } }; C {n = 2} }; [make(false).get(), make(true).get()]', `\
+Line 1, col 133:
+> 1 | let make = fn(early: Bool) { struct C { n: Num }; if early { return C {n = 1} }; impl C { get: fn(self) { self.n } }; C {n = 2} }; [make(false).get(), make(true).get()]
+                                                                                                                                          ^~~~~~~~~~~~~~~~~
+
+Method \`get' of C is not available here: it can only be used after its impl, in the same block
+
+Line 1, col 152:
+> 1 | let make = fn(early: Bool) { struct C { n: Num }; if early { return C {n = 1} }; impl C { get: fn(self) { self.n } }; C {n = 2} }; [make(false).get(), make(true).get()]
+                                                                                                                                                             ^~~~~~~~~~~~~~~~
+
+Method \`get' of C is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Trait bound outside the block of its impl', 'trait Shape { area: fn(self): Num }; let f = fn<T: Shape>(x: T) { x.area() }; let make = fn() { struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s } }; Sq {s = 3} }; f(make())', `\
+Line 1, col 184:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn<T: Shape>(x: T) { x.area() }; let make = fn() { struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s } }; Sq {s = 3} }; f(make())
+                                                                                                                                                                                             ^~~~~~
+
+Sq does not implement Shape here: its impl can only be used after it, in the same block`)
+
+testCompileError('Impl for a struct of an enclosing block', 'struct C { n: Num }; { impl C { twice: fn(self) { self.n * 2 } } }', `\
+Line 1, col 29:
+> 1 | struct C { n: Num }; { impl C { twice: fn(self) { self.n * 2 } } }
+                                  ^
+
+An impl for C must be in the same block as its declaration`)
+
+testCompileError('Trait bound satisfied by a later impl', 'trait Shape { area: fn(self): Num }; struct Sq { s: Num }; let f = fn<T: Shape>(x: T) { x.area() }; let a = f(Sq {s = 3}); impl Shape for Sq { area: fn(self) { self.s } }', `\
+Line 1, col 111:
+> 1 | trait Shape { area: fn(self): Num }; struct Sq { s: Num }; let f = fn<T: Shape>(x: T) { x.area() }; let a = f(Sq {s = 3}); impl Shape for Sq { area: fn(self) { self.s } }
+                                                                                                                    ^~~~~~~~~~
+
+Sq does not implement Shape here: its impl can only be used after it, in the same block`)
 
 testCompileError('Literal of a type that is not a struct', 'Num {a = 1}', `\
 Line 1, col 1:
@@ -756,9 +818,19 @@ testGroup('Methods', [
   ['struct C { var n: Num }; impl C { inc: fn(self) { self.n := self.n + 1; self } }; impl C { get: fn(self) { self.n } }; let c = C {n = 0}; c.inc().inc().get()', 2, ArkNumberTraitType],
   // Methods may call each other, and capture variables.
   ['struct C { n: Num }; impl C { f: fn(self) { self.g() }; g: fn(self) { self.n } }; C {n = 7}.f()', 7, ArkNumberTraitType],
-  ['struct C { n: Num }; let k = 3; impl C { addk: fn(self) { self.n + k } }; C {n = 1}.addk()', 4, ArkNumberTraitType],
-  // Impls are hoisted to just after the block's lets.
-  ['struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }', 4, ArkNumberTraitType],
+  ['let k = 3; { struct C { n: Num }; impl C { addk: fn(self) { self.n + k } }; C {n = 1}.addk() }', 4, ArkNumberTraitType],
+  // An impl runs where it is, so its methods can be used after it, even in
+  // a declaration followed by others.
+  ['struct Point { x: Num; y: Num = 0 }; impl Point { norm2: fn(self) { self.x * self.x + self.y * self.y } }; struct Stack<T> { items: List<T> = [] }; let p = Point {x = 3}; let n = p.norm2(); let s = Stack<Num> {}; n', 9, ArkNumberTraitType],
+  // Methods may be used after their impl in nested functions and blocks.
+  ['struct C { n: Num }; impl C { get: fn(self) { self.n } }; let g = fn(c: C) { { c.get() } }; g(C {n = 2})', 2, ArkNumberTraitType],
+  // A value of a local struct may leave its block, but without its methods.
+  ['let make = fn() { struct C { n: Num }; impl C { get: fn(self) { self.n } }; C {n = 2} }; let a = make(); if a == a { a.n } else { 0 }', 2, ArkNumberTraitType],
+  // Methods and defaults may use earlier variables of their block.
+  ['let k = 3; struct C { n: Num = k }; impl C { addk: fn(self) { self.n + k } }; C {}.addk()', 6, ArkNumberTraitType],
+  // Methods and defaults may use variables of enclosing blocks, and their
+  // own variables.
+  ['let g = fn() { 5 }; { struct C { n: Num = g() }; impl C { f: fn(self) { let factor = 2; g() + self.n * factor } }; let k = C {}.f(); k }', 15, ArkNumberTraitType],
   // The type of an object is inferred from the name of a method.
   ['struct C { n: Num }; impl C { twice: fn(self) { self.n * 2 } }; let g = fn(c) { c.twice() }; g(C {n = 5})', 10, ArkNumberTraitType],
   // Operators invoke methods.
@@ -803,6 +875,8 @@ Line 1, col 22:
 Invalid method \`f'`)
 
 testGroup('Traits', [
+  // A trait bound is satisfied after the impl of the trait.
+  ['trait Shape { area: fn(self): Num }; struct Sq { s: Num }; let f = fn<T: Shape>(x: T) { x.area() }; impl Shape for Sq { area: fn(self) { self.s } }; f(Sq {s = 3})', 3, ArkNumberTraitType],
   ['struct Sq { s: Num }; trait Shape { area: fn(self): Num; isBig: fn(self): Bool { self.area() > 100 } }; impl Shape for Sq { area: fn(self) { self.s * self.s } }; let big = fn<T: Shape>(a: T, b: T): T { if a.area() >= b.area() {a} else {b} }; [Sq {s = 3}.area(), big(Sq {s = 2}, Sq {s = 20}).s, if Sq {s = 11}.isBig() {1} else {0}]', [9, 20, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // An impl may override a default method.
   ['trait Shape { area: fn(self): Num; isBig: fn(self) { self.area() > 100 } }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s }; isBig: fn(self) { true } }; Sq {s = 1}.isBig()', true, ArkBooleanTraitType],

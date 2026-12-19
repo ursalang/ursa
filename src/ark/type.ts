@@ -2,6 +2,8 @@
 // © Reuben Thomas 2025
 // Released under the MIT license.
 
+import {type Interval} from 'ohm-js'
+
 import {type ArkTypedId} from './data.js'
 import {
   debug,
@@ -71,6 +73,19 @@ export class ArkMemberType {
 // identity (nominally). The type of an anonymous `Struct {…}` literal has
 // no name, and is compared structurally: two anonymous struct types are the
 // same type if they have the same members, whose types are the same.
+// Where an impl's methods may be used: like a variable, from the impl to
+// the end of its block.
+export class ImplScope {
+  constructor(public impl: Interval, public block: Interval) {}
+
+  // Whether code at `use` is in the scope. Code without a location, or
+  // from other source (which cannot name the struct), is allowed.
+  contains(use: Interval | undefined): boolean {
+    return use === undefined || use.sourceString !== this.impl.sourceString
+      || (use.startIdx >= this.impl.startIdx && use.endIdx <= this.block.endIdx)
+  }
+}
+
 export class ArkStructType {
   constructor(
     public name: string | undefined,
@@ -88,6 +103,10 @@ export class ArkStructType {
   // The type arguments of the generic traits the struct implements, in
   // terms of its type parameters.
   public traitArgs = new Map<ArkTraitType, ArkType[]>()
+
+  // The scopes of the impls that give the struct's methods and traits.
+  public methodImpls = new Map<string, ImplScope>()
+  public traitImpls = new Map<ArkTraitType, ImplScope>()
 
   public isAnonymous(): boolean {
     return this.name === undefined

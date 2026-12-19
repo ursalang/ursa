@@ -16,7 +16,7 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkMemberType, ArkMethodType, isGeneric,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ImplScope, ArkMemberType, ArkMethodType, isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -58,6 +58,9 @@ type ParserArgs = {
   decls?: Map<number, DeclInfo>
   // Whether a user-defined trait may be used as a type: only as a bound.
   inBound?: boolean
+  // The variables of enclosing blocks that are declared after the
+  // block's types and methods are created, when compiling them.
+  laterLets?: Set<string>
   // Whether Any is allowed.
   relaxed?: boolean
   errors: ArkCompilerError[]
@@ -380,7 +383,12 @@ function checkMethodClash(a: ParserArgs, structType: ArkStructType, name: string
 
 // Declare an impl: compile the signatures of its methods, and add them, or
 // its trait, to its struct's type.
-function declareImpl(a: ParserArgs, impl: ParserNode) {
+function declareImpl(
+  a: ParserArgs,
+  impl: ParserNode,
+  blockStructs: Set<ArkStructType>,
+  block: Interval,
+) {
   const [_impl, typeParams, target, forClause, _open, methods] = impl.children
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : target
   const structType = (a.types ?? globalTypes).get(structNode.children[0].sourceString)
@@ -390,6 +398,12 @@ function declareImpl(a: ParserArgs, impl: ParserNode) {
     } else {
       structNode.toType(a) // Report the bad type.
     }
+    return
+  }
+  // An impl runs where it is, so it must be in the struct's block, for the
+  // struct's methods to exist wherever the struct is used after it.
+  if (!blockStructs.has(structType)) {
+    a.errors.push(new ArkCompilerError(`An impl for ${structName(structType)} must be in the same block as its declaration`, structNode.source))
     return
   }
   // The impl's type parameters are the struct's: `impl<T> Box<T>`.
@@ -458,6 +472,7 @@ function declareImpl(a: ParserArgs, impl: ParserNode) {
       }
       checkMethodClash(a, structType, info.name, source)
       structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
+      structType.methodImpls.set(info.name, new ImplScope(impl.source, block))
     } else if (!trait.methods.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Method \`${info.name}' is not in trait ${trait.name}`, source))
     }
@@ -470,6 +485,7 @@ function declareImpl(a: ParserArgs, impl: ParserNode) {
       checkMethodClash(a, structType, name, target.source, trait)
     }
     structType.traits.add(trait)
+    structType.traitImpls.set(trait, new ImplScope(impl.source, block))
     if (traitArgs !== undefined) {
       structType.traitArgs.set(trait, traitArgs)
     }
@@ -529,6 +545,7 @@ function compileMethods(a: ParserArgs, info: DeclInfo): Map<string, ArkExp> {
       outerFn: fn,
       inGenerator: fn instanceof ArkGenerator,
       decls: a.decls,
+      laterLets: a.laterLets,
     })
     fn.capturedVars = innerEnv.top().captures.map(
       (c) => symRef(a.env, c.name) as ArkNamedLoc,
@@ -588,25 +605,44 @@ function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: 
   }
 }
 
-// Move a block's impls to just after its lets, so that a block's methods
-// exist before its other code runs.
-function hoistImpls(statements: ParserNode[]): ParserNode[] {
-  const isImpl = (s: ParserNode) => s.children[0].ctorName === 'Implementation'
-  const impls = statements.filter(isImpl)
-  if (impls.length === 0) {
-    return statements
+// The names declared by `let`s, `var`s and `use`s, which are not in scope
+// in struct and trait declarations and impls that come before them.
+function blockLetNames(statements: ParserNode[]): Set<string> {
+  const names = new Set<string>()
+  for (const s of statements) {
+    const statement = s.children[0]
+    if (statement.ctorName === 'Lets') {
+      for (const letNode of statement.children[0].asIteration().children) {
+        names.add(letNode.children[1].children[0].sourceString)
+      }
+    } else if (statement.ctorName === 'Use') {
+      const path = statement.children[1].asIteration().children
+      names.add(path.at(-1)!.sourceString)
+    }
   }
-  const others = statements.filter((s) => !isImpl(s))
-  const lastLet = others.findLastIndex(
-    (s) => ['Lets', 'Use', 'StructDecl', 'TraitDecl'].includes(s.children[0].ctorName),
-  )
-  return [...others.slice(0, lastLet + 1), ...impls, ...others.slice(lastLet + 1)]
+  return names
+}
+
+// A reference to a variable, with a helpful error if it is a variable
+// declared later in a block, used in a struct, trait or impl.
+function varRef(a: ParserArgs, name: string, source: Interval): ArkLvalue {
+  try {
+    return symRefWithSource(a.env, name, source)
+  } catch (error) {
+    if (error instanceof ArkCompilerError && a.laterLets?.has(name)) {
+      throw new ArkCompilerError(
+        `\`${name}' is not available here: it is declared later in the block`,
+        source,
+      )
+    }
+    throw error
+  }
 }
 
 // Declare the structs, traits and impls declared in a block, so that they
 // are in scope in the whole block, whatever the order of the declarations;
 // this allows recursive and mutually recursive structs.
-function declareTypes(a: ParserArgs, exps: ParserNode[]): ParserArgs {
+function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): ParserArgs {
   const statements = exps.map((e) => e.children[0])
   const structDecls = statements.filter((e) => e.ctorName === 'StructDecl')
   const traitDecls = statements.filter((e) => e.ctorName === 'TraitDecl')
@@ -669,7 +705,7 @@ function declareTypes(a: ParserArgs, exps: ParserNode[]): ParserArgs {
     traitDefaultNames.set(trait, new Set(innerA.decls.get(decl.source.startIdx)!.methods.map((m) => m.name)))
   }
   for (const impl of implDecls) {
-    declareImpl(innerA, impl)
+    declareImpl(innerA, impl, new Set(structs.map(([_decl, structType]) => structType)), block)
   }
   checkTraitImpls(innerA, implDecls)
   return innerA
@@ -699,6 +735,8 @@ function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
         typeVars: declTypeVars.get(structType) ?? a.typeVars,
         types: a.types,
         relaxed: a.relaxed,
+        decls: a.decls,
+        laterLets: a.laterLets,
         errors: a.errors,
       })
       fn.capturedVars = fnEnv.top().captures.map(
@@ -795,12 +833,17 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkEx
   const res = []
   for (const [i, exp] of exps.entries()) {
     const ctorName = exp.children[0].ctorName
+    // A struct, trait or impl cannot use the variables declared after it.
+    const declA = {
+      ...a,
+      laterLets: new Set([...a.laterLets ?? [], ...blockLetNames(exps.slice(i + 1))]),
+    }
     if (['Lets', 'Use', 'StructDecl', 'TraitDecl'].includes(ctorName)) {
       let compiledLet
       if (ctorName === 'StructDecl') {
-        compiledLet = compileStructDecl(a, exp.children[0])
+        compiledLet = compileStructDecl(declA, exp.children[0])
       } else if (ctorName === 'TraitDecl') {
-        compiledLet = compileTraitDecl(a, exp.children[0])
+        compiledLet = compileTraitDecl(declA, exp.children[0])
       } else {
         compiledLet = exp.toLet(a)
       }
@@ -814,7 +857,7 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkEx
       res.push(new ArkLet(compiledLet.boundVars, letBody, exp.source))
       break
     } else {
-      res.push(exp.toExp(a))
+      res.push(exp.toExp(ctorName === 'Implementation' ? declA : a))
     }
   }
   if (res.length === 1) {
@@ -832,7 +875,7 @@ function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
 semantics.addOperation<ArkExp>('toExp(a)', {
   Sequence(exps, _sc) {
     const statements = exps.asIteration().children
-    return makeSequence(declareTypes(this.args.a, statements), this, hoistImpls(statements))
+    return makeSequence(declareTypes(this.args.a, statements, this.source), this, statements)
   },
 
   Implementation(_impl, _typeParams, _target, _forClause, _open, _methods, _sc, _close) {
@@ -1146,7 +1189,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   ident(ident) {
-    return symRefWithSource(this.args.a.env, ident.sourceString, this.source)
+    return varRef(this.args.a, ident.sourceString, this.source)
   },
 
   null(_null) {
@@ -1255,7 +1298,7 @@ semantics.addOperation<ArkLvalue>('toLval(a)', {
     return exp.toLval(this.args.a)
   },
   PrimaryExp_ident(sym) {
-    return symRefWithSource(this.args.a.env, sym.sourceString, this.source)
+    return varRef(this.args.a, sym.sourceString, this.source)
   },
 
   PostfixExp(exp) {

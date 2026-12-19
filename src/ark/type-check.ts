@@ -68,7 +68,7 @@ import {
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, ArkTraitType, ArkUnionType, ArkTypeVar, ArkMethodType,
+  ArkSelfType, ArkStructType, type ImplScope, ArkTraitType, ArkUnionType, ArkTypeVar, ArkMethodType,
   ArkInstantiatedType, ArkMemberType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -285,17 +285,23 @@ function traitMethodForStruct(
     : new ArkMethodType(substParams(method.type, trait.typeParameters, args) as ArkFnType, method.isPub)
 }
 
-// Find a method of a struct: an inherent method, or a method of a trait it
-// implements.
-function structMethod(structType: ArkStructType, name: string): ArkMethodType | undefined {
+// Find a method of a struct, an inherent method or a method of a trait it
+// implements, and the impl that gives it.
+function structMethod(
+  structType: ArkStructType,
+  name: string,
+): {method: ArkMethodType, impl: ImplScope | undefined} | undefined {
   const method = structType.methods.get(name)
   if (method !== undefined) {
-    return method
+    return {method, impl: structType.methodImpls.get(name)}
   }
   for (const trait of structType.traits) {
     const traitMethod = trait.methods.get(name)
     if (traitMethod !== undefined) {
-      return traitMethodForStruct(structType, trait, traitMethod)
+      return {
+        method: traitMethodForStruct(structType, trait, traitMethod),
+        impl: structType.traitImpls.get(trait),
+      }
     }
   }
   return undefined
@@ -399,6 +405,10 @@ class TypeChecker {
 
   // Why the last attempt to bind a type variable with bounds failed.
   boundFailure: string | undefined
+
+  // The location of the argument being checked, if any, at which a trait
+  // bound must be satisfied.
+  useLoc: Interval | undefined
 
   // Type variables of polymorphic functions: the generalized variables. (An
   // instance of one that remains unbound is an uninferred type.)
@@ -534,8 +544,28 @@ class TypeChecker {
         this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(v)}`
         return false
       }
+      const impl = this.unavailableTraitImpl(ty, boundTrait(bound)!)
+      if (impl !== undefined) {
+        this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)} here: its impl can only be used after it, in the same block`
+        return false
+      }
     }
     return true
+  }
+
+  // The impl, if any, that makes a struct type implement a trait, if the
+  // code being checked is not in its scope.
+  unavailableTraitImpl(ty_: ArkType, trait: ArkTraitType): ImplScope | undefined {
+    const ty = prune(ty_)
+    const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+    if (!(structType instanceof ArkStructType)) {
+      return undefined
+    }
+    const impls = [...structType.traits].filter((t) => implementsTrait(t, trait))
+      .map((t) => structType.traitImpls.get(t))
+    return impls.every((impl) => impl !== undefined && !impl.contains(this.useLoc))
+      ? impls[0]
+      : undefined
   }
 
   // Whether a type satisfies a bound that is an instance of a generic
@@ -672,7 +702,10 @@ class TypeChecker {
     }
     for (let i = 0; i < Math.min(params.length, args.length); i += 1) {
       this.boundFailure = undefined
-      if (!this.unify(argTypes[i], params[i].type)) {
+      this.useLoc = args[i].sourceLoc
+      const ok = this.unify(argTypes[i], params[i].type)
+      this.useLoc = undefined
+      if (!ok) {
         this.error(this.boundFailure ?? `Expecting ${typeName(params[i].type)} found ${typeName(argTypes[i])}`, args[i].sourceLoc)
       }
     }
@@ -709,9 +742,16 @@ class TypeChecker {
       || receiver instanceof ArkInstantiatedType) {
       const baseType = receiver instanceof ArkInstantiatedType ? receiver.baseType : receiver
       // A struct has the methods of every type, such as `equals`.
-      const method = baseType instanceof ArkStructType
-        ? structMethod(baseType, exp.prop) ?? universalMethod
-        : baseType.getMethod(exp.prop)
+      let method: ArkMethodType | undefined
+      if (baseType instanceof ArkStructType) {
+        const found = structMethod(baseType, exp.prop)
+        if (found?.impl !== undefined && !found.impl.contains(exp.sourceLoc)) {
+          this.error(`Method \`${exp.prop}' of ${typeName(receiver)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
+        }
+        method = found?.method ?? universalMethod
+      } else {
+        method = baseType.getMethod(exp.prop)
+      }
       if (method === undefined) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
