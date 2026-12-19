@@ -1,0 +1,40 @@
+// Structs and methods.
+
+struct Point {
+    x: Num
+    y: Num = 0
+    var label: Str = "point"
+}
+
+impl Point {
+    norm2: fn(self) { self.x * self.x + self.y * self.y }
+    plus: fn(self, other: Self): Self {
+        Point {x = self.x + other.x; y = self.y + other.y}
+    }
+}
+
+// A generic stack.
+struct Stack<T> {
+    items: List<T> = []
+}
+
+impl<T> Stack<T> {
+    push: fn(self, x: T) { self.items.push(x) }
+    size: fn(self) { self.items.len() }
+}
+
+let p = Point {x = 3}
+let q = Point {x = 1; y = 4}
+// An impl runs where it is, like a let, so its methods can be used anywhere
+// after it in its block, including in declarations.
+let n = p.plus(q).norm2()
+p.label := "p"
+print(p.label)
+print(p.y)
+print(n)
+
+let s = Stack {}
+s.push("a")
+s.push("b")
+print(s.size())
+print(s.items.get(1))

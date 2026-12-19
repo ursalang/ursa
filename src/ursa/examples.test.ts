@@ -39,6 +39,8 @@ import {
   ['else-if', 'test/else-if'],
   ['generator', 'test/generator'],
   ['launch', 'test/launch'],
+  ['Structs and methods', 'test/structs'],
+  ['Traits', 'test/traits'],
 
   // Compiler error tests
   ['Test error on bad function call', 'test/bad-call'],

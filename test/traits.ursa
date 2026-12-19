@@ -1,0 +1,53 @@
+// Traits, default methods, super-traits and bounded type parameters.
+
+trait Shape {
+    area: fn(self): Num
+    isBig: fn(self): Bool { self.area() > 100 }
+}
+
+trait Named {
+    name: fn(self): Str
+}
+
+trait Described: Named + Shape {
+    describe: fn(self): Str {
+        if self.isBig() { "big" } else { "small" }
+    }
+}
+
+struct Square { side: Num }
+struct Rect { width: Num; height: Num }
+
+impl Shape for Square {
+    area: fn(self) { self.side * self.side }
+}
+impl Named for Square {
+    name: fn(self) { "square" }
+}
+impl Described for Square {}
+
+impl Shape for Rect {
+    area: fn(self) { self.width * self.height }
+    isBig: fn(self) { self.area() > 10 }
+}
+
+let biggest = fn<T: Shape>(a: T, b: T): T {
+    if a.area() >= b.area() { a } else { b }
+}
+
+// A generic trait.
+trait Container<T> {
+    get: fn(self, i: Num): T
+    first: fn(self): T { self.get(0) }
+}
+struct Bag { items: List<Str> }
+impl Container<Str> for Bag {
+    get: fn(self, i) { self.items.get(i) }
+}
+let firstOf = fn<U, C: Container<U>>(c: C): U { c.first() }
+
+print(biggest(Square {side = 3}, Square {side = 12}).side)
+print(Rect {width = 3; height = 4}.isBig())
+print(Square {side = 11}.describe(), Square {side = 11}.name())
+print(Square {side = 2}.describe(), Square {side = 2}.name())
+print(firstOf(Bag {items = ["x", "y"]}))

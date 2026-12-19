@@ -120,9 +120,79 @@
 )
 
 (object
-  .
   "{" @append_spaced_softline @append_indent_start
   _
   "}" @prepend_spaced_softline @prepend_indent_end
   .
+)
+
+;; Structs, traits and impls
+
+[
+  "struct"
+  "trait"
+  "pub"
+] @append_space
+
+(impl
+  "impl" @append_space
+  .
+  (named_type)
+)
+
+(impl
+  (type_params) @append_space
+)
+
+(impl
+  "for" @prepend_space
+)
+
+(super_traits
+  "+" @prepend_space @append_space
+)
+
+[
+  (struct_member)
+  (method_decl)
+  (method)
+] @allow_blank_line_before @prepend_input_softline @append_input_softline
+
+(struct_decl
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(trait_decl
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(impl
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+; Struct literals.
+(object
+  (named_type) @append_space
+)
+
+(object
+  ";" @prepend_antispace
+)
+
+(struct_decl
+  ";" @prepend_antispace
+)
+
+(trait_decl
+  ";" @prepend_antispace
+)
+
+(impl
+  ";" @prepend_antispace
 )
