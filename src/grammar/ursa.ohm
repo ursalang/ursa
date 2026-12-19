@@ -118,6 +118,7 @@ Ursa {
     = Assignment
     | Lets
     | Use
+    | StructDecl
     | break Exp?      -- break
     | continue        -- continue
     | return Exp?     -- return
