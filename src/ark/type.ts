@@ -37,6 +37,11 @@ export class ArkTypeVar {
 
   public bounds: ArkType[] = []
 
+  // Whether the variable stands for Self in a user-defined trait: it is
+  // bounded by the trait, and is replaced by the type of the receiver when
+  // a method of the trait is used.
+  public isSelf = false
+
   constructor(public level?: number, public name?: string) {
     this.id = ArkTypeVar.nextId
     ArkTypeVar.nextId += 1

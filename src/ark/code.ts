@@ -225,7 +225,7 @@ export class ArkImpl extends ArkExp {
     sourceLoc?: Interval,
     // The struct type and trait, if any, of the impl, for the type checker.
     public structType?: ArkType,
-    public trait?: ArkType,
+    public trait?: ArkTraitType,
   ) {
     super(sourceLoc)
     this.type = ArkNullTraitType

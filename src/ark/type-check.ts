@@ -259,7 +259,7 @@ function typeEnvironment(ty: ArkType): Map<ArkTypeVar, ArkType> {
 function substSelf<T extends ArkType>(ty: T, selfType: ArkType, envType = selfType): T {
   const env = typeEnvironment(envType)
   return mapType(ty, (t) => {
-    if (t === ArkSelfType) {
+    if (t === ArkSelfType || (t instanceof ArkTypeVar && t.isSelf)) {
       return selfType
     }
     return t instanceof ArkTypeVar ? env.get(t) : undefined
@@ -975,7 +975,16 @@ class TypeChecker {
       return ty
     } else if (exp instanceof ArkImpl) {
       this.infer(exp.descriptor)
-      for (const method of exp.methods.values()) {
+      for (const [name, method] of exp.methods) {
+        // The type of a method of a trait impl is that of the trait's
+        // method, for the impl's struct.
+        const traitMethod = exp.trait?.getMethod(name)
+        if (method instanceof ArkFn && traitMethod !== undefined) {
+          const expected = substSelf(traitMethod.type, exp.structType!)
+          if (!this.unify(method.type, expected)) {
+            this.error(`Method \`${name}' should have type ${typeName(expected)}, as in trait ${exp.trait!.name}, but has type ${typeName(method.type)}`, method.sourceLoc)
+          }
+        }
         this.infer(method)
       }
       return ArkNullTraitType

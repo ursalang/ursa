@@ -801,3 +801,71 @@ Line 1, col 22:
                            ^~~~~~~~~~~~~
 
 Invalid method \`f'`)
+
+testGroup('Traits', [
+  ['struct Sq { s: Num }; trait Shape { area: fn(self): Num; isBig: fn(self): Bool { self.area() > 100 } }; impl Shape for Sq { area: fn(self) { self.s * self.s } }; let big = fn<T: Shape>(a: T, b: T): T { if a.area() >= b.area() {a} else {b} }; [Sq {s = 3}.area(), big(Sq {s = 2}, Sq {s = 20}).s, if Sq {s = 11}.isBig() {1} else {0}]', [9, 20, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // An impl may override a default method.
+  ['trait Shape { area: fn(self): Num; isBig: fn(self) { self.area() > 100 } }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s }; isBig: fn(self) { true } }; Sq {s = 1}.isBig()', true, ArkBooleanTraitType],
+  // Super-traits.
+  ['trait Eq2 { eq: fn(self, o: Self): Bool }; trait Ord2: Eq2 { lt: fn(self, o: Self): Bool; le: fn(self, o: Self): Bool { self.lt(o) or self.eq(o) } }; struct N { n: Num }; impl Eq2 for N { eq: fn(self, o) { self.n == o.n } }; impl Ord2 for N { lt: fn(self, o) { self.n < o.n } }; [N {n = 1}.le(N {n = 1}), N {n = 2}.le(N {n = 1})]', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // A trait may be implemented in an inner block.
+  ['trait Named { name: fn(self): Str }; struct A { }; impl Named for A { name: fn(self) { "a" } }; let show = fn<T: Named>(x: T) { x.name() }; { struct B { }; impl Named for B { name: fn(self) { "b" } }; [show(A {}), show(B {})] }', ['a', 'b'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  // The type of an object is inferred from the name of a trait's method.
+  ['trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s * self.s } }; let f = fn(x) { x.area() }; f(Sq {s = 4})', 16, ArkNumberTraitType],
+])
+
+testCompileError('Impl missing a trait method', 'trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { }', `\
+Line 1, col 60:
+> 1 | trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { }
+                                                                 ^~~~~~~~~~~~~~~~~~~~~
+
+Missing method of trait Shape: \`area'`)
+
+testCompileError('Impl with a method not in its trait', 'trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { 1 }; peri: fn(self) { 2 } }', `\
+Line 1, col 102:
+> 1 | trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { 1 }; peri: fn(self) { 2 } }
+                                                                                                           ^~~~
+
+Method \`peri' is not in trait Shape`)
+
+testCompileError('Impl method of the wrong type', 'trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self, n: Num) { 1 } }', `\
+Line 1, col 80:
+> 1 | trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self, n: Num) { 1 } }
+                                                                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Method \`area' should have type fn (Sq): Num, as in trait Shape, but has type fn (Sq, Num): Num`)
+
+testCompileError('Impl of a trait without its super-trait', 'trait Eq2 { eq: fn(self, o: Self): Bool }; trait Ord2: Eq2 { lt: fn(self, o: Self): Bool }; struct N { n: Num }; impl Ord2 for N { lt: fn(self, o) { self.n < o.n } }', `\
+Line 1, col 114:
+> 1 | trait Eq2 { eq: fn(self, o: Self): Bool }; trait Ord2: Eq2 { lt: fn(self, o: Self): Bool }; struct N { n: Num }; impl Ord2 for N { lt: fn(self, o) { self.n < o.n } }
+                                                                                                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Implementing Ord2 for N requires an impl of Eq2`)
+
+testCompileError('Trait used as a type', 'trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }', `\
+Line 1, col 52:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }
+                                                         ^~~~~
+
+Trait Shape cannot be used as a type; use a type parameter bounded by it, as in fn<T: Shape>(x: T)`)
+
+testCompileError('Clashing methods', 'trait A { f: fn(self): Num }; trait B { f: fn(self): Num }; struct S { }; impl A for S { f: fn(self) { 1 } }; impl B for S { f: fn(self) { 2 } }', `\
+Line 1, col 116:
+> 1 | trait A { f: fn(self): Num }; trait B { f: fn(self): Num }; struct S { }; impl A for S { f: fn(self) { 1 } }; impl B for S { f: fn(self) { 2 } }
+                                                                                                                         ^
+
+Struct S already has a method \`f'`)
+
+testCompileError('Impl of a built-in trait', 'struct S { }; impl Num for S { }', `\
+Line 1, col 20:
+> 1 | struct S { }; impl Num for S { }
+                         ^~~
+
+Num is not a user-defined trait`)
+
+testCompileError('Unsatisfied trait bound', 'trait Shape { area: fn(self): Num }; let f = fn<T: Shape>(x: T) { x.area() }; f(3)', `\
+Line 1, col 81:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn<T: Shape>(x: T) { x.area() }; f(3)
+                                                                                      ^
+
+Num does not implement Shape, the bound of T`)
