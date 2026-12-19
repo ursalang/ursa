@@ -10,11 +10,13 @@
 import fs from 'fs'
 import path from 'path'
 
+import {ArkNativeError} from './error.js'
+
 export type ValueTree =
   | string
   | Map<string, ValueTree>
 
-export class FsMapError extends Error {}
+export class FsMapError extends ArkNativeError {}
 
 // Throw an error unless `key` can be used as the name of an entry in a
 // directory.

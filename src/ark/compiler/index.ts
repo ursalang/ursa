@@ -42,6 +42,7 @@ import {
   ArkStructType,
 } from '../type.js'
 import {type ArkExp} from '../code.js'
+import {ArkNativeError} from '../error.js'
 import {debug} from '../util.js'
 import {
   Environment, Frame, Location,
@@ -358,12 +359,17 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
     const dirtyStack = new UrsaStackTracey(e).withSources()
     // Useful for debugging stack trace
     // debug(dirtyStack.items.map((i) => `${i.file} ${i.line}:${i.column}:${i.sourceLine}`), null)
-    const stack = dirtyStack.clean()
+    let stackItems = dirtyStack.clean().items
+    if (e instanceof ArkNativeError) {
+      // Report errors from native code at the call: keep only the frames
+      // of the program.
+      stackItems = stackItems.filter((item) => !item.thirdParty && item.line !== undefined)
+    }
     const newError = new JsRuntimeError('')
     const trace = []
     let message = e.message
-    if (stack.items.length > 0) {
-      const curFrame = stack.items[0]
+    if (stackItems.length > 0) {
+      const curFrame = stackItems[0]
       let prefix: string
       if (curFrame.line !== undefined) {
         if (message.match('yield\\* \\(intermediate value\\)')
@@ -374,12 +380,8 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
               message = 'Invalid call'
             } else if (curFrame.sourceLine[index + 1] === '.') {
               message = 'Invalid method'
-            } else {
-              console.log(curFrame.sourceLine)
             }
           }
-        } else {
-          console.log(message)
         }
         prefix = `Line ${curFrame.line}, col ${curFrame.column}:`
         const lineNumWidth = (curFrame.line + 1).toString().length
@@ -399,9 +401,9 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
       if (typeof source !== 'string') {
         consumer = await new SourceMapConsumer(source.map.toJSON())
       }
-      for (const [i, frame] of stack.items.slice(1).entries()) {
+      for (const [i, frame] of stackItems.slice(1).entries()) {
         let fnLocation
-        if (i === stack.items.length - 2) {
+        if (i === stackItems.length - 2) {
           fnLocation = 'at top level'
         } else {
           let fnName = '(anonymous function)'

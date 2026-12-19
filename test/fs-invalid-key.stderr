@@ -1,0 +1,11 @@
+Error: Line 6, col 5:
+  5 | let store = fn(d: Dir) {
+> 6 |     d.set("foo", {"a": "abc", "b/c": "xyz"})
+          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  7 | }
+
+file name `b/c' contains an invalid character
+
+Traceback (most recent call last)
+  line 8
+    store(root), at top level

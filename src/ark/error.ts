@@ -17,3 +17,8 @@ export class ArkCompilerErrors extends ArkCompilerError {
     super(messages.join('\n\n'), undefined, options)
   }
 }
+
+// An error that a native function reports to the user of a program, such
+// as an invalid argument, as opposed to an internal error. It is reported
+// at the place in the program where the native function was called.
+export class ArkNativeError extends Error {}

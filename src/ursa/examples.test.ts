@@ -91,6 +91,7 @@ for (const [title, file] of relaxedTests) {
 ursaRelaxedTest('Advent of Code 2023 day 25', 'test/advent-of-code-2023-day-25', ['./test/advent-of-code-2023-day-25-input.txt'])
 ursaRelaxedTest('Find symbols in input', 'test/syms', ['./test/use-jslib-fs.ursa'])
 ursaDirTest('fs', 'test/fs', 'test/fs.result')
+ursaDirTest('fs: invalid file name in a map', 'test/fs-invalid-key', 'test/fs-invalid-key.result')
 
 // Rosetta code examples with command-line arguments
 ursaRelaxedTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt'])

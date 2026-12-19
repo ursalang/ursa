@@ -16,7 +16,7 @@ import {
   ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkImplInst, ArkPropertyInst, ArkReturnInst,
   ArkSetCaptureInst, ArkSetLocalInst, ArkSetNamedLocInst, ArkSetPropertyInst, ArkYieldInst,
 } from './flatten.js'
-import {ArkError} from './error.js'
+import {ArkError, ArkNativeError} from './error.js'
 import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
   ArkStruct, ArkStructDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
@@ -84,8 +84,9 @@ export class ArkRuntimeError extends ArkError {
     public ark: ArkState,
     message: string,
     sourceLoc?: Interval,
+    options: ErrorOptions = {},
   ) {
-    super(message, sourceLoc)
+    super(message, sourceLoc, options)
   }
 }
 
@@ -187,7 +188,17 @@ function* call(
   } else if (callable instanceof NativeFn
     || callable instanceof NativeAsyncFn
     || callable instanceof NativeOperation) {
-    ark.frame.memory.set(inst.id, yield* callable.body(...args))
+    let result: ArkVal
+    try {
+      result = yield* callable.body(...args)
+    } catch (e) {
+      // Report errors from native code at the call.
+      if (e instanceof ArkNativeError) {
+        throw new ArkRuntimeError(ark, e.message, inst.sourceLoc, {cause: e})
+      }
+      throw e
+    }
+    ark.frame.memory.set(inst.id, result)
     return [ark, inst.next]
   } else {
     throw new ArkRuntimeError(ark, 'Invalid call', inst.sourceLoc)
