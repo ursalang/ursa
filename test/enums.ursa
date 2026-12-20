@@ -1,0 +1,87 @@
+// Enums and match.
+
+enum Shape {
+    Circle { radius: Num }
+    Rect { width: Num; height: Num = 1 }
+    Empty
+}
+
+impl Shape {
+    area: fn(self): Num {
+        match self {
+            Circle { radius } => 3 * radius * radius
+            Rect { w = width; height } => w * height
+            Empty => 0
+        }
+    }
+}
+
+// A variant may be named without its enum where the enum is known.
+let shapes = [Shape.Circle { radius = 2 }, Shape.Rect { width = 3 }, Shape.Empty]
+let largest = fn(l: List<Shape>): Shape {
+    var best = Empty
+    for s in l.iter() {
+        if s.area() > best.area() {
+            best := s
+        }
+    }
+    best
+}
+print(largest(shapes).area())
+print(largest([Rect { width = 2; height = 5 }, Circle { radius = 1 }]).area())
+
+// A generic enum.
+enum Tree<T> {
+    Node { left: Tree<T>; value: T; right: Tree<T> }
+    Leaf
+}
+let insert = fn(t: Tree<Num>, v: Num): Tree<Num> {
+    match t {
+        Leaf => Node { left = Leaf; value = v; right = Leaf }
+        Node { left; value; right } => if v < value {
+            Node { left = insert(left, v); value = value; right = right }
+        } else {
+            Node { left = left; value = value; right = insert(right, v) }
+        }
+    }
+}
+let toList = fn(t: Tree<Num>, l: List<Num>): List<Num> {
+    match t {
+        Leaf => l
+        Node { left; value; right } => {
+            toList(left, l)
+            l.push(value)
+            toList(right, l)
+        }
+    }
+}
+var tree = Tree.Leaf
+for n in [5, 2, 8, 1, 9, 3].iter() {
+    tree := insert(tree, n)
+}
+print(toList(tree, []))
+
+// Option and Result are built in.
+let find = fn(l: List<Str>, s: Str): Option<Num> {
+    for i in range(l.len()) {
+        if l.get(i) == s {
+            return Some { value = i }
+        }
+    }
+    None
+}
+let words = ["apple", "banana", "cherry"]
+print(find(words, "banana").unwrapOr(-1), find(words, "kiwi").unwrapOr(-1))
+let safeDiv = fn(a: Num, b: Num): Result<Num, Str> {
+    if b == 0 {
+        Err { error = "division by zero" }
+    } else {
+        Ok { value = a / b }
+    }
+}
+for b in [2, 0].iter() {
+    match safeDiv(10, b) {
+        Ok { value } => print("10 /", b, "=", value)
+        Err { error } => print("10 /", b, "failed:", error)
+    }
+}

@@ -41,6 +41,7 @@ import {
   ['launch', 'test/launch'],
   ['Structs and methods', 'test/structs'],
   ['Traits', 'test/traits'],
+  ['Enums and match', 'test/enums'],
 
   // Compiler error tests
   ['Test error on bad function call', 'test/bad-call'],

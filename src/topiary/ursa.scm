@@ -196,3 +196,58 @@
 (impl
   ";" @prepend_antispace
 )
+
+;; Enums and match
+
+[
+  "enum"
+  "match"
+] @append_space
+
+"=>" @prepend_space @append_space
+
+[
+  (variant)
+  (match_arm)
+  (pattern_member)
+] @allow_blank_line_before @prepend_input_softline @append_input_softline
+
+(enum_decl
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(match
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(variant
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(pattern
+  "{" @prepend_space @append_spaced_softline @append_indent_start
+  "}" @prepend_spaced_softline @prepend_indent_end
+  .
+)
+
+(enum_decl
+  ";" @prepend_antispace
+)
+
+(variant
+  ";" @prepend_antispace
+)
+
+(match
+  ";" @prepend_antispace
+)
+
+(pattern
+  ";" @prepend_antispace
+)
