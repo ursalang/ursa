@@ -19,6 +19,7 @@ const xoConfig = [
     rules: {
       // Choices carried over from the previous ESLint/airbnb configuration.
       'max-classes-per-file': 'off',
+      'max-lines': 'off',
       'no-await-in-loop': 'off',
       'no-bitwise': 'off',
       'no-cond-assign': ['error', 'except-parens'],
