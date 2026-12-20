@@ -16,7 +16,7 @@ import {
   ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkImpl, ArkYield,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkBareVariant, ArkImpl, ArkYield,
   ArkGlobal,
 } from './code.js'
 import {debug} from './util.js'
@@ -113,6 +113,26 @@ export function valToJs(val: ArkVal | ArkExp) {
         (defaults as {[key: string]: unknown})[k] = doValToJs(v)
       }
       return ['struct', val.structType.name, [...val.structType.members.keys()], defaults]
+    } else if (val instanceof ArkEnumDecl) {
+      const variants = {}
+      for (const [name, variant] of val.enumType.variants) {
+        const defaults = {}
+        for (const [k, v] of val.defaults.get(name) ?? []) {
+          (defaults as {[key: string]: unknown})[k] = doValToJs(v)
+        }
+        (variants as {[key: string]: unknown})[name] = val.enumType.unitVariants.has(name)
+          ? null
+          : [[...variant.members.keys()], defaults]
+      }
+      return ['enum', val.enumType.name, variants]
+    } else if (val instanceof ArkIsVariant) {
+      return ['isvariant', doValToJs(val.exp), val.variant]
+    } else if (val instanceof ArkError) {
+      return ['error', val.message]
+    } else if (val instanceof ArkMatch) {
+      return doValToJs(val.desugar())
+    } else if (val instanceof ArkBareVariant) {
+      return doValToJs(val.resolved!)
     } else if (val instanceof ArkStruct) {
       const obj = {}
       for (const [k, v] of (val.constructor as typeof ArkStruct).members) {

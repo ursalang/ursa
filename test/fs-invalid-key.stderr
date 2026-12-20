@@ -1,7 +1,7 @@
 Error: Line 6, col 5:
   5 | let store = fn(d: Dir) {
-> 6 |     d.set("foo", {"a": "abc", "b/c": "xyz"})
-          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+> 6 |     d.set("foo", Subdir { entries = {"a": File { contents = "abc" }, "b/c": File { contents = "xyz" }} })
+          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   7 | }
 
 file name `b/c' contains an invalid character

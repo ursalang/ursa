@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkStructDecl, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -269,6 +269,34 @@ export class ArkStructDeclInst extends ArkInst {
   }
 }
 
+export class ArkEnumDeclInst extends ArkInst {
+  constructor(
+    sourceLoc: Interval | undefined,
+    public name: string,
+    // For each variant, the names of its members (undefined for a unit
+    // variant), and the ids of its members' defaults.
+    public variants: [string, string[] | undefined, Map<string, symbol>][],
+  ) {
+    super(sourceLoc)
+  }
+}
+
+export class ArkIsVariantInst extends ArkInst {
+  constructor(
+    sourceLoc: Interval | undefined,
+    public valId: symbol,
+    public variant: string,
+  ) {
+    super(sourceLoc)
+  }
+}
+
+export class ArkErrorInst extends ArkInst {
+  constructor(sourceLoc: Interval | undefined, public message: string) {
+    super(sourceLoc)
+  }
+}
+
 export class ArkImplInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
@@ -522,6 +550,34 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
         [...exp.structType.members.keys()],
         defaultIds,
       ))
+    } else if (exp instanceof ArkEnumDecl) {
+      const insts: ArkInsts[] = []
+      const variants: [string, string[] | undefined, Map<string, symbol>][] = []
+      for (const [name, variant] of exp.enumType.variants) {
+        const defaults = exp.defaults.get(name) ?? new Map<string, ArkFn>()
+        const defaultIds = new Map([...defaults.entries()].map(
+          ([prop, fn]) => {
+            const fnInsts = doExpToInsts(fn, innerLoop, innerFn, `${variant.name}.${prop}`)
+            insts.push(fnInsts)
+            return [prop, fnInsts.id]
+          },
+        ))
+        variants.push([
+          name,
+          exp.enumType.unitVariants.has(name) ? undefined : [...variant.members.keys()],
+          defaultIds,
+        ])
+      }
+      return ArkInsts.chain(...insts, new ArkEnumDeclInst(exp.sourceLoc, exp.enumType.name!, variants))
+    } else if (exp instanceof ArkIsVariant) {
+      const valInsts = doExpToInsts(exp.exp, innerLoop, innerFn)
+      return ArkInsts.chain(valInsts, new ArkIsVariantInst(exp.sourceLoc, valInsts.id, exp.variant))
+    } else if (exp instanceof ArkError) {
+      return ArkInsts.chain(new ArkErrorInst(exp.sourceLoc, exp.message))
+    } else if (exp instanceof ArkMatch) {
+      return doExpToInsts(exp.desugar(), innerLoop, innerFn)
+    } else if (exp instanceof ArkBareVariant) {
+      return doExpToInsts(exp.resolved!, innerLoop, innerFn)
     } else if (exp instanceof ArkListLiteral) {
       const valInsts = exp.list.map((v) => doExpToInsts(v, innerLoop, innerFn))
       const valIds = valInsts.map((insts) => insts.id)

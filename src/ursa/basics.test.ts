@@ -9,6 +9,8 @@ import {
 } from '../ark/util.js'
 import {ArkCompilerError} from '../ark/error.js'
 import {compile} from './compiler.js'
+import {expToInsts} from '../ark/flatten.js'
+import {ArkState} from '../ark/interpreter.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
@@ -858,7 +860,7 @@ Line 1, col 6:
 > 1 | impl Num { f: fn(self) { 1 } }
            ^~~
 
-Only structs may have impls, not Num`)
+Only structs and enums may have impls, not Num`)
 
 testCompileError('Self outside a trait or impl', 'fn(x: Self) { x }', `\
 Line 1, col 7:
@@ -996,3 +998,257 @@ Line 1, col 66:
                                                                        ^~~~~~~
 
 Conditional impls (with bounds on their type parameters) are not supported yet`)
+
+const shape = 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; '
+const area = 'let area = fn(s: Shape): Num { match s { Shape.Circle { radius } => 3 * radius * radius; Rect { w = width; height } => w * height; Empty => 0 } }; '
+
+testGroup('Enums', [
+  [`${shape}Shape.Circle {radius = 2}`, {radius: 2}, ArkAnyType],
+  [`${shape}Shape.Rect {width = 2}`, {width: 2, height: 1}, ArkAnyType],
+  [`${shape}let e = Shape.Empty; [e == Shape.Empty, e != Shape.Empty]`, [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  [`${shape}let c = Shape.Circle {radius = 1}; [c == c, c == Shape.Circle {radius = 1}]`, [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // Enums are scoped like structs.
+  [`${shape}let f = fn() { enum Shape { A; B }; Shape.A }; f(); Shape.Circle {radius = 1}`, {radius: 1}, ArkAnyType],
+  // An enum name does not clash with a variable name.
+  [`${shape}let Shape = 3; Shape.Circle {radius = Shape}`, {radius: 3}, ArkAnyType],
+  // Recursive enums.
+  ['enum L { Cons { head: Num; tail: L }; Nil }; let len = fn(l: L): Num { match l { Cons { tail } => 1 + len(tail); Nil => 0 } }; len(L.Cons {head = 1; tail = L.Cons {head = 2; tail = L.Nil}})', 2, ArkNumberTraitType],
+  // Methods and traits.
+  [`${shape}${area}impl Shape { area: fn(self): Num { area(self) } }; Shape.Rect {width = 2; height = 3}.area()`, 6, ArkNumberTraitType],
+  [`${shape}trait Named { name: fn(self): Str }; impl Named for Shape { name: fn(self) { match self { Circle => "circle"; _ => "other" } } }; let n = fn<T: Named>(x: T) { x.name() }; [n(Shape.Circle {radius = 1}), n(Shape.Empty)]`, ['circle', 'other'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+])
+
+testGroup('Match', [
+  [`${shape}${area}[area(Shape.Circle {radius = 2}), area(Shape.Rect {width = 3; height = 2}), area(Shape.Empty)]`, [12, 6, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  [`${shape}let f = fn(s: Shape) { match s { Empty => "empty"; _ => "not empty" } }; [f(Shape.Empty), f(Shape.Rect {width = 1})]`, ['empty', 'not empty'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  // The type of the value matched is inferred from a qualified pattern.
+  [`${shape}let f = fn(s) { match s { Shape.Circle { radius } => radius; _ => 0 } }; f(Shape.Circle {radius = 5})`, 5, ArkNumberTraitType],
+  // When the value of a `match' is not used, its arms may have different types.
+  [`${shape}let f = fn(s: Shape) { var n = 0; match s { Circle => { n := 1 }; _ => "x" }; n }; f(Shape.Circle {radius = 1})`, 1, ArkNumberTraitType],
+  // An arm may return.
+  [`${shape}let f = fn(s: Shape): Num { let r = match s { Circle { radius } => radius; _ => { return -1 } }; r * 2 }; [f(Shape.Circle {radius = 2}), f(Shape.Empty)]`, [4, -1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // Nested matches.
+  [`${shape}let f = fn(a: Shape, b: Shape) { match a { Empty => match b { Empty => 2; _ => 1 }; _ => 0 } }; f(Shape.Empty, Shape.Empty)`, 2, ArkNumberTraitType],
+])
+
+testGroup('Bare variant names', [
+  [`${shape}${area}area(Circle {radius = 1})`, 3, ArkNumberTraitType],
+  [`${shape}${area}area(Empty)`, 0, ArkNumberTraitType],
+  [`${shape}let f = fn(): Shape { Rect {width = 4} }; f()`, {width: 4, height: 1}, ArkAnyType],
+  // A variable takes precedence over a variant.
+  [`${shape}let Empty = 5; Empty`, 5, ArkNumberTraitType],
+])
+
+testGroup('Generic enums, Option and Result', [
+  ['enum Box<T> { Full { v: T }; Nothing }; let get = fn<T>(b: Box<T>, d: T): T { match b { Full { v } => v; Nothing => d } }; [get(Box.Full {v = 1}, 0), get(Box.Nothing, 2)]', [1, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let f = fn(x: Num): Option<Num> { if x > 0 { Some {value = x} } else { None } }; [f(1).isSome(), f(0).isNone(), f(1).isNone()]', [true, true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['let f = fn(x: Num): Option<Num> { if x > 0 { Some {value = x} } else { None } }; [f(2).unwrapOr(0), f(-1).unwrapOr(0)]', [2, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let f = fn(x: Num): Result<Num, Str> { if x > 0 { Ok {value = x} } else { Err {error = "bad"} } }; [match f(1) { Ok { value } => value.toString(); Err { error } => error }, match f(0) { Ok => "ok"; Err { error } => error }]', ['1', 'bad'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  ['let f = fn(x: Num): Result<Num, Str> { Ok {value = x} }; [f(1).isOk(), f(1).isErr()]', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['let f = fn(x: Num): Result<Num, Str> { Ok {value = x} }; f(3).unwrapOr(0)', 3, ArkNumberTraitType],
+])
+
+testRelaxedGroup('Match in relaxed mode', [
+  [`${shape}let f = fn(s: Shape) { match s { Empty => 0 } }; f(Shape.Empty)`, 0, ArkNumberTraitType],
+])
+
+test('A value that no arm matches is a run-time error in relaxed mode', async (t) => {
+  const exp = compile(`${shape}let f = fn(s: Shape) { match s { Empty => 0 } }; f(Shape.Circle {radius = 1})`, undefined, undefined, {relaxed: true})
+  const flat = expToInsts(exp)
+  await t.throwsAsync(new ArkState(flat.first).run(), {message: /No arm of `match' matches the value/})
+})
+
+testCompileError('Variant member type error', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle {radius = "x"}', `\
+Line 1, col 108:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle {radius = "x"}
+                                                                                                                 ^~~
+
+Member \`radius' of variant Shape.Circle should be Num, but is Str`)
+
+testCompileError('Variant literal with a missing member', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Rect {height = 2}', `\
+Line 1, col 85:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Rect {height = 2}
+                                                                                          ^~~~~~~~~~~~~~~~~~~~~~~
+
+Missing member of variant Shape.Rect: \`width'`)
+
+testCompileError('Variant literal with an unknown member', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle {radius = 1; r = 2}', `\
+Line 1, col 115:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle {radius = 1; r = 2}
+                                                                                                                        ^
+
+Variant Shape.Circle has no member \`r'`)
+
+testCompileError('Unknown variant', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Square', `\
+Line 1, col 91:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Square
+                                                                                                ^~~~~~
+
+Enum Shape has no variant \`Square'`)
+
+testCompileError('Unit variant given members', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Empty {}', `\
+Line 1, col 85:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Empty {}
+                                                                                          ^~~~~~~~~~~~~~
+
+Variant Shape.Empty has no members: write Shape.Empty`)
+
+testCompileError('Variant with members used without them', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle', `\
+Line 1, col 85:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle
+                                                                                          ^~~~~~~~~~~~
+
+Variant Shape.Circle has members: write Shape.Circle {…}`)
+
+testCompileError('Enum used as a struct', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape {radius = 1}', `\
+Line 1, col 85:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape {radius = 1}
+                                                                                          ^~~~~
+
+Shape is an enum: use one of its variants, as in Shape.Circle {…}`)
+
+testCompileError('Duplicate variant', 'enum E { A; A }', `\
+Line 1, col 13:
+> 1 | enum E { A; A }
+                  ^
+
+Duplicate variant \`A' in enum E`)
+
+testCompileError('Variant members are not var', 'enum E { A { var x: Num } }', `\
+Line 1, col 14:
+> 1 | enum E { A { var x: Num } }
+                   ^~~~~~~~~~
+
+Member \`x' of variant E.A cannot be 'var'`)
+
+testCompileError('Enum values have no properties', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let c = Shape.Circle {radius = 1}; c.radius', `\
+Line 1, col 120:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let c = Shape.Circle {radius = 1}; c.radius
+                                                                                                                             ^~~~~~~~
+
+Invalid property \`radius'`)
+
+testCompileError('Enum and struct are different types', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; struct P { a: Num }; let f = fn(s: Shape) { s }; f(P {a = 1})', `\
+Line 1, col 136:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; struct P { a: Num }; let f = fn(s: Shape) { s }; f(P {a = 1})
+                                                                                                                                             ^~~~~~~~~
+
+Expecting Shape found P`)
+
+testCompileError('Impl for an enum in another block', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; { impl Shape { f: fn(self) { 1 } } }', `\
+Line 1, col 92:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; { impl Shape { f: fn(self) { 1 } } }
+                                                                                                 ^~~~~
+
+An impl for Shape must be in the same block as its declaration`)
+
+testCompileError('Non-exhaustive match', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle => 1; Empty => 0 } }', `\
+Line 1, col 108:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle => 1; Empty => 0 } }
+                                                                                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+\`match' does not cover variant Shape.Rect: add an arm for it, or a \`_' arm`, true)
+
+testCompileError('Arms of match with different types', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle => 1; _ => "x" } }; f(Shape.Empty)', `\
+Line 1, col 108:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle => 1; _ => "x" } }; f(Shape.Empty)
+                                                                                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Arms of \`match' have different types: Num and Str`)
+
+testCompileError('Unreachable arm after _', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { _ => 1; Empty => 0 } }', `\
+Line 1, col 126:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { _ => 1; Empty => 0 } }
+                                                                                                                                   ^~~~~
+
+Unreachable arm of \`match': it comes after a \`_' arm`)
+
+testCompileError('Variant matched twice', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Empty => 1; Empty => 0; _ => 2 } }', `\
+Line 1, col 130:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Empty => 1; Empty => 0; _ => 2 } }
+                                                                                                                                       ^~~~~
+
+Unreachable arm of \`match': variant Shape.Empty is matched by an earlier arm`)
+
+testCompileError('Pattern binds an unknown member', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle { r } => r; _ => 0 } }', `\
+Line 1, col 118:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Circle { r } => r; _ => 0 } }
+                                                                                                                           ^~~~~~~~~~~~
+
+Variant Shape.Circle has no member \`r'`)
+
+testCompileError('Pattern binds a member of a unit variant', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Empty { x } => 1; _ => 0 } }', `\
+Line 1, col 118:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Empty { x } => 1; _ => 0 } }
+                                                                                                                           ^~~~~~~~~~~
+
+Variant Shape.Empty has no members`)
+
+testCompileError('Pattern of another enum', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; enum E { A; B }; let f = fn(s: Shape) { match s { E.A => 1; _ => 0 } }', `\
+Line 1, col 135:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; enum E { A; B }; let f = fn(s: Shape) { match s { E.A => 1; _ => 0 } }
+                                                                                                                                            ^~~
+
+Pattern is a variant of E, but the value matched is Shape`)
+
+testCompileError('Pattern variant not in enum', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Square => 1; _ => 0 } }', `\
+Line 1, col 118:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Square => 1; _ => 0 } }
+                                                                                                                           ^~~~~~
+
+Enum Shape has no variant \`Square'`)
+
+testCompileError('Match on a value that is not an enum', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; match 3 { Shape.Empty => 1; _ => 0 }', `\
+Line 1, col 85:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; match 3 { Shape.Empty => 1; _ => 0 }
+                                                                                          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The value matched has type Num, which is not an enum`)
+
+testCompileError('Match with only bare patterns on a value of unknown type', 'enum E { A; B }; let f = fn(e) { match e { A => 1; B => 0 } }', `\
+Line 1, col 34:
+> 1 | enum E { A; B }; let f = fn(e) { match e { A => 1; B => 0 } }
+                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Cannot tell which enum the value matched belongs to; qualify a variant name, as in Enum.A`)
+
+testCompileError('Wildcard cannot bind members', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { _ { x } => 1 } }', `\
+Line 1, col 120:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { _ { x } => 1 } }
+                                                                                                                             ^~~~~
+
+The \`_' pattern cannot bind members`)
+
+testCompileError('Duplicate binding in a pattern', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Rect { width; width = height } => 1; _ => 0 } }', `\
+Line 1, col 132:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { match s { Rect { width; width = height } => 1; _ => 0 } }
+                                                                                                                                         ^~~~~
+
+Duplicate identifier in pattern: width`)
+
+testCompileError('Bare variant of unknown enum', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let g = fn() { Empty }', `\
+Line 1, col 100:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let g = fn() { Empty }
+                                                                                                         ^~~~~
+
+Cannot tell which enum \`Empty' belongs to; qualify it, as in Shape.Empty`)
+
+testCompileError('Bare variant where another type is required', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(n: Num) { n }; f(Empty)', `\
+Line 1, col 113:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(n: Num) { n }; f(Empty)
+                                                                                                                      ^~~~~
+
+\`Empty' is not a variant of Num`)
+
+testCompileError('Bare variant given the wrong members', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s }; f(Circle {r = 1})', `\
+Line 1, col 127:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s }; f(Circle {r = 1})
+                                                                                                                                    ^
+
+Variant Shape.Circle has no member \`r'
+
+Line 1, col 115:
+> 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s }; f(Circle {r = 1})
+                                                                                                                        ^~~~~~~~~~~~~~
+
+Missing member of variant Shape.Circle: \`radius'`)

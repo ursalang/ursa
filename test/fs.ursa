@@ -1,10 +1,11 @@
 // Use a directory as a map from names to files and subdirectories.
 let root = fs(argv.get(1))
-root.set("hello", "Hello, world!")
-root.set("foo", {"a": "abc", "z": "xyz", "tmp": "to be deleted"})
+root.set("hello", File { contents = "Hello, world!" })
+let files = {"a": File { contents = "abc" }, "z": File { contents = "xyz" }, "tmp": File { contents = "to be deleted" }}
+root.set("foo", Subdir { entries = files })
 let sub = root.dir("foo")
 sub.delete("tmp")
-root.mkdir("gone").set("x", "y")
+root.mkdir("gone").set("x", File { contents = "y" })
 root.delete("gone")
 for name in root.dir("foo").keys() {
   print(name)
@@ -20,6 +21,9 @@ let count = fn(d: Dir): Num {
 print(count(root), count(sub), sub.get("missing") == null)
 let tree = root.toMap()
 for name in tree.keys() {
-  print(name, tree.get(name))
+  match tree.get(name) {
+    File { contents } => print(name, "is a file containing", contents)
+    Subdir { entries } => print(name, "is a directory containing a:", entries.has("a"))
+  }
 }
 root.dir("foo").get("a")

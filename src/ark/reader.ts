@@ -14,11 +14,11 @@ import {
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {
-  type ArkType, ArkAnyType, ArkStructType, ArkMemberType,
+  type ArkType, ArkAnyType, ArkStructType, ArkEnumType, ArkMemberType,
 } from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
-  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkImpl, ArkMapLiteral,
+  ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkImpl, ArkMapLiteral,
   ArkFn, ArkGenerator, ArkReturn, ArkYield,
   ArkProperty, ArkLet, ArkCall, ArkInvoke, ArkLiteral, ArkBoundVar, ArkNamedLoc,
   ArkGlobal,
@@ -317,6 +317,54 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             defaults.set(k, fn)
           }
           return new ArkStructDecl(structType, defaults)
+        }
+        case 'enum': {
+          if (value.length !== 3 || typeof value[1] !== 'string'
+            || typeof value[2] !== 'object' || value[2] === null || value[2] instanceof Array) {
+            throw new ArkCompilerError("Invalid 'enum'")
+          }
+          const enumType = new ArkEnumType(value[1])
+          const enumDefaults = new Map<string, Map<string, ArkFn>>()
+          for (const [name, v] of Object.entries(value[2] as {[key: string]: unknown})) {
+            if (v === null) {
+              enumType.addVariant(name, true)
+              continue
+            }
+            if (!(v instanceof Array) || v.length !== 2 || !(v[0] instanceof Array)
+              || (v[0] as unknown[]).some((m) => typeof m !== 'string')
+              || typeof v[1] !== 'object' || v[1] === null || v[1] instanceof Array) {
+              throw new ArkCompilerError(`Invalid variant ${name} in 'enum'`)
+            }
+            const memberNames = checkParamList((v[0] as unknown[]).map(String))
+            const variant = enumType.addVariant(name, false)
+            // Static types are not encoded, so the members' types are Any.
+            for (const m of memberNames) {
+              variant.members.set(m, new ArkMemberType(ArkAnyType))
+            }
+            const defaults = new Map<string, ArkFn>()
+            for (const [k, d] of Object.entries(v[1] as {[key: string]: unknown})) {
+              const fn = doCompile(env, d, outerFn, outerLoop)
+              if (!memberNames.includes(k) || !(fn instanceof ArkFn)) {
+                throw new ArkCompilerError(`Invalid default for member ${k} of variant ${name} in 'enum'`)
+              }
+              variant.members.get(k)!.hasDefault = true
+              defaults.set(k, fn)
+            }
+            enumDefaults.set(name, defaults)
+          }
+          return new ArkEnumDecl(enumType, enumDefaults)
+        }
+        case 'isvariant': {
+          if (value.length !== 3 || typeof value[2] !== 'string') {
+            throw new ArkCompilerError("Invalid 'isvariant'")
+          }
+          return new ArkIsVariant(doCompile(env, value[1], outerFn, outerLoop), value[2])
+        }
+        case 'error': {
+          if (value.length !== 2 || typeof value[1] !== 'string') {
+            throw new ArkCompilerError("Invalid 'error'")
+          }
+          return new ArkError(value[1])
         }
         case 'impl': {
           if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null

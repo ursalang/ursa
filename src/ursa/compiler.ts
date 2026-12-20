@@ -16,11 +16,13 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ImplScope, ArkMemberType, ArkMethodType, isGeneric,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, ImplScope, ArkMemberType, ArkMethodType,
+  isGeneric,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
   ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
+  ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkVariantMember, ArkBareVariant,
   type ArkTypeScope, emptyTypeScope,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
@@ -297,6 +299,11 @@ function structName(ty: ArkStructType): string {
   return ty.name ?? 'Struct'
 }
 
+// The kind of a struct type, for error messages.
+function structKind(ty: ArkStructType): string {
+  return ty instanceof ArkEnumType ? 'Enum' : 'Struct'
+}
+
 // Whether a type is a trait declared by the program.
 function isUserTrait(ty: ArkType): ty is ArkTraitType {
   return ty instanceof ArkTraitType && !builtinTypes.has(ty)
@@ -377,7 +384,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
 function checkMethodClash(a: ParserArgs, structType: ArkStructType, name: string, source: Interval, trait?: ArkTraitType) {
   const traits = [...structType.traits].filter((t) => t !== trait && t.getMethod(name) !== undefined)
   if ((trait !== undefined && structType.methods.has(name)) || traits.length > 0) {
-    a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} already has a method \`${name}'`, source))
+    a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already has a method \`${name}'`, source))
   }
 }
 
@@ -394,7 +401,7 @@ function declareImpl(
   const structType = (a.types ?? globalTypes).get(structNode.children[0].sourceString)
   if (!(structType instanceof ArkStructType)) {
     if (structType !== undefined) {
-      a.errors.push(new ArkCompilerError(`Only structs may have impls, not ${structNode.children[0].sourceString}`, structNode.source))
+      a.errors.push(new ArkCompilerError(`Only structs and enums may have impls, not ${structNode.children[0].sourceString}`, structNode.source))
     } else {
       structNode.toType(a) // Report the bad type.
     }
@@ -422,7 +429,7 @@ function declareImpl(
     const params = structType.typeParameters.map((p) => p.name!).join(', ')
     a.errors.push(new ArkCompilerError(
       structType.typeParameters.length === 0
-        ? `Struct ${structName(structType)} is not generic`
+        ? `${structKind(structType)} ${structName(structType)} is not generic`
         : `An impl for ${structName(structType)} must be for all its instances, as in impl<${params}> ${structName(structType)}<${params}>`,
       structNode.source,
     ))
@@ -468,7 +475,7 @@ function declareImpl(
     names.add(info.name)
     if (trait === undefined) {
       if (structType.methods.has(info.name)) {
-        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for struct ${structName(structType)}`, source))
+        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structName(structType)}`, source))
       }
       checkMethodClash(a, structType, info.name, source)
       structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
@@ -479,7 +486,7 @@ function declareImpl(
   }
   if (trait !== undefined) {
     if (structType.traits.has(trait)) {
-      a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} already implements ${trait.name}`, target.source))
+      a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already implements ${trait.name}`, target.source))
     }
     for (const name of trait.methods.keys()) {
       checkMethodClash(a, structType, name, target.source, trait)
@@ -600,7 +607,7 @@ function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: 
   try {
     return symRefWithSource(a.env, descriptorName(name), source)
   } catch {
-    a.errors.push(new ArkCompilerError(`${ty instanceof ArkStructType ? 'Struct' : 'Trait'} ${name} used before its declaration`, source))
+    a.errors.push(new ArkCompilerError(`${ty instanceof ArkStructType ? structKind(ty) : 'Trait'} ${name} used before its declaration`, source))
     return new ArkLiteral(ArkNull())
   }
 }
@@ -639,15 +646,41 @@ function varRef(a: ParserArgs, name: string, source: Interval): ArkLvalue {
   }
 }
 
-// Declare the structs, traits and impls declared in a block, so that they
+// Declare the members of a struct or variant.
+function declareMembers(a: ParserArgs, members: ParserNode, structType: ArkStructType, kind: string) {
+  for (const member of members.asIteration().children) {
+    const [isVar, ident, typeAnnotation, initializer] = member.children
+    const name = ident.sourceString
+    if (structType.members.has(name)) {
+      a.errors.push(new ArkCompilerError(`Duplicate member \`${name}' in ${kind} ${structType.name}`, ident.source))
+    }
+    // Enums are immutable.
+    if (kind === 'variant' && isVar.children.length > 0) {
+      a.errors.push(new ArkCompilerError(`Member \`${name}' of variant ${structType.name} cannot be 'var'`, member.source))
+    }
+    // A member with neither a type annotation nor a default has a type
+    // inferred from its uses.
+    const ty = maybeType(a, typeAnnotation)
+    makeMonomorphic(ty)
+    structType.members.set(name, new ArkMemberType(
+      ty,
+      kind === 'struct' && isVar.children.length > 0,
+      initializer.children.length > 0,
+    ))
+  }
+}
+
+// Declare the structs, enums, traits and impls declared in a block, so that they
 // are in scope in the whole block, whatever the order of the declarations;
 // this allows recursive and mutually recursive structs.
 function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): ParserArgs {
   const statements = exps.map((e) => e.children[0])
   const structDecls = statements.filter((e) => e.ctorName === 'StructDecl')
+  const enumDecls = statements.filter((e) => e.ctorName === 'EnumDecl')
   const traitDecls = statements.filter((e) => e.ctorName === 'TraitDecl')
   const implDecls = statements.filter((e) => e.ctorName === 'Implementation')
-  if (structDecls.length === 0 && traitDecls.length === 0 && implDecls.length === 0) {
+  if (structDecls.length === 0 && enumDecls.length === 0 && traitDecls.length === 0
+    && implDecls.length === 0) {
     return a
   }
   const types = new Map(a.types ?? globalTypes)
@@ -666,12 +699,15 @@ function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): Parse
   const structs: [ParserNode, ArkStructType][] = structDecls.map(
     (decl) => [decl, declare(decl, 'struct', new ArkStructType(decl.children[1].sourceString, new Map())) as ArkStructType],
   )
+  const enums: [ParserNode, ArkEnumType][] = enumDecls.map(
+    (decl) => [decl, declare(decl, 'enum', new ArkEnumType(decl.children[1].sourceString)) as ArkEnumType],
+  )
   const traits: [ParserNode, ArkTraitType][] = traitDecls.map(
     (decl) => [decl, declare(decl, 'trait', new ArkTraitType(decl.children[1].sourceString)) as ArkTraitType],
   )
   // Now that all the names are declared, declare the type parameters,
   // whose bounds may refer to them.
-  for (const [decl, ty] of [...structs, ...traits]) {
+  for (const [decl, ty] of [...structs, ...enums, ...traits]) {
     const typeParams = decl.children[2]
     const paramA = withTypeParams(innerA, typeParams)
     if (typeParams.children.length > 0) {
@@ -682,22 +718,20 @@ function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): Parse
     declTypeVars.set(ty, paramA.typeVars)
   }
   for (const [decl, structType] of structs) {
-    const memberA = {...innerA, typeVars: declTypeVars.get(structType)}
-    for (const member of decl.children[4].asIteration().children) {
-      const [isVar, ident, typeAnnotation, initializer] = member.children
+    declareMembers({...innerA, typeVars: declTypeVars.get(structType)}, decl.children[4], structType, 'struct')
+  }
+  for (const [decl, enumType] of enums) {
+    const memberA = {...innerA, typeVars: declTypeVars.get(enumType)}
+    for (const variant of decl.children[4].asIteration().children) {
+      const [ident, membersNode] = variant.children
       const name = ident.sourceString
-      if (structType.members.has(name)) {
-        a.errors.push(new ArkCompilerError(`Duplicate member \`${name}' in struct ${structType.name}`, ident.source))
+      if (enumType.variants.has(name)) {
+        a.errors.push(new ArkCompilerError(`Duplicate variant \`${name}' in enum ${enumType.name}`, ident.source))
       }
-      // A member with neither a type annotation nor a default has a type
-      // inferred from its uses.
-      const ty = maybeType(memberA, typeAnnotation)
-      makeMonomorphic(ty)
-      structType.members.set(name, new ArkMemberType(
-        ty,
-        isVar.children.length > 0,
-        initializer.children.length > 0,
-      ))
+      const variantType = enumType.addVariant(name, membersNode.children.length === 0)
+      if (membersNode.children.length > 0) {
+        declareMembers(memberA, membersNode.children[0].children[1], variantType, 'variant')
+      }
     }
   }
   for (const [decl, trait] of traits) {
@@ -705,7 +739,7 @@ function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): Parse
     traitDefaultNames.set(trait, new Set(innerA.decls.get(decl.source.startIdx)!.methods.map((m) => m.name)))
   }
   for (const impl of implDecls) {
-    declareImpl(innerA, impl, new Set(structs.map(([_decl, structType]) => structType)), block)
+    declareImpl(innerA, impl, new Set([...structs, ...enums].map(([_decl, structType]) => structType)), block)
   }
   checkTraitImpls(innerA, implDecls)
   return innerA
@@ -718,10 +752,51 @@ function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
   const structType = a.types!.get(name) as ArkStructType
   const location = new Location(descriptorName(name), ArkStructTraitType, false)
   const innerEnv = a.env.push([location])
-  // Each default is computed by a closure, so that it is evaluated afresh
-  // for each struct literal that does not give the member.
+  const defaults = compileDefaults(a, innerEnv, decl.children[4], structType)
+  return new LetBinding([new ArkBoundVar(
+    location,
+    a.env.top().locals.length,
+    new ArkStructDecl(structType, defaults, decl.source),
+  )])
+}
+
+// Compile an enum declaration, which has already been declared by
+// `declareTypes`, to a let-binding of its descriptor.
+function compileEnumDecl(a: ParserArgs, decl: ParserNode): LetBinding {
+  const name = decl.children[1].sourceString
+  const enumType = a.types!.get(name) as ArkEnumType
+  const location = new Location(descriptorName(name), ArkStructTraitType, false)
+  const innerEnv = a.env.push([location])
+  const defaults = new Map<string, Map<string, ArkFn>>()
+  for (const variant of decl.children[4].asIteration().children) {
+    const [ident, membersNode] = variant.children
+    if (membersNode.children.length > 0 && !defaults.has(ident.sourceString)) {
+      defaults.set(ident.sourceString, compileDefaults(
+        a,
+        innerEnv,
+        membersNode.children[0].children[1],
+        enumType,
+      ))
+    }
+  }
+  return new LetBinding([new ArkBoundVar(
+    location,
+    a.env.top().locals.length,
+    new ArkEnumDecl(enumType, defaults, decl.source),
+  )])
+}
+
+// Compile the defaults of the members of a struct or variant. Each default
+// is computed by a closure, so that it is evaluated afresh for each literal
+// that does not give the member. `declType` is the struct or enum.
+function compileDefaults(
+  a: ParserArgs,
+  innerEnv: Environment,
+  members: ParserNode,
+  declType: ArkStructType,
+): Map<string, ArkFn> {
   const defaults = new Map<string, ArkFn>()
-  for (const member of decl.children[4].asIteration().children) {
+  for (const member of members.asIteration().children) {
     const [_isVar, ident, _typeAnnotation, initializer] = member.children
     if (initializer.children.length > 0 && !defaults.has(ident.sourceString)) {
       const init = initializer.children[0].children[1]
@@ -732,7 +807,7 @@ function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
         outerLoop: undefined,
         outerFn: fn,
         inGenerator: false,
-        typeVars: declTypeVars.get(structType) ?? a.typeVars,
+        typeVars: declTypeVars.get(declType) ?? a.typeVars,
         types: a.types,
         relaxed: a.relaxed,
         decls: a.decls,
@@ -745,11 +820,187 @@ function compileStructDecl(a: ParserArgs, decl: ParserNode): LetBinding {
       defaults.set(ident.sourceString, fn)
     }
   }
-  return new LetBinding([new ArkBoundVar(
-    location,
-    a.env.top().locals.length,
-    new ArkStructDecl(structType, defaults, decl.source),
-  )])
+  return defaults
+}
+
+// The enum named by an identifier, if any.
+function enumNamed(a: ParserArgs, name: string): ArkEnumType | undefined {
+  if (a.typeVars?.has(name)) {
+    return undefined
+  }
+  const ty = (a.types ?? globalTypes).get(name)
+  return ty instanceof ArkEnumType ? ty : undefined
+}
+
+// Compile a literal of a variant of an enum, such as `Shape.Circle {…}`.
+function compileVariantLiteral(
+  a: ParserArgs,
+  literalNode: ParserNode,
+  nameNode: ParserNode,
+  inits: Map<string, ArkExp>,
+): ArkExp {
+  const [enumIdent, _dot, variantIdent] = nameNode.children
+  const enumType = enumNamed(a, enumIdent.sourceString)
+  const variantName = variantIdent.sourceString
+  const fail = (message: string, source: Interval) => {
+    a.errors.push(new ArkCompilerError(message, source))
+    return new ArkStructLiteral(undefined, inits, undefined, literalNode.source)
+  }
+  if (enumType === undefined) {
+    return fail(`${enumIdent.sourceString} is not an enum`, enumIdent.source)
+  }
+  const variantType = enumType.variants.get(variantName)
+  if (variantType === undefined) {
+    return fail(`Enum ${enumType.name} has no variant \`${variantName}'`, variantIdent.source)
+  }
+  if (enumType.unitVariants.has(variantName)) {
+    return fail(`Variant ${variantType.name} has no members: write ${variantType.name}`, literalNode.source)
+  }
+  const descriptor = () => new ArkVariantRef(
+    descriptorRef(a, enumType, nameNode.source),
+    variantName,
+    enumType,
+    nameNode.source,
+  )
+  // Members that are not given take their defaults.
+  for (const [member, memberType] of variantType.members) {
+    if (memberType.hasDefault && !inits.has(member)) {
+      inits.set(member, new ArkCall(new ArkStructDefault(descriptor(), member, variantType), []))
+    }
+  }
+  const literal = new ArkStructLiteral(variantType, inits, descriptor(), literalNode.source)
+  literal.type = enumType
+  return literal
+}
+
+// A variant named without its enum, if some enums in scope have a variant
+// of that name.
+function bareVariant(
+  a: ParserArgs,
+  name: string,
+  inits: Map<string, ArkExp> | undefined,
+  source: Interval,
+): ArkBareVariant | undefined {
+  const candidates = new Map<ArkEnumType, ArkExp>()
+  for (const ty of new Set((a.types ?? globalTypes).values())) {
+    if (ty instanceof ArkEnumType && ty.variants.has(name)) {
+      try {
+        candidates.set(ty, symRefWithSource(a.env, descriptorName(ty.name!), source))
+      } catch {
+        // The enum is declared later in its block.
+      }
+    }
+  }
+  return candidates.size === 0 ? undefined : new ArkBareVariant(name, candidates, inits, source)
+}
+
+// Compile a `match`. The value matched is bound to a hidden variable, and
+// each arm's body is compiled in the scope of the members its pattern binds.
+function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, armsNode: ParserNode): ArkExp {
+  const subjectLocation = new Location('$match', new ArkTypeVar(), false)
+  const subjectIndex = a.env.top().locals.length
+  const innerEnv = a.env.push([subjectLocation])
+  const innerA = {...a, env: innerEnv}
+  const subjectRef = () => symRef(innerEnv, '$match')
+  const arms: ArkMatchArm[] = []
+  for (const armNode of armsNode.asIteration().children) {
+    const [pattern, _arrow, body] = armNode.children
+    const patternNode = pattern.children[0]
+    const qualified = patternNode.ctorName === 'Pattern_qualified'
+    const membersNode = patternNode.children.at(-1)!
+    const variantIdent = qualified ? patternNode.children[2] : patternNode.children[0]
+    const variant = !qualified && variantIdent.sourceString === '_' ? undefined : variantIdent.sourceString
+    let enumType: ArkEnumType | undefined
+    if (qualified) {
+      const enumIdent = patternNode.children[0]
+      enumType = enumNamed(a, enumIdent.sourceString)
+      if (enumType === undefined) {
+        a.errors.push(new ArkCompilerError(`${enumIdent.sourceString} is not an enum`, enumIdent.source))
+      }
+    }
+    // The bindings: each is `name` (bound to the member of that name) or
+    // `name = member`.
+    const bindings: [ParserNode, string][] = membersNode.children.length === 0
+      ? []
+      : membersNode.children[0].children[1].asIteration().children.map((m) => {
+        const [ident, _eq, member] = m.children
+        return [ident, (member.children.length > 0 ? member.children[0] : ident).sourceString]
+      })
+    if (variant === undefined && bindings.length > 0) {
+      a.errors.push(new ArkCompilerError('The `_\' pattern cannot bind members', membersNode.source))
+    }
+    const names = new Set<string>()
+    for (const [ident] of bindings) {
+      if (names.has(ident.sourceString)) {
+        a.errors.push(new ArkCompilerError(`Duplicate identifier in pattern: ${ident.sourceString}`, ident.source))
+      }
+      names.add(ident.sourceString)
+    }
+    const arm = new ArkMatchArm(
+      enumType,
+      variant,
+      new Set(bindings.map(([_ident, member]) => member)),
+      new ArkExp(),
+      pattern.source,
+    )
+    if (bindings.length === 0) {
+      arm.body = body.toExp(innerA)
+    } else {
+      const locations = bindings.map(([ident]) => new Location(ident.sourceString, new ArkTypeVar(), false))
+      const bodyEnv = innerEnv.push(locations)
+      const indexBase = innerEnv.top().locals.length
+      arm.body = new ArkLet(
+        bindings.map(([ident, member], i) => new ArkBoundVar(
+          locations[i],
+          indexBase + i,
+          new ArkVariantMember(subjectRef(), member, arm, ident.source),
+        )),
+        body.toExp({...a, env: bodyEnv}),
+        armNode.source,
+      )
+    }
+    arms.push(arm)
+  }
+  return new ArkLet(
+    [new ArkBoundVar(subjectLocation, subjectIndex, subject.toExp(a))],
+    new ArkMatch(subjectRef(), arms, node.source),
+    node.source,
+  )
+}
+
+// If `object.property` names a variant of an enum, compile a reference to
+// it: the value of a unit variant. A variant with members must be given
+// them.
+function unitVariantRef(
+  a: ParserArgs,
+  exp: ParserNode,
+  object: ParserNode,
+  property: ParserNode,
+): ArkExp | undefined {
+  if (!/^[a-z_]\w*$/i.test(object.sourceString)) {
+    return undefined
+  }
+  const enumType = enumNamed(a, object.sourceString)
+  if (enumType === undefined) {
+    return undefined
+  }
+  const variantName = property.sourceString
+  const variantType = enumType.variants.get(variantName)
+  if (variantType === undefined) {
+    // A variable may have the same name as the enum.
+    try {
+      symRef(a.env, object.sourceString)
+    } catch {
+      a.errors.push(new ArkCompilerError(`Enum ${enumType.name} has no variant \`${variantName}'`, property.source))
+      return new ArkLiteral(ArkNull())
+    }
+    return undefined
+  }
+  if (!enumType.unitVariants.has(variantName)) {
+    a.errors.push(new ArkCompilerError(`Variant ${variantType.name} has members: write ${variantType.name} {…}`, exp.source))
+    return new ArkLiteral(ArkNull())
+  }
+  return new ArkVariantRef(descriptorRef(a, enumType, exp.source), variantName, enumType, exp.source)
 }
 
 function makeIfChain(ifs: ArkIf[]): ArkIf {
@@ -829,6 +1080,13 @@ semantics.addOperation<LetBinding>('toLet(a)', {
   },
 })
 
+// The functions that compile declarations to let-bindings.
+const declCompilers = new Map<string, (a: ParserArgs, decl: ParserNode) => LetBinding>([
+  ['StructDecl', compileStructDecl],
+  ['EnumDecl', compileEnumDecl],
+  ['TraitDecl', compileTraitDecl],
+])
+
 function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkExp {
   const res = []
   for (const [i, exp] of exps.entries()) {
@@ -838,15 +1096,11 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkEx
       ...a,
       laterLets: new Set([...a.laterLets ?? [], ...blockLetNames(exps.slice(i + 1))]),
     }
-    if (['Lets', 'Use', 'StructDecl', 'TraitDecl'].includes(ctorName)) {
-      let compiledLet
-      if (ctorName === 'StructDecl') {
-        compiledLet = compileStructDecl(declA, exp.children[0])
-      } else if (ctorName === 'TraitDecl') {
-        compiledLet = compileTraitDecl(declA, exp.children[0])
-      } else {
-        compiledLet = exp.toLet(a)
-      }
+    if (['Lets', 'Use', 'StructDecl', 'EnumDecl', 'TraitDecl'].includes(ctorName)) {
+      const compileDecl = declCompilers.get(ctorName)
+      const compiledLet = compileDecl === undefined
+        ? exp.toLet(a)
+        : compileDecl(declA, exp.children[0])
       const innerEnv = a.env.push(compiledLet.boundVars.map((bv) => bv.location))
       let letBody: ArkExp
       if (i < exps.length - 1) {
@@ -901,9 +1155,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkMapLiteral(inits, this.source)
   },
 
-  Struct(type, _open, elems, _maybeComma, _close) {
+  Struct(structName, _open, elems, _maybeComma, _close) {
     const a = this.args.a
-    const compiledType = type.toType(a)
     const inits = new Map<string, ArkExp>()
     elems.asIteration().children.forEach((value) => {
       const elem = value.toDefinition(a)
@@ -913,6 +1166,19 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       }
       inits.set(name, elem.exp)
     })
+    if (structName.children[0].ctorName === 'StructName_variant') {
+      return compileVariantLiteral(a, this, structName.children[0], inits)
+    }
+    const type = structName.children[0]
+    // A variant named without its enum.
+    if (type.children[1].children.length === 0 && !a.typeVars?.has(type.sourceString)
+      && !(a.types ?? globalTypes).has(type.sourceString)) {
+      const variant = bareVariant(a, type.sourceString, inits, this.source)
+      if (variant !== undefined) {
+        return variant
+      }
+    }
+    const compiledType = type.toType(a)
     if (compiledType === ArkStructTraitType) {
       return new ArkStructLiteral(undefined, inits, undefined, this.source)
     }
@@ -923,6 +1189,10 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       if (compiledType !== ArkUnknownType) {
         a.errors.push(new ArkCompilerError(`${type.sourceString} is not a struct`, type.source))
       }
+      return new ArkStructLiteral(undefined, inits, undefined, this.source)
+    }
+    if (structType instanceof ArkEnumType) {
+      a.errors.push(new ArkCompilerError(`${type.sourceString} is an enum: use one of its variants, as in ${type.sourceString}.${structType.variants.keys().next().value ?? 'V'} {…}`, type.source))
       return new ArkStructLiteral(undefined, inits, undefined, this.source)
     }
     const descriptor = () => descriptorRef(a, structType, type.source)
@@ -938,7 +1208,15 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return literal
   },
 
+  Match(_match, subject, _open, arms, _sc, _close) {
+    return compileMatch(this.args.a, this, subject, arms)
+  },
+
   PostfixExp_property(exp, _dot, property) {
+    const variant = unitVariantRef(this.args.a, this, exp, property)
+    if (variant !== undefined) {
+      return variant
+    }
     return makeProperty(this.args.a, this, exp, property)
   },
   PostfixExp_invoke(exp, _dot, property, _spaces, _open, args, _maybeComma, _close) {
@@ -1189,7 +1467,15 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   ident(ident) {
-    return varRef(this.args.a, ident.sourceString, this.source)
+    try {
+      return varRef(this.args.a, ident.sourceString, this.source)
+    } catch (error) {
+      const variant = bareVariant(this.args.a, ident.sourceString, undefined, this.source)
+      if (variant === undefined) {
+        throw error
+      }
+      return variant
+    }
   },
 
   null(_null) {

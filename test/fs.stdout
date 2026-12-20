@@ -2,5 +2,5 @@ a
 z
 true true false false
 2 2 true
-foo Map(2) { 'a' => 'abc', 'z' => 'xyz' }
-hello Hello, world!
+foo is a directory containing a: true
+hello is a file containing Hello, world!

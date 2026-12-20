@@ -58,6 +58,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
+  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, ArkVariantMember, ArkBareVariant,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -69,7 +70,7 @@ import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, type ImplScope, ArkTraitType, ArkUnionType, ArkTypeVar, ArkMethodType,
-  ArkInstantiatedType, ArkMemberType,
+  ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
 
@@ -174,6 +175,10 @@ export function typeEquals(
   // compared by identity above), two different type variables, or two
   // types of different kinds.
   return false
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
 // Types that unify with any type without constraining it.
@@ -377,6 +382,9 @@ type Deferred = {
 }
 
 class TypeChecker {
+  // Whether the checker is in relaxed mode.
+  relaxed = false
+
   errors: ArkCompilerError[] = []
 
   // The current let-nesting depth.
@@ -419,6 +427,10 @@ class TypeChecker {
 
   // Why the checker gave some expressions the type Any.
   anyReasons = new Map<ArkExp, string>()
+
+  // Variants named without their enums, whose enums are not yet known, with
+  // the type variable of each and the types of its members.
+  bareVariants: {exp: ArkBareVariant, ty: ArkTypeVar, initTypes: Map<string, ArkType>}[] = []
 
   error(message: string, sourceLoc?: Interval) {
     this.errors.push(new ArkCompilerError(message, sourceLoc))
@@ -874,7 +886,97 @@ class TypeChecker {
   // Resolve deferred invocations and property accesses whose receiver's
   // type variable is deeper than `level`, or all of them if `level` is
   // undefined.
+  // Resolve the variants named without their enums whose types are now
+  // known, and, if checking is done, report those whose types are still
+  // unknown.
+  resolveBareVariants(final: boolean) {
+    // Resolving a variant may make the types of others known, as when one
+    // is a member of another.
+    for (let progress = true; progress;) {
+      progress = false
+      for (const b of [...this.bareVariants]) {
+        const ty = prune(b.ty)
+        if (!isUnknown(ty)) {
+          this.bareVariants.splice(this.bareVariants.indexOf(b), 1)
+          this.resolveBareVariant(b.exp, ty, b.initTypes)
+          progress = true
+        }
+      }
+    }
+    // Report the rest only when checking is done, as the type of a variable
+    // may be found from its later uses.
+    if (final) {
+      for (const b of this.bareVariants) {
+        const [enumType] = b.exp.candidates.keys()
+        this.error(`Cannot tell which enum \`${b.exp.variant}' belongs to; qualify it, as in ${enumType.name}.${b.exp.variant}`, b.exp.sourceLoc)
+        this.anyReasons.set(b.exp, '')
+      }
+      this.bareVariants = []
+    }
+  }
+
+  resolveBareVariant(exp: ArkBareVariant, ty: ArkType, initTypes: Map<string, ArkType>) {
+    let base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+    // In relaxed mode, a value of type Any may be any enum's variant; use
+    // the enum if there is only one.
+    if (isDynamic(ty)) {
+      if (exp.candidates.size > 1) {
+        this.error(`Cannot tell which enum \`${exp.variant}' belongs to; qualify it, as in ${[...exp.candidates.keys()][0].name}.${exp.variant}`, exp.sourceLoc)
+        return
+      }
+      [base] = exp.candidates.keys()
+    }
+    const descriptor = base instanceof ArkEnumType ? exp.candidates.get(base) : undefined
+    if (descriptor === undefined) {
+      this.error(`\`${exp.variant}' is not a variant of ${typeName(ty)}`, exp.sourceLoc)
+      return
+    }
+    const enumType = base as ArkEnumType
+    const variantType = enumType.variants.get(exp.variant)!
+    const isUnit = enumType.unitVariants.has(exp.variant)
+    if (isUnit !== (exp.inits === undefined)) {
+      this.error(isUnit
+        ? `Variant ${variantType.name} has no members: write ${exp.variant}`
+        : `Variant ${variantType.name} has members: write ${exp.variant} {…}`, exp.sourceLoc)
+      return
+    }
+    const ref = new ArkVariantRef(descriptor, exp.variant, enumType, exp.sourceLoc)
+    ref.type = isUnit ? ty : ArkStructTraitType
+    if (isUnit) {
+      exp.resolved = ref
+      return
+    }
+    const inits = new Map(exp.inits)
+    for (const [name, initType] of initTypes) {
+      const member = variantType.members.get(name)
+      if (member === undefined) {
+        this.error(`Variant ${variantType.name} has no member \`${name}'`, inits.get(name)!.sourceLoc ?? exp.sourceLoc)
+        continue
+      }
+      const memberType = substSelf(member.type, ty)
+      if (!this.unifyMember(memberType, initType)) {
+        this.error(`Member \`${name}' of variant ${variantType.name} should be ${typeName(memberType)}, but is ${typeName(initType)}`, inits.get(name)!.sourceLoc ?? exp.sourceLoc)
+      }
+    }
+    // Members that are not given take their defaults.
+    for (const [name, member] of variantType.members) {
+      if (!inits.has(name)) {
+        if (member.hasDefault) {
+          const call = new ArkCall(new ArkStructDefault(ref, name, variantType), [])
+          call.type = substSelf(member.type, ty)
+          inits.set(name, call)
+        } else {
+          this.error(`Missing member of variant ${variantType.name}: \`${name}'`, exp.sourceLoc)
+        }
+      }
+    }
+    const literal = new ArkStructLiteral(variantType, inits, ref, exp.sourceLoc)
+    literal.type = ty
+    exp.resolved = literal
+  }
+
   resolveAllDeferred(level?: number) {
+    this.resolveBareVariants(false)
     const eligible = (d: Deferred) => {
       const receiver = prune(d.receiver)
       return !isUnknown(receiver) || level === undefined
@@ -899,6 +1001,7 @@ class TypeChecker {
         break
       }
     }
+    this.resolveBareVariants(level === undefined)
     // Give up on the rest: their type is Any.
     for (const d of [...this.deferred]) {
       if (eligible(d)) {
@@ -938,9 +1041,12 @@ class TypeChecker {
   checkStructLiteral(exp: ArkStructLiteral, structType: ArkStructType): ArkType {
     // A literal of a generic struct is an instance of it, whose type
     // arguments are inferred unless they are given.
+    // The literal of a variant has the type of its enum.
+    const baseType = structType.enumType ?? structType
+    const kind = structType.enumType === undefined ? 'struct' : 'variant'
     let literalType = prune(exp.type)
-    if (isGeneric(structType) && !(literalType instanceof ArkInstantiatedType)) {
-      literalType = this.freshInstance(structType)
+    if (isGeneric(baseType) && !(literalType instanceof ArkInstantiatedType)) {
+      literalType = this.freshInstance(baseType)
     }
     if (literalType instanceof ArkInstantiatedType) {
       this.adopt(literalType, this.level)
@@ -949,7 +1055,7 @@ class TypeChecker {
       const ty = this.infer(v)
       const member = structType.members.get(name)
       if (member === undefined) {
-        this.error(`Struct ${structType.name} has no member \`${name}'`, v.sourceLoc ?? exp.sourceLoc)
+        this.error(`${capitalize(kind)} ${structType.name} has no member \`${name}'`, v.sourceLoc ?? exp.sourceLoc)
         continue
       }
       const memberType = substSelf(member.type, literalType)
@@ -960,14 +1066,112 @@ class TypeChecker {
         continue
       }
       if (!this.unifyMember(memberType, ty)) {
-        this.error(`Member \`${name}' of struct ${structType.name} should be ${typeName(memberType)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
+        this.error(`Member \`${name}' of ${kind} ${structType.name} should be ${typeName(memberType)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
       }
     }
     const missing = [...structType.members.keys()].filter((name) => !exp.members.has(name))
     if (missing.length > 0) {
-      this.error(`Missing member${missing.length > 1 ? 's' : ''} of struct ${structType.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, exp.sourceLoc)
+      this.error(`Missing member${missing.length > 1 ? 's' : ''} of ${kind} ${structType.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, exp.sourceLoc)
     }
     return literalType
+  }
+
+  // Check a `match`: find the enum of the value matched, resolve each arm's
+  // pattern to a variant of it, and check that the arms cover all its
+  // variants (or, in relaxed mode, let an unmatched value raise an error at
+  // run time).
+  checkMatch(exp: ArkMatch, used: boolean): ArkType {
+    const subjectType = this.infer(exp.subject)
+    let matched = prune(subjectType)
+    const base = matched instanceof ArkInstantiatedType ? matched.baseType : matched
+    let enumType = base instanceof ArkEnumType ? base : undefined
+    const qualifiedArm = exp.arms.find((arm) => arm.enumType !== undefined)
+    if (enumType === undefined && qualifiedArm !== undefined) {
+      enumType = qualifiedArm.enumType!
+      const ty = isGeneric(enumType) ? this.freshInstance(enumType) : enumType
+      if (isDynamic(matched)) {
+        matched = ty
+      } else if (this.unify(subjectType, ty)) {
+        matched = prune(subjectType)
+      } else {
+        this.error(`The value matched has type ${typeName(subjectType)}, which is not an enum`, exp.subject.sourceLoc ?? exp.sourceLoc)
+        enumType = undefined
+      }
+    }
+    if (enumType === undefined) {
+      if (qualifiedArm === undefined) {
+        this.error(`Cannot tell which enum the value matched belongs to; qualify a variant name, as in Enum.${exp.arms.find((arm) => arm.variant !== undefined)?.variant ?? 'Variant'}`, exp.sourceLoc)
+      }
+      exp.arms.forEach((arm) => this.infer(arm.body, used))
+      this.anyReasons.set(exp, '')
+      return ArkAnyType
+    }
+    const covered = new Set<string>()
+    let wildcard = false
+    for (const arm of exp.arms) {
+      if (wildcard) {
+        this.error('Unreachable arm of `match\': it comes after a `_\' arm', arm.sourceLoc)
+      }
+      if (arm.variant === undefined) {
+        wildcard = true
+        continue
+      }
+      if (arm.enumType !== undefined && arm.enumType !== enumType) {
+        this.error(`Pattern is a variant of ${arm.enumType.name}, but the value matched is ${typeName(matched)}`, arm.sourceLoc)
+        continue
+      }
+      const variantType = enumType.variants.get(arm.variant)
+      if (variantType === undefined) {
+        this.error(`Enum ${enumType.name} has no variant \`${arm.variant}'`, arm.sourceLoc)
+        continue
+      }
+      if (covered.has(arm.variant)) {
+        this.error(`Unreachable arm of \`match': variant ${variantType.name} is matched by an earlier arm`, arm.sourceLoc)
+      }
+      covered.add(arm.variant)
+      if (enumType.unitVariants.has(arm.variant) && arm.members.size > 0) {
+        this.error(`Variant ${variantType.name} has no members`, arm.sourceLoc)
+        continue
+      }
+      for (const m of arm.members) {
+        if (!variantType.members.has(m)) {
+          this.error(`Variant ${variantType.name} has no member \`${m}'`, arm.sourceLoc)
+        }
+      }
+      arm.variantType = variantType
+      arm.matchedType = matched
+    }
+    const missing = [...enumType.variants.keys()].filter((v) => !covered.has(v))
+    if (!wildcard && missing.length > 0 && !this.relaxed) {
+      this.error(`\`match' does not cover variant${missing.length > 1 ? 's' : ''} ${missing.map((v) => `${enumType.name}.${v}`).join(', ')}: add ${missing.length > 1 ? 'arms for them' : 'an arm for it'}, or a \`_' arm`, exp.sourceLoc)
+    }
+    return this.armsType(exp.arms, used, exp.sourceLoc)
+  }
+
+  // The type of the arms of a `match`. As with `if`, when the value is used,
+  // the arms must have the same type; otherwise, they may differ.
+  armsType(arms: ArkMatchArm[], used: boolean, sourceLoc?: Interval): ArkType {
+    const types = arms.map((arm) => this.infer(arm.body, used))
+      .filter((ty) => prune(ty) !== ArkNonterminatingType)
+    if (types.length === 0) {
+      return ArkNonterminatingType
+    }
+    if (!used) {
+      const distinct: ArkType[] = []
+      for (const ty of types) {
+        if (distinct.every((t) => !typeEquals(t, ty, sourceLoc))) {
+          distinct.push(ty)
+        }
+      }
+      return distinct.length === 1 ? distinct[0] : new ArkUnionType(new Set(distinct))
+    }
+    for (const ty of types.slice(1)) {
+      if (!this.unify(types[0], ty)) {
+        this.error(`Arms of \`match' have different types: ${typeName(types[0])} and ${typeName(ty)}`, sourceLoc)
+        break
+      }
+    }
+    return types[0]
   }
 
   // Check that the member assigned by an assignment to a property of a
@@ -1069,6 +1273,37 @@ class TypeChecker {
       const objType = this.infer(exp.obj)
       const argTypes = exp.args.map((a) => this.infer(a))
       return this.invoke(exp, objType, argTypes)
+    } else if (exp instanceof ArkVariantRef) {
+      // The value of a unit variant, or the descriptor of a variant with
+      // members.
+      this.infer(exp.obj)
+      if (exp.enumType.unitVariants.has(exp.prop)) {
+        return isGeneric(exp.enumType) ? this.freshInstance(exp.enumType) : exp.enumType
+      }
+      return ArkStructTraitType
+    } else if (exp instanceof ArkIsVariant) {
+      this.infer(exp.exp)
+      return ArkBooleanTraitType
+    } else if (exp instanceof ArkError) {
+      return ArkNonterminatingType
+    } else if (exp instanceof ArkBareVariant) {
+      const initTypes = new Map<string, ArkType>()
+      for (const [name, v] of exp.inits ?? []) {
+        initTypes.set(name, this.infer(v))
+      }
+      const ty = this.newVar()
+      this.bareVariants.push({exp, ty, initTypes})
+      return ty
+    } else if (exp instanceof ArkMatch) {
+      return this.checkMatch(exp, used)
+    } else if (exp instanceof ArkVariantMember) {
+      this.infer(exp.obj)
+      const member = exp.arm.variantType?.members.get(exp.prop)
+      if (member === undefined) {
+        this.anyReasons.set(exp, '') // An error has been reported.
+        return ArkAnyType
+      }
+      return substSelf(member.type, exp.arm.matchedType!)
     } else if (exp instanceof ArkStructDefault) {
       // The closure that computes a member's default.
       this.infer(exp.obj)
@@ -1116,6 +1351,21 @@ class TypeChecker {
         this.infer(fn)
         if (!this.unifyMember(exp.structType.members.get(name)!.type, fn.returnType)) {
           this.error(`Default of member \`${name}' does not match its type`, fn.body.sourceLoc)
+        }
+      }
+      return exp.type
+    } else if (exp instanceof ArkEnumDecl) {
+      // A generic enum's type parameters are polymorphic.
+      for (const v of exp.enumType.typeParameters) {
+        this.polymorphic.add(v)
+      }
+      for (const [variantName, defaults] of exp.defaults) {
+        const variant = exp.enumType.variants.get(variantName)!
+        for (const [name, fn] of defaults) {
+          this.infer(fn)
+          if (!this.unifyMember(variant.members.get(name)!.type, fn.returnType)) {
+            this.error(`Default of member \`${name}' does not match its type`, fn.body.sourceLoc)
+          }
         }
       }
       return exp.type
@@ -1338,6 +1588,7 @@ class TypeChecker {
 // Type-check an expression. In relaxed mode, types may involve Any.
 export function typecheck(exp: ArkExp, relaxed = false): ArkCompilerError[] {
   const checker = new TypeChecker()
+  checker.relaxed = relaxed
   checker.infer(exp)
   checker.resolveAllDeferred()
   if (!relaxed) {

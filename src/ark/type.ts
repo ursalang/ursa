@@ -108,6 +108,9 @@ export class ArkStructType {
   public methodImpls = new Map<string, ImplScope>()
   public traitImpls = new Map<ArkTraitType, ImplScope>()
 
+  // For a variant of an enum, the enum.
+  public enumType: ArkEnumType | undefined = undefined
+
   public isAnonymous(): boolean {
     return this.name === undefined
   }
@@ -124,6 +127,34 @@ export class ArkStructType {
       }
     }
     return undefined
+  }
+}
+
+// An enum: a nominal type whose values are each one of its variants.
+// An enum is a struct type with no members of its own, so that it can have
+// impls, methods and traits as a struct can. Each variant is a struct type
+// (whose name is qualified by the enum's name) giving the variant's
+// members; the value of a variant has the enum's type.
+export class ArkEnumType extends ArkStructType {
+  constructor(
+    name: string,
+    // The variants, in order of declaration.
+    public variants: Map<string, ArkStructType> = new Map(),
+    // The names of the variants that have no members, and are written
+    // without braces.
+    public unitVariants: Set<string> = new Set(),
+  ) {
+    super(name, new Map())
+  }
+
+  public addVariant(name: string, isUnit: boolean): ArkStructType {
+    const variant = new ArkStructType(`${this.name}.${name}`, new Map())
+    variant.enumType = this
+    this.variants.set(name, variant)
+    if (isUnit) {
+      this.unitVariants.add(name)
+    }
+    return variant
   }
 }
 

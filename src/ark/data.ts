@@ -9,7 +9,7 @@ import {
 import {
   ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
-  ArkTypeVar, ArkInstantiatedType,
+  ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType,
 } from './type.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
@@ -377,6 +377,37 @@ export class ArkStructDescriptor extends ArkStructBase {
   }
 }
 
+// The run-time descriptor of an enum. Each variant has a struct
+// descriptor, which shares the enum's methods. The enum's members are, for
+// each variant with members, its descriptor, used to make its values; and
+// for each unit variant, its one value.
+export class ArkEnumDescriptor extends ArkStructDescriptor {
+  public variantDescriptors = new Map<string, ArkStructDescriptor>()
+
+  constructor(
+    name: string,
+    // For each variant, the names of its members, and the closures that
+    // compute its members' defaults; or, for a unit variant, undefined.
+    variants: [string, string[] | undefined, Map<string, ArkVal>][],
+  ) {
+    super(name, [])
+    for (const [variantName, memberNames, defaults] of variants) {
+      const descriptor = new ArkStructDescriptor(`${name}.${variantName}`, memberNames ?? [], defaults)
+      descriptor.methods = this.methods
+      this.variantDescriptors.set(variantName, descriptor)
+      this.members.set(
+        variantName,
+        memberNames === undefined ? new ArkStruct(descriptor, new Map()) : descriptor,
+      )
+    }
+  }
+
+  // Whether a value is of the variant with the given qualified name.
+  static isVariant(val: ArkVal, variant: string): boolean {
+    return val instanceof ArkStruct && val.descriptor.name === variant
+  }
+}
+
 // The descriptor shared by all anonymous `Struct {…}` values.
 export const ArkAnonymousStruct = new ArkStructDescriptor('Struct', [])
 
@@ -572,18 +603,74 @@ export class ArkMap extends ArkStructBase {
   }
 }
 
-// The values that a directory holds: a string (a file), or a map whose
-// keys are strings and whose values are, recursively, such values (a
-// directory).
-// FIXME: the map's type should be Map<Str, DirValue>, which needs
-// recursive types.
-const DirValueType = new ArkUnionType(new Set([ArkStringTraitType, ArkMapTraitType]))
-const DirMapType = new ArkInstantiatedType(ArkMapTraitType, [ArkStringTraitType, DirValueType])
-// FIXME: the type of `Dir.set''s value should be DirValueType, but the type
-// checker does not yet accept a member of a union as an argument whose
-// parameter type is the union, so for now `set' takes Any, and checks its
-// argument at run time.
-const DirSetValueType = ArkAnyType
+// Make a built-in enum: its type and its run-time descriptor. `variants`
+// gives each variant's members and their types, or, for a unit variant,
+// undefined.
+function makeEnum(
+  name: string,
+  typeParameters: ArkTypeVar[],
+  variants: [string, [string, ArkType][] | undefined][],
+): [ArkEnumType, ArkEnumDescriptor] {
+  const enumType = new ArkEnumType(name)
+  enumType.typeParameters = typeParameters
+  for (const [variantName, members] of variants) {
+    const variant = enumType.addVariant(variantName, members === undefined)
+    for (const [member, ty] of members ?? []) {
+      variant.members.set(member, new ArkMemberType(ty))
+    }
+  }
+  const descriptor = new ArkEnumDescriptor(name, variants.map(
+    ([variantName, members]) => [variantName, members?.map(([m]) => m), new Map<string, ArkVal>()],
+  ))
+  return [enumType, descriptor]
+}
+
+// Add methods to a built-in enum.
+function addEnumMethods(
+  enumType: ArkEnumType,
+  descriptor: ArkEnumDescriptor,
+  methods: [string, ArkFnType, (...args: ArkVal[]) => ArkVal][],
+) {
+  for (const [name, fnType, body] of methods) {
+    enumType.methods.set(name, new ArkMethodType(fnType))
+    descriptor.methods.set(name, new NativeFn(fnType.params!.slice(1), fnType.returnType, body))
+  }
+}
+
+// Option<T>: a value that may be missing.
+const OptionValueType = new ArkTypeVar(undefined, 'T')
+const [ArkOptionType, ArkOptionDescriptor] = makeEnum('Option', [OptionValueType], [
+  ['Some', [['value', OptionValueType]]],
+  ['None', undefined],
+])
+addEnumMethods(ArkOptionType, ArkOptionDescriptor, [
+  ['isSome', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.Some'))],
+  ['isNone', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.None'))],
+  ['unwrapOr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Option.Some') ? (self as ArkStruct).get('value') : d)],
+])
+
+// Result<T, E>: the result of an operation that may fail.
+const ResultValueType = new ArkTypeVar(undefined, 'T')
+const ResultErrorType = new ArkTypeVar(undefined, 'E')
+const [ArkResultType, ArkResultDescriptor] = makeEnum('Result', [ResultValueType, ResultErrorType], [
+  ['Ok', [['value', ResultValueType]]],
+  ['Err', [['error', ResultErrorType]]],
+])
+addEnumMethods(ArkResultType, ArkResultDescriptor, [
+  ['isOk', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Ok'))],
+  ['isErr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Err'))],
+  ['unwrapOr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', ResultValueType)], ResultValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Result.Ok') ? (self as ArkStruct).get('value') : d)],
+])
+
+// The values that a directory holds: a file, with its contents, or a
+// subdirectory, with its entries.
+const [ArkDirValueType, ArkDirValueDescriptor] = makeEnum('DirValue', [], [
+  ['File', [['contents', ArkStringTraitType]]],
+  ['Subdir', [['entries', ArkUnknownType]]],
+])
+const DirMapType = new ArkInstantiatedType(ArkMapTraitType, [ArkStringTraitType, ArkDirValueType])
+ArkDirValueType.variants.get('Subdir')!.members.get('entries')!.type = DirMapType
+export {ArkDirValueDescriptor}
 
 // A directory on disk, as a map from names to file contents (strings) and
 // subdirectories. See FsMap.
@@ -595,7 +682,7 @@ ArkDirTraitType.methods = new Map([
   ['dir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
     false,
-    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirSetValueType)],
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
     ArkSelfType,
   ))],
   ['mkdir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
@@ -607,16 +694,15 @@ ArkDirTraitType.methods = new Map([
   ['toMap', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], DirMapType))],
 ])
 
-// Convert an Ursa value to a ValueTree that can be stored in the file
-// system: a string, or a map whose keys are strings and whose values are
-// such values. FsMap checks the keys.
+// Convert a DirValue to a ValueTree that can be stored in the file system.
+// FsMap checks the names.
 function valueTreeFromArk(val: ArkVal): ValueTree {
-  if (val instanceof ArkStringVal) {
-    return val.val
+  if (ArkEnumDescriptor.isVariant(val, 'DirValue.File')) {
+    return ((val as ArkStruct).get('contents') as ArkStringVal).val
   }
-  if (val instanceof ArkMap) {
+  if (ArkEnumDescriptor.isVariant(val, 'DirValue.Subdir')) {
     const res = new Map<string, ValueTree>()
-    for (const [key, subval] of val.map) {
+    for (const [key, subval] of ((val as ArkStruct).get('entries') as ArkMap).map) {
       if (!(key instanceof ArkStringVal)) {
         throw new FsMapError(`file name ${String(toJs(key))} is not a string`)
       }
@@ -624,14 +710,26 @@ function valueTreeFromArk(val: ArkVal): ValueTree {
     }
     return res
   }
-  throw new FsMapError('only strings, and maps whose keys are strings, can be stored in the file system')
+  throw new FsMapError('only DirValues can be stored in the file system')
 }
 
-// Convert a ValueTree read from the file system to an Ursa value.
+// Convert a ValueTree read from the file system to a DirValue.
 function valueTreeToArk(value: ValueTree): ArkVal {
   if (typeof value === 'string') {
-    return ArkString(value)
+    return new ArkStruct(
+      ArkDirValueDescriptor.variantDescriptors.get('File')!,
+      new Map([['contents', ArkString(value)]]),
+      ArkDirValueType,
+    )
   }
+  return new ArkStruct(
+    ArkDirValueDescriptor.variantDescriptors.get('Subdir')!,
+    new Map([['entries', dirMapToArk(value)]]),
+    ArkDirValueType,
+  )
+}
+
+function dirMapToArk(value: Map<string, ValueTree>): ArkMap {
   const map = new ArkMap(new Map([...value].map(([key, subval]) => [ArkString(key), valueTreeToArk(subval)])))
   map.type = DirMapType
   return map
@@ -657,7 +755,7 @@ export class ArkDir extends ArkStructBase {
       })],
       ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
       ['set', new NativeFn(
-        [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirSetValueType)],
+        [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
         ArkDirTraitType,
         (thisVal: ArkDir, name: ArkStringVal, val: ArkVal) => {
           thisVal.dir.set(name.val, valueTreeFromArk(val))
@@ -673,7 +771,7 @@ export class ArkDir extends ArkStructBase {
       ['isDir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.isDir(name.val)))],
       ['keys', keys],
       ['iter', keys],
-      ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => valueTreeToArk(thisVal.dir.toStruct()))],
+      ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => dirMapToArk(thisVal.dir.toStruct()))],
     ])
   }
 
@@ -724,6 +822,11 @@ export function argvList(args: string[]): ArkList {
 export const globals = new Map<string, ArkVal>([
   // Placeholder (will be set at start-up).
   ['argv', argvList([])],
+
+  // The descriptors of the built-in enums.
+  ['$DirValue', ArkDirValueDescriptor],
+  ['$Option', ArkOptionDescriptor],
+  ['$Result', ArkResultDescriptor],
 
   // Ursa's prelude (see also prelude.ursa).
   ['version', ArkString(programVersion)],
@@ -874,6 +977,9 @@ export const globalTypes = new Map<string, ArkType>([
   ['List', ArkListTraitType],
   ['Map', ArkMapTraitType],
   ['Dir', ArkDirTraitType],
+  ['DirValue', ArkDirValueType],
+  ['Option', ArkOptionType],
+  ['Result', ArkResultType],
   ['Fn', new ArkFnType(false, undefined, ArkAnyType)],
 
   // TODO: implement union types.

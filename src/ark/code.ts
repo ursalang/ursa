@@ -11,6 +11,7 @@ import {
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
+  type ArkEnumType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -185,6 +186,107 @@ export class ArkStructDecl extends ArkExp {
   }
 }
 
+// An enum declaration. Its value is the enum's run-time descriptor, which
+// holds a descriptor for each variant with members, and the value of each
+// unit variant. `defaults` holds, for each variant with members, a closure
+// for each member default.
+export class ArkEnumDecl extends ArkExp {
+  constructor(
+    public enumType: ArkEnumType,
+    public defaults: Map<string, Map<string, ArkFn>>,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+    this.type = ArkStructTraitType
+  }
+}
+
+// A test of whether the value of `exp` is the given variant of an enum,
+// named by its qualified name, such as `Shape.Circle`.
+export class ArkIsVariant extends ArkExp {
+  constructor(
+    public exp: ArkExp,
+    public variant: string,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+    this.type = ArkBooleanTraitType
+  }
+}
+
+// A variant named without its enum, as `Empty` or `Circle {radius = 1}`.
+// Its enum is found by the type checker from the type the context requires,
+// among the enums in scope that have a variant of that name, which
+// `candidates` maps to their descriptors. The type checker then sets
+// `resolved` to the equivalent qualified expression.
+export class ArkBareVariant extends ArkExp {
+  public resolved: ArkExp | undefined = undefined
+
+  constructor(
+    public variant: string,
+    public candidates: Map<ArkEnumType, ArkExp>,
+    // For a literal, its members; for a unit variant, undefined.
+    public inits: Map<string, ArkExp> | undefined,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+  }
+}
+
+// An expression that raises a run-time error.
+export class ArkError extends ArkExp {
+  constructor(public message: string, sourceLoc?: Interval) {
+    super(sourceLoc)
+  }
+}
+
+// An arm of a `match`. `variant` is undefined for the wildcard pattern `_`.
+// A qualified pattern gives its enum; the enum of a bare one is found by the
+// type checker, which also sets `variantType` and `matchedType`.
+export class ArkMatchArm {
+  public variantType: ArkStructType | undefined = undefined
+
+  public matchedType: ArkType | undefined = undefined
+
+  constructor(
+    public enumType: ArkEnumType | undefined,
+    public variant: string | undefined,
+    // The members bound by the pattern, by name.
+    public members: Set<string>,
+    public body: ArkExp,
+    public sourceLoc?: Interval,
+  ) {}
+
+  // The qualified name of the variant.
+  qualifiedName(): string {
+    return this.variantType?.name ?? `${this.enumType?.name}.${this.variant}`
+  }
+}
+
+// A `match`. `subject` is a variable holding the value matched; each arm's
+// body binds the members it names with `let`s of `ArkVariantMember`s.
+export class ArkMatch extends ArkExp {
+  constructor(
+    public subject: ArkExp,
+    public arms: ArkMatchArm[],
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+  }
+
+  // The `match` as a chain of `if`s. A value that matches no arm raises an
+  // error.
+  desugar(): ArkExp {
+    let res: ArkExp = new ArkError('No arm of `match\' matches the value', this.sourceLoc)
+    for (const arm of [...this.arms].reverse()) {
+      res = arm.variant === undefined
+        ? arm.body
+        : new ArkIf(new ArkIsVariant(this.subject, arm.qualifiedName(), arm.sourceLoc), arm.body, res, arm.sourceLoc)
+    }
+    return res
+  }
+}
+
 // A struct literal. A literal of a declared struct has the struct's type,
 // and `descriptor` evaluates to the struct's descriptor; the members it
 // does not give, which have defaults, are given by calls of the defaults'
@@ -212,6 +314,26 @@ export class ArkProperty extends ArkLvalue {
     public scope: ArkTypeScope = emptyTypeScope,
   ) {
     super(sourceLoc)
+  }
+}
+
+// A reference to a variant of an enum, a property of the enum's descriptor:
+// for a unit variant, its value; otherwise, its descriptor.
+export class ArkVariantRef extends ArkProperty {
+  constructor(
+    descriptor: ArkExp,
+    prop: string,
+    public enumType: ArkEnumType,
+    sourceLoc?: Interval,
+  ) {
+    super(descriptor, prop, sourceLoc)
+  }
+}
+
+// A member of the value matched by an arm of a `match`.
+export class ArkVariantMember extends ArkProperty {
+  constructor(subject: ArkExp, prop: string, public arm: ArkMatchArm, sourceLoc?: Interval) {
+    super(subject, prop, sourceLoc)
   }
 }
 

@@ -1,8 +1,8 @@
 // It is an error to store a map with a key that is not a valid file name,
 // and nothing of it is written.
 let root = fs(argv.get(1))
-root.set("ok", "fine")
+root.set("ok", File { contents = "fine" })
 let store = fn(d: Dir) {
-    d.set("foo", {"a": "abc", "b/c": "xyz"})
+    d.set("foo", Subdir { entries = {"a": File { contents = "abc" }, "b/c": File { contents = "xyz" }} })
 }
 store(root)

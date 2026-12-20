@@ -26,7 +26,7 @@ import {
   ArkGeneratorBlockOpenInst, ArkLetCopyInst,
   ArkLaunchBlockOpenInst, ArkLaunchBlockCloseInst, ArkLetBlockOpenInst,
   ArkLocalInst, ArkCaptureInst, ArkListLiteralInst, ArkLiteralInst, ArkMapLiteralInst,
-  ArkStructLiteralInst, ArkStructDeclInst, ArkImplInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
+  ArkStructLiteralInst, ArkStructDeclInst, ArkEnumDeclInst, ArkIsVariantInst, ArkErrorInst, ArkImplInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
   ArkSetNamedLocInst, ArkSetPropertyInst, ArkGlobalInst,
 } from '../flatten.js'
 import {
@@ -35,7 +35,7 @@ import {
   ArkStringVal, ArkVal, NativeFn, ArkOperation, ArkTypedId,
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
-  ArkUndefined, ArkCallable, ArkStructDescriptor, ArkAnonymousStruct,
+  ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
@@ -131,6 +131,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkStruct,
   ArkStructTraitType,
   ArkStructDescriptor,
+  ArkEnumDescriptor,
   ArkAnonymousStruct,
   ArkCallable,
   ArkList,
@@ -293,6 +294,21 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
           defaultInits.push(`[${util.inspect(k)}, ${v.description}]`)
         }
         return sourceNode(letAssign(inst.id, `new ArkStructDescriptor(${util.inspect(inst.name)}, ${util.inspect(inst.memberNames)}, new Map([${defaultInits.join(', ')}]))`))
+      } else if (inst instanceof ArkEnumDeclInst) {
+        const variantInits = inst.variants.map(([name, memberNames, defaultIds]) => {
+          const defaultInits = [...defaultIds.entries()].map(
+            ([k, v]) => `[${util.inspect(k)}, ${v.description}]`,
+          )
+          return `[${util.inspect(name)}, ${memberNames === undefined ? 'undefined' : util.inspect(memberNames)}, new Map([${defaultInits.join(', ')}])]`
+        })
+        return sourceNode(letAssign(inst.id, `new ArkEnumDescriptor(${util.inspect(inst.name)}, [${variantInits.join(', ')}])`))
+      } else if (inst instanceof ArkIsVariantInst) {
+        return sourceNode(letAssign(inst.id, `ArkBoolean(ArkEnumDescriptor.isVariant(${inst.valId.description}, ${util.inspect(inst.variant)}))`))
+      } else if (inst instanceof ArkErrorInst) {
+        return sourceNode([
+          `throw new JsRuntimeError(${util.inspect(inst.message)})\n`,
+          letAssign(inst.id, 'ArkNull()'),
+        ])
       } else if (inst instanceof ArkListLiteralInst) {
         return sourceNode(letAssign(inst.id, `new ArkList([${inst.valIds.map((id) => id.description).join(', ')}])`))
       } else if (inst instanceof ArkMapLiteralInst) {

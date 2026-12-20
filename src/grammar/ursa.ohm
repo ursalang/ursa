@@ -31,7 +31,10 @@ Ursa {
 
   List (a list) = "[" ListOf<Exp, ","> ","? "]"
 
-  Struct (a struct) = NamedType "{" ListOf<Definition, #sc> #sc "}"
+  Struct (a struct) = StructName "{" ListOf<Definition, #sc> #sc "}"
+  StructName
+    = ident "." ident  -- variant
+    | NamedType
 
   Map (a map) = "{" ListOf<KeyValue, ","> ","? "}"
   KeyValue = Exp ":" Exp
@@ -50,6 +53,14 @@ Ursa {
   Param = ident TypeAnnotation?
 
   Loop = loop Block
+
+  Match = match Exp "{" ListOf<MatchArm, #sc> #sc "}"
+  MatchArm = Pattern "=>" Exp
+  Pattern
+    = ident "." ident PatternMembers?  -- qualified
+    | ident PatternMembers?            -- bare
+  PatternMembers = "{" ListOf<PatternMember, #sc> #sc "}"
+  PatternMember = ident ("=" ident)?
 
   For = for ident in Exp Block
 
@@ -103,6 +114,7 @@ Ursa {
 
   Exp
     = Ifs
+    | Match
     | Loop
     | For
     | await Exp       -- await
@@ -119,6 +131,7 @@ Ursa {
     | Lets
     | Use
     | StructDecl
+    | EnumDecl
     | TraitDecl
     | Implementation
     | break Exp?      -- break
@@ -149,6 +162,11 @@ Ursa {
   StructDecl = struct ident TypeParams? "{" ListOf<Member, #sc> #sc "}"
   Member = var? ident TypeAnnotation? Initializer?
 
+  // Enums
+  EnumDecl = enum ident TypeParams? "{" ListOf<Variant, #sc> #sc "}"
+  Variant = ident VariantMembers?
+  VariantMembers = "{" ListOf<Member, #sc> #sc "}"
+
   // Traits
   // TODO: (associated) type declarations
   TraitDecl = trait ident TypeParams? SuperTraits? "{" ListOf<MethodDecl, #sc> #sc "}"
@@ -164,6 +182,7 @@ Ursa {
   break = "break" ~identifierPart
   continue = "continue" ~identifierPart
   else = "else" ~identifierPart
+  enum = "enum" ~identifierPart
   fn = "fn" ~identifierPart
   for = "for" ~identifierPart
   gen = "gen" ~identifierPart
@@ -173,6 +192,7 @@ Ursa {
   launch = "launch" ~identifierPart
   let = "let" ~identifierPart
   loop = "loop" ~identifierPart
+  match = "match" ~identifierPart
   not = "not" ~identifierPart
   or = "or" ~identifierPart
   pub = "pub" ~identifierPart
@@ -183,8 +203,8 @@ Ursa {
   var = "var" ~identifierPart
   yield = "yield" ~identifierPart
 
-  keyword = and | await | break | continue | else | fn | for | gen | if | impl
-    | in | launch | let | loop | not | or | pub | return | struct | trait | use
+  keyword = and | await | break | continue | else | enum | fn | for | gen | if | impl
+    | in | launch | let | loop | match | not | or | pub | return | struct | trait | use
     | var | yield
 
   reservedWord = bool | null | keyword

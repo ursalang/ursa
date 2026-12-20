@@ -13,13 +13,13 @@ import {
   ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, type ArkInst, ArkInvokeInst,
   ArkLaunchBlockCloseInst, ArkLaunchBlockOpenInst, ArkLetBlockCloseInst, ArkLetBlockOpenInst,
   ArkLetCopyInst, ArkListLiteralInst, ArkLiteralInst, ArkLocalInst, ArkLoopBlockCloseInst,
-  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkImplInst, ArkPropertyInst, ArkReturnInst,
+  ArkLoopBlockOpenInst, ArkMapLiteralInst, ArkStructLiteralInst, ArkStructDeclInst, ArkEnumDeclInst, ArkIsVariantInst, ArkErrorInst, ArkImplInst, ArkPropertyInst, ArkReturnInst,
   ArkSetCaptureInst, ArkSetLocalInst, ArkSetNamedLocInst, ArkSetPropertyInst, ArkYieldInst,
 } from './flatten.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
-  ArkStruct, ArkStructDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
+  ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined,
 } from './data.js'
@@ -402,6 +402,20 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       }
       mem.set(inst.id, new ArkStructDescriptor(inst.name, inst.memberNames, defaults))
       inst = inst.next
+    } else if (inst instanceof ArkEnumDeclInst) {
+      mem.set(inst.id, new ArkEnumDescriptor(inst.name, inst.variants.map(
+        ([name, memberNames, defaultIds]) => [
+          name,
+          memberNames,
+          new Map([...defaultIds].map(([k, v]) => [k, mem.get(v)!])),
+        ],
+      )))
+      inst = inst.next
+    } else if (inst instanceof ArkIsVariantInst) {
+      mem.set(inst.id, ArkBoolean(ArkEnumDescriptor.isVariant(mem.get(inst.valId)!, inst.variant)))
+      inst = inst.next
+    } else if (inst instanceof ArkErrorInst) {
+      throw new ArkRuntimeError(ark, inst.message, inst.sourceLoc)
     } else if (inst instanceof ArkListLiteralInst) {
       mem.set(inst.id, new ArkList(inst.valIds.map((id) => mem.get(id)!)))
       inst = inst.next
