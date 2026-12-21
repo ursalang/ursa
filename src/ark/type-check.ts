@@ -58,7 +58,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
-  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, ArkVariantMember, ArkBareVariant,
+  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -1076,32 +1076,63 @@ class TypeChecker {
     return literalType
   }
 
-  // Check a `match`: find the enum of the value matched, resolve each arm's
-  // pattern to a variant of it, and check that the arms cover all its
-  // variants (or, in relaxed mode, let an unmatched value raise an error at
-  // run time).
-  checkMatch(exp: ArkMatch, used: boolean): ArkType {
-    const subjectType = this.infer(exp.subject)
+  // Find the enum of a value matched against `patterns`, from its type, or
+  // from a qualified pattern. `what` describes the value in error messages.
+  // Returns the enum, if found, and the type of the value.
+  subjectEnum(
+    subject: ArkExp,
+    patterns: ArkPattern[],
+    what: string,
+    sourceLoc?: Interval,
+  ): [ArkEnumType | undefined, ArkType] {
+    const subjectType = this.infer(subject)
     let matched = prune(subjectType)
     const base = matched instanceof ArkInstantiatedType ? matched.baseType : matched
     let enumType = base instanceof ArkEnumType ? base : undefined
-    const qualifiedArm = exp.arms.find((arm) => arm.enumType !== undefined)
-    if (enumType === undefined && qualifiedArm !== undefined) {
-      enumType = qualifiedArm.enumType!
+    const qualified = patterns.find((p) => p.enumType !== undefined)
+    if (enumType === undefined && qualified !== undefined) {
+      enumType = qualified.enumType!
       const ty = isGeneric(enumType) ? this.freshInstance(enumType) : enumType
       if (isDynamic(matched)) {
         matched = ty
       } else if (this.unify(subjectType, ty)) {
         matched = prune(subjectType)
       } else {
-        this.error(`The value matched has type ${typeName(subjectType)}, which is not an enum`, exp.subject.sourceLoc ?? exp.sourceLoc)
+        this.error(`The value ${what} has type ${typeName(subjectType)}, which is not an enum`, subject.sourceLoc ?? sourceLoc)
         enumType = undefined
       }
     }
+    if (enumType === undefined && qualified === undefined) {
+      this.error(`Cannot tell which enum the value ${what} belongs to; qualify a variant name, as in Enum.${patterns.find((p) => p.variant !== undefined)?.variant ?? 'Variant'}`, sourceLoc)
+    }
+    return [enumType, matched]
+  }
+
+  // Resolve a pattern to a variant of `enumType`, the enum of a value of
+  // type `matched`; `what` is as for `subjectEnum`. Return the variant's
+  // type, or undefined if there is an error.
+  resolvePattern(pattern: ArkPattern, enumType: ArkEnumType, matched: ArkType, what: string): ArkStructType | undefined {
+    if (pattern.enumType !== undefined && pattern.enumType !== enumType) {
+      this.error(`Pattern is a variant of ${pattern.enumType.name}, but the value ${what} is ${typeName(matched)}`, pattern.sourceLoc)
+      return undefined
+    }
+    const variantType = enumType.variants.get(pattern.variant!)
+    if (variantType === undefined) {
+      this.error(`Enum ${enumType.name} has no variant \`${pattern.variant}'`, pattern.sourceLoc)
+      return undefined
+    }
+    pattern.variantType = variantType
+    pattern.matchedType = matched
+    return variantType
+  }
+
+  // Check a `match`: find the enum of the value matched, resolve each arm's
+  // pattern to a variant of it, and check that the arms cover all its
+  // variants (or, in relaxed mode, let an unmatched value raise an error at
+  // run time).
+  checkMatch(exp: ArkMatch, used: boolean): ArkType {
+    const [enumType, matched] = this.subjectEnum(exp.subject, exp.arms, 'matched', exp.sourceLoc)
     if (enumType === undefined) {
-      if (qualifiedArm === undefined) {
-        this.error(`Cannot tell which enum the value matched belongs to; qualify a variant name, as in Enum.${exp.arms.find((arm) => arm.variant !== undefined)?.variant ?? 'Variant'}`, exp.sourceLoc)
-      }
       exp.arms.forEach((arm) => this.infer(arm.body, used))
       this.anyReasons.set(exp, '')
       return ArkAnyType
@@ -1110,19 +1141,17 @@ class TypeChecker {
     let wildcard = false
     for (const arm of exp.arms) {
       if (wildcard) {
-        this.error('Unreachable arm of `match\': it comes after a `_\' arm', arm.sourceLoc)
+        this.error('Unreachable arm of `match\': it comes after an `else\' arm', arm.sourceLoc)
       }
       if (arm.variant === undefined) {
+        if (!wildcard && covered.size === enumType.variants.size) {
+          this.error(`Unreachable \`else' arm: every variant of ${enumType.name} is matched by an earlier arm`, arm.sourceLoc)
+        }
         wildcard = true
         continue
       }
-      if (arm.enumType !== undefined && arm.enumType !== enumType) {
-        this.error(`Pattern is a variant of ${arm.enumType.name}, but the value matched is ${typeName(matched)}`, arm.sourceLoc)
-        continue
-      }
-      const variantType = enumType.variants.get(arm.variant)
+      const variantType = this.resolvePattern(arm, enumType, matched, 'matched')
       if (variantType === undefined) {
-        this.error(`Enum ${enumType.name} has no variant \`${arm.variant}'`, arm.sourceLoc)
         continue
       }
       if (covered.has(arm.variant)) {
@@ -1131,6 +1160,7 @@ class TypeChecker {
       covered.add(arm.variant)
       if (enumType.unitVariants.has(arm.variant) && arm.members.size > 0) {
         this.error(`Variant ${variantType.name} has no members`, arm.sourceLoc)
+        arm.variantType = undefined
         continue
       }
       for (const m of arm.members) {
@@ -1138,14 +1168,21 @@ class TypeChecker {
           this.error(`Variant ${variantType.name} has no member \`${m}'`, arm.sourceLoc)
         }
       }
-      arm.variantType = variantType
-      arm.matchedType = matched
     }
     const missing = [...enumType.variants.keys()].filter((v) => !covered.has(v))
     if (!wildcard && missing.length > 0 && !this.relaxed) {
-      this.error(`\`match' does not cover variant${missing.length > 1 ? 's' : ''} ${missing.map((v) => `${enumType.name}.${v}`).join(', ')}: add ${missing.length > 1 ? 'arms for them' : 'an arm for it'}, or a \`_' arm`, exp.sourceLoc)
+      this.error(`\`match' does not cover variant${missing.length > 1 ? 's' : ''} ${missing.map((v) => `${enumType.name}.${v}`).join(', ')}: add ${missing.length > 1 ? 'arms for them' : 'an arm for it'}, or an \`else' arm`, exp.sourceLoc)
     }
     return this.armsType(exp.arms, used, exp.sourceLoc)
+  }
+
+  // Check an `is` test.
+  checkIs(exp: ArkIs): ArkType {
+    const [enumType, matched] = this.subjectEnum(exp.exp, [exp.pattern], 'tested', exp.sourceLoc)
+    if (enumType !== undefined) {
+      this.resolvePattern(exp.pattern, enumType, matched, 'tested')
+    }
+    return ArkBooleanTraitType
   }
 
   // The type of the arms of a `match`. As with `if`, when the value is used,
@@ -1296,9 +1333,14 @@ class TypeChecker {
       return ty
     } else if (exp instanceof ArkMatch) {
       return this.checkMatch(exp, used)
+    } else if (exp instanceof ArkIs) {
+      return this.checkIs(exp)
     } else if (exp instanceof ArkVariantMember) {
       this.infer(exp.obj)
       const member = exp.arm.variantType?.members.get(exp.prop)
+      if (member === undefined && exp.narrowed && exp.arm.variantType !== undefined) {
+        this.error(`Variant ${exp.arm.variantType.name} has no member \`${exp.prop}'`, exp.sourceLoc)
+      }
       if (member === undefined) {
         this.anyReasons.set(exp, '') // An error has been reported.
         return ArkAnyType

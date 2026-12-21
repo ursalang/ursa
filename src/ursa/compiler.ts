@@ -22,7 +22,7 @@ import {
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
   ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
-  ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkVariantMember, ArkBareVariant,
+  ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
   type ArkTypeScope, emptyTypeScope,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
@@ -65,6 +65,9 @@ type ParserArgs = {
   laterLets?: Set<string>
   // Whether Any is allowed.
   relaxed?: boolean
+  // The variables known to hold a value that matches a pattern, whose
+  // members may therefore be read.
+  narrowed?: Map<Location, ArkPattern>
   errors: ArkCompilerError[]
 }
 
@@ -904,9 +907,37 @@ function bareVariant(
   return candidates.size === 0 ? undefined : new ArkBareVariant(name, candidates, inits, source)
 }
 
+// If `exp` is a variable that is not `var`, its location.
+function immutableLocation(exp: ArkExp): Location | undefined {
+  return exp instanceof ArkNamedLoc && !exp.location.isVar ? exp.location : undefined
+}
+
+// `a`, with the variables that `cond`, when true, shows to match a
+// pattern added to its narrowed variables: those tested by `is`, possibly
+// in a chain of `and`s.
+function withNarrowings(a: ParserArgs, cond: ArkExp): ParserArgs {
+  const narrowed = new Map(a.narrowed)
+  const collect = (exp: ArkExp) => {
+    if (exp instanceof ArkAnd) {
+      collect(exp.left)
+      collect(exp.right)
+    } else if (exp instanceof ArkIs) {
+      const location = immutableLocation(exp.exp)
+      if (location !== undefined) {
+        narrowed.set(location, exp.pattern)
+      }
+    }
+  }
+  collect(cond)
+  return narrowed.size === (a.narrowed?.size ?? 0) ? a : {...a, narrowed}
+}
+
 // Compile a `match`. The value matched is bound to a hidden variable, and
 // each arm's body is compiled in the scope of the members its pattern binds.
 function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, armsNode: ParserNode): ArkExp {
+  const subjectExp = subject.toExp(a)
+  // A variable that is not `var` is narrowed in each arm's body.
+  const narrowedLocation = immutableLocation(subjectExp)
   const subjectLocation = new Location('$match', new ArkTypeVar(), false)
   const subjectIndex = a.env.top().locals.length
   const innerEnv = a.env.push([subjectLocation])
@@ -916,10 +947,10 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
   for (const armNode of armsNode.asIteration().children) {
     const [pattern, _arrow, body] = armNode.children
     const patternNode = pattern.children[0]
+    const isElse = patternNode.ctorName === 'Pattern_else'
     const qualified = patternNode.ctorName === 'Pattern_qualified'
-    const membersNode = patternNode.children.at(-1)!
-    const variantIdent = qualified ? patternNode.children[2] : patternNode.children[0]
-    const variant = !qualified && variantIdent.sourceString === '_' ? undefined : variantIdent.sourceString
+    const membersNode = isElse ? undefined : patternNode.children.at(-1)!
+    const variant = isElse ? undefined : (qualified ? patternNode.children[2] : patternNode.children[0]).sourceString
     let enumType: ArkEnumType | undefined
     if (qualified) {
       const enumIdent = patternNode.children[0]
@@ -930,15 +961,12 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
     }
     // The bindings: each is `name` (bound to the member of that name) or
     // `name = member`.
-    const bindings: [ParserNode, string][] = membersNode.children.length === 0
+    const bindings: [ParserNode, string][] = membersNode === undefined || membersNode.children.length === 0
       ? []
       : membersNode.children[0].children[1].asIteration().children.map((m) => {
         const [ident, _eq, member] = m.children
         return [ident, (member.children.length > 0 ? member.children[0] : ident).sourceString]
       })
-    if (variant === undefined && bindings.length > 0) {
-      a.errors.push(new ArkCompilerError('The `_\' pattern cannot bind members', membersNode.source))
-    }
     const names = new Set<string>()
     for (const [ident] of bindings) {
       if (names.has(ident.sourceString)) {
@@ -953,8 +981,11 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
       new ArkExp(),
       pattern.source,
     )
+    const armA = narrowedLocation === undefined || variant === undefined
+      ? innerA
+      : {...innerA, narrowed: new Map([...a.narrowed ?? [], [narrowedLocation, arm]])}
     if (bindings.length === 0) {
-      arm.body = body.toExp(innerA)
+      arm.body = body.toExp(armA)
     } else {
       const locations = bindings.map(([ident]) => new Location(ident.sourceString, new ArkTypeVar(), false))
       const bodyEnv = innerEnv.push(locations)
@@ -965,14 +996,14 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
           indexBase + i,
           new ArkVariantMember(subjectRef(), member, arm, ident.source),
         )),
-        body.toExp({...a, env: bodyEnv}),
+        body.toExp({...armA, env: bodyEnv}),
         armNode.source,
       )
     }
     arms.push(arm)
   }
   return new ArkLet(
-    [new ArkBoundVar(subjectLocation, subjectIndex, subject.toExp(a))],
+    [new ArkBoundVar(subjectLocation, subjectIndex, subjectExp)],
     new ArkMatch(subjectRef(), arms, node.source),
     node.source,
   )
@@ -1227,7 +1258,13 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     if (variant !== undefined) {
       return variant
     }
-    return makeProperty(this.args.a, this, exp, property)
+    const obj = exp.toExp(this.args.a)
+    const location = immutableLocation(obj)
+    const pattern = location === undefined ? undefined : this.args.a.narrowed?.get(location)
+    if (pattern !== undefined) {
+      return new ArkVariantMember(obj, property.sourceString, pattern, this.source, true)
+    }
+    return new ArkProperty(obj, property.sourceString, this.source, typeScope(this.args.a))
   },
   PostfixExp_invoke(exp, _dot, property, _spaces, _open, args, _maybeComma, _close) {
     return new ArkInvoke(
@@ -1252,7 +1289,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return makeIfChain(compiledIfs)
   },
   If(_if, cond, thenBlock) {
-    return new ArkIf(cond.toExp(this.args.a), thenBlock.toExp(this.args.a), undefined, this.source)
+    const compiledCond = cond.toExp(this.args.a)
+    return new ArkIf(compiledCond, thenBlock.toExp(withNarrowings(this.args.a, compiledCond)), undefined, this.source)
   },
 
   Fn(ty, body) {
@@ -1281,6 +1319,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       types: this.args.a.types,
       decls: this.args.a.decls,
       relaxed: this.args.a.relaxed,
+      narrowed: this.args.a.narrowed,
       errors: this.args.a.errors,
     })
     fn.capturedVars = innerEnv.top().captures.map(
@@ -1367,6 +1406,20 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkInvoke(left.toExp(this.args.a), 'sub', [right.toExp(this.args.a)], this.source)
   },
 
+  CompareExp_is(exp, _is, pattern) {
+    const patternNode = pattern.children[0]
+    const qualified = patternNode.ctorName === 'IsPattern_qualified'
+    let enumType: ArkEnumType | undefined
+    if (qualified) {
+      const enumIdent = patternNode.children[0]
+      enumType = enumNamed(this.args.a, enumIdent.sourceString)
+      if (enumType === undefined) {
+        this.args.a.errors.push(new ArkCompilerError(`${enumIdent.sourceString} is not an enum`, enumIdent.source))
+      }
+    }
+    const variant = patternNode.children.at(-1)!.sourceString
+    return new ArkIs(exp.toExp(this.args.a), new ArkPattern(enumType, variant, pattern.source), this.source)
+  },
   CompareExp_eq(left, _eq, right) {
     return new ArkInvoke(left.toExp(this.args.a), 'equals', [right.toExp(this.args.a)], this.source)
   },
@@ -1413,7 +1466,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return node.toExp({...this.args.a})
   },
   LogicExp_and(left, _and, right) {
-    return new ArkAnd(left.toExp(this.args.a), right.toExp(this.args.a), this.source)
+    const compiledLeft = left.toExp(this.args.a)
+    return new ArkAnd(compiledLeft, right.toExp(withNarrowings(this.args.a, compiledLeft)), this.source)
   },
   LogicExp_or(left, _or, right) {
     return new ArkOr(left.toExp(this.args.a), right.toExp(this.args.a), this.source)

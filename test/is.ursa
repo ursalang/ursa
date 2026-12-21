@@ -1,0 +1,41 @@
+// Variant tests with `is`, narrowing, and `else' arms in `match'.
+
+enum Shape {
+    Circle { radius: Num }
+    Rect { width: Num; height: Num = 1 }
+    Empty
+}
+
+// After `if s is Circle', the members of a Circle can be read from `s'.
+let area = fn(s: Shape): Num {
+    if s is Circle {
+        3 * s.radius * s.radius
+    } else if s is Shape.Rect {
+        s.width * s.height
+    } else {
+        0
+    }
+}
+print(area(Shape.Circle { radius = 2 }), area(Rect { width = 3; height = 2 }), area(Shape.Empty))
+
+// `is' is an ordinary Boolean expression, and narrows through `and'.
+let big = fn(s: Shape): Bool { s is Circle and s.radius > 1 }
+print(big(Shape.Circle { radius = 2 }), big(Shape.Circle { radius = 1 }), big(Shape.Empty))
+print(not Shape.Empty is Empty)
+
+// Generic enums.
+let half = fn(x: Num): Option<Num> {
+    if x % 2 == 0 { Some { value = x / 2 } } else { None }
+}
+let h = half(6)
+if h is Some { print(h.value) }
+
+// An `else' arm matches every variant not matched by an earlier arm, and
+// the value matched is narrowed in each arm.
+let describe = fn(s: Shape): Str {
+    match s {
+        Circle => s.radius.toString()
+        else => "something else"
+    }
+}
+print(describe(Shape.Circle { radius = 5 }), describe(Shape.Empty))

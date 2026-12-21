@@ -57,7 +57,8 @@ Ursa {
   Match = match Exp "{" ListOf<MatchArm, #sc> #sc "}"
   MatchArm = Pattern "=>" Exp
   Pattern
-    = ident "." ident PatternMembers?  -- qualified
+    = else                             -- else
+    | ident "." ident PatternMembers?  -- qualified
     | ident PatternMembers?            -- bare
   PatternMembers = "{" ListOf<PatternMember, #sc> #sc "}"
   PatternMember = ident ("=" ident)?
@@ -92,7 +93,12 @@ Ursa {
     | CompareExp "<=" SumExp -- leq
     | CompareExp ">"  SumExp -- gt
     | CompareExp ">=" SumExp -- geq
+    | SumExp is IsPattern    -- is
     | SumExp
+
+  IsPattern
+    = ident "." ident  -- qualified
+    | ident            -- bare
 
   BitwiseExp
     = BitwiseExp "&" CompareExp   -- and
@@ -189,6 +195,7 @@ Ursa {
   if = "if" ~identifierPart
   impl = "impl" ~identifierPart
   in = "in" ~identifierPart
+  is = "is" ~identifierPart
   launch = "launch" ~identifierPart
   let = "let" ~identifierPart
   loop = "loop" ~identifierPart
@@ -204,7 +211,7 @@ Ursa {
   yield = "yield" ~identifierPart
 
   keyword = and | await | break | continue | else | enum | fn | for | gen | if | impl
-    | in | launch | let | loop | match | not | or | pub | return | struct | trait | use
+    | in | is | launch | let | loop | match | not | or | pub | return | struct | trait | use
     | var | yield
 
   reservedWord = bool | null | keyword

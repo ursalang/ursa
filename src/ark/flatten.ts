@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -574,7 +574,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return ArkInsts.chain(valInsts, new ArkIsVariantInst(exp.sourceLoc, valInsts.id, exp.variant))
     } else if (exp instanceof ArkError) {
       return ArkInsts.chain(new ArkErrorInst(exp.sourceLoc, exp.message))
-    } else if (exp instanceof ArkMatch) {
+    } else if (exp instanceof ArkMatch || exp instanceof ArkIs) {
       return doExpToInsts(exp.desugar(), innerLoop, innerFn)
     } else if (exp instanceof ArkBareVariant) {
       return doExpToInsts(exp.resolved!, innerLoop, innerFn)

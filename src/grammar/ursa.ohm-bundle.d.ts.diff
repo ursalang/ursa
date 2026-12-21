@@ -1,5 +1,5 @@
---- src/grammar/ursa.ohm-bundle.d.ts	2026-12-20 23:58:51.197571103 +0000
-+++ src/grammar/ursa.ohm-bundle.d.part-patched.ts	2026-12-20 23:58:51.273571583 +0000
+--- src/grammar/ursa.ohm-bundle.d.ts	2026-12-21 01:30:10.891303313 +0000
++++ src/grammar/ursa.ohm-bundle.d.part-patched.ts	2026-12-21 01:30:10.983932239 +0000
 @@ -4,14 +4,33 @@
  import {
    BaseActionDict,
@@ -38,7 +38,7 @@
    Sequence?: (this: NonterminalNode, arg0: NonterminalNode, arg1: NonterminalNode) => T;
    sc?: (this: NonterminalNode, arg0: IterationNode | NonterminalNode, arg1: NonterminalNode | TerminalNode) => T;
    PrimaryExp_null?: (this: NonterminalNode, arg0: NonterminalNode) => T;
-@@ -173,18 +192,19 @@
+@@ -179,18 +198,19 @@
    unicodeSpaceSeparator?: (this: NonterminalNode, arg0: TerminalNode) => T;
  }
  

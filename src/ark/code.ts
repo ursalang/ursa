@@ -240,10 +240,11 @@ export class ArkError extends ArkExp {
   }
 }
 
-// An arm of a `match`. `variant` is undefined for the wildcard pattern `_`.
-// A qualified pattern gives its enum; the enum of a bare one is found by the
-// type checker, which also sets `variantType` and `matchedType`.
-export class ArkMatchArm {
+// A pattern that matches a variant of an enum, as in an arm of a `match` or
+// an `is` test. `variant` is undefined for an `else` arm. A qualified
+// pattern gives its enum; the enum of a bare one is found by the type
+// checker, which also sets `variantType` and `matchedType`.
+export class ArkPattern {
   public variantType: ArkStructType | undefined = undefined
 
   public matchedType: ArkType | undefined = undefined
@@ -251,15 +252,43 @@ export class ArkMatchArm {
   constructor(
     public enumType: ArkEnumType | undefined,
     public variant: string | undefined,
-    // The members bound by the pattern, by name.
-    public members: Set<string>,
-    public body: ArkExp,
     public sourceLoc?: Interval,
   ) {}
 
   // The qualified name of the variant.
   qualifiedName(): string {
     return this.variantType?.name ?? `${this.enumType?.name}.${this.variant}`
+  }
+}
+
+// An arm of a `match`.
+export class ArkMatchArm extends ArkPattern {
+  constructor(
+    enumType: ArkEnumType | undefined,
+    variant: string | undefined,
+    // The members bound by the pattern, by name.
+    public members: Set<string>,
+    public body: ArkExp,
+    sourceLoc?: Interval,
+  ) {
+    super(enumType, variant, sourceLoc)
+  }
+}
+
+// A test of whether the value of `exp` matches `pattern`: `exp is Pattern`.
+export class ArkIs extends ArkExp {
+  constructor(
+    public exp: ArkExp,
+    public pattern: ArkPattern,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+    this.type = ArkBooleanTraitType
+  }
+
+  // The test, once the type checker has resolved the pattern.
+  desugar(): ArkExp {
+    return new ArkIsVariant(this.exp, this.pattern.qualifiedName(), this.sourceLoc)
   }
 }
 
@@ -330,9 +359,18 @@ export class ArkVariantRef extends ArkProperty {
   }
 }
 
-// A member of the value matched by an arm of a `match`.
+// A member of a value known to match a pattern: bound by an arm of a
+// `match`, or read from a variable narrowed by an `is` test or a `match`.
+// For the latter, `narrowed` is true, and the type checker reports a member
+// that the variant does not have.
 export class ArkVariantMember extends ArkProperty {
-  constructor(subject: ArkExp, prop: string, public arm: ArkMatchArm, sourceLoc?: Interval) {
+  constructor(
+    subject: ArkExp,
+    prop: string,
+    public arm: ArkPattern,
+    sourceLoc?: Interval,
+    public narrowed = false,
+  ) {
     super(subject, prop, sourceLoc)
   }
 }

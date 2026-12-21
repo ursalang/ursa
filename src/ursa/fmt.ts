@@ -25,7 +25,7 @@ export function format(
       indent = "${indentString}",
       grammar.source.git = {
         git = "https://github.com/ursalang/tree-sitter-ursa",
-        rev = "47b086ef1ec76181dac9d708acdeaf8eaf5e92ca",
+        rev = "c2867716b064185cfafe299caa631712c531a1d2",
       },
     },
   },

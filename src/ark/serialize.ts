@@ -16,7 +16,7 @@ import {
   ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkBareVariant, ArkImpl, ArkYield,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkBareVariant, ArkImpl, ArkYield,
   ArkGlobal, ArkLaunch, ArkAwait,
 } from './code.js'
 import {debug} from './util.js'
@@ -129,7 +129,7 @@ export function valToJs(val: ArkVal | ArkExp) {
       return ['isvariant', doValToJs(val.exp), val.variant]
     } else if (val instanceof ArkError) {
       return ['error', val.message]
-    } else if (val instanceof ArkMatch) {
+    } else if (val instanceof ArkMatch || val instanceof ArkIs) {
       return doValToJs(val.desugar())
     } else if (val instanceof ArkBareVariant) {
       return doValToJs(val.resolved!)
