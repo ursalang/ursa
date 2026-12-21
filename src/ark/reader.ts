@@ -21,7 +21,7 @@ import {
   ArkSet, ArkLocal, ArkCapture, ArkListLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkImpl, ArkMapLiteral,
   ArkFn, ArkGenerator, ArkReturn, ArkYield,
   ArkProperty, ArkLet, ArkCall, ArkInvoke, ArkLiteral, ArkBoundVar, ArkNamedLoc,
-  ArkGlobal,
+  ArkGlobal, ArkLaunch, ArkAwait,
 } from './code.js'
 import {
   Environment, Frame, Location,
@@ -275,10 +275,18 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           return new ArkBreak(outerLoop)
         }
         case 'continue': {
-          if (value.length !== 2) {
+          if (value.length !== 1) {
             throw new ArkCompilerError("Invalid 'continue'")
           }
           return new ArkContinue()
+        }
+        case 'launch':
+        case 'await': {
+          if (value.length !== 2) {
+            throw new ArkCompilerError(`Invalid '${value[0]}'`)
+          }
+          const Constructor = value[0] === 'launch' ? ArkLaunch : ArkAwait
+          return new Constructor(doCompile(env, value[1], outerFn, outerLoop))
         }
         case 'return':
         case 'yield': {

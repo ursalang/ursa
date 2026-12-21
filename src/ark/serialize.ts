@@ -17,7 +17,7 @@ import {
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
   ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkBareVariant, ArkImpl, ArkYield,
-  ArkGlobal,
+  ArkGlobal, ArkLaunch, ArkAwait,
 } from './code.js'
 import {debug} from './util.js'
 
@@ -186,6 +186,10 @@ export function valToJs(val: ArkVal | ArkExp) {
       return ['break', doValToJs(val.exp)]
     } else if (val instanceof ArkContinue) {
       return ['continue']
+    } else if (val instanceof ArkLaunch) {
+      return ['launch', doValToJs(val.exp)]
+    } else if (val instanceof ArkAwait) {
+      return ['await', doValToJs(val.exp)]
     } else if (val instanceof ArkYield) {
       return ['yield', doValToJs(val.exp)]
     } else if (val instanceof ArkReturn) {
