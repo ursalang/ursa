@@ -256,6 +256,26 @@ async function makeReformattedSource(
   return tempSourceName
 }
 
+// Compile a program to Ark JSON, and return the basename of the result,
+// with copies of the expected-output files alongside it.
+async function makeArkJsonSource(
+  t: ExecutionContext,
+  inputBasename: string,
+  globalArgs: string[],
+) {
+  const tempDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tempDir.removeCallback)
+  const tempSourceName = path.join(tempDir.name, path.basename(inputBasename))
+  await run([...globalArgs, 'compile', `--output=${tempSourceName}.json`, `${inputBasename}.ursa`], {})
+  for (const ext of ['result.json', 'stdout']) {
+    const extraFile = `${inputBasename}.${ext}`
+    if (fs.existsSync(extraFile)) {
+      fs.copyFileSync(extraFile, `${tempSourceName}.${ext}`)
+    }
+  }
+  return tempSourceName
+}
+
 // `globalArgs` are given to Ursa before the command, as for `--relaxed`.
 const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   t: ExecutionContext,
@@ -285,6 +305,23 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
       extraArgs,
       replInputBasename,
       undefined,
+      globalArgs,
+    )
+  }
+  // Check that the program round-trips through Ark JSON: compile it, check
+  // that reading and re-serializing the JSON gives the same JSON, and run it.
+  // Programs that are expected to fail are not tested, as the JSON has no
+  // source locations for error messages.
+  if (!syntaxErrorExpected && inputBasename !== undefined && replInputBasename === undefined
+    && !fs.existsSync(`${inputBasename}.stderr`)) {
+    await doCliTest(
+      t,
+      'json',
+      inputBasename,
+      await makeArkJsonSource(t, inputBasename, globalArgs),
+      extraArgs,
+      undefined,
+      'ark',
       globalArgs,
     )
   }
