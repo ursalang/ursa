@@ -146,7 +146,16 @@ class LetBinding extends AST {
 }
 
 function symRefWithSource(env: Environment, name: string, source: Interval): ArkLvalue {
-  const lval = symRef(env, name)
+  let lval
+  try {
+    lval = symRef(env, name)
+  } catch (error) {
+    // Give the error, such as an undefined symbol, a location.
+    if (error instanceof ArkCompilerError && error.source === undefined) {
+      throw new ArkCompilerError(error.message, source, {cause: error})
+    }
+    throw error
+  }
   lval.sourceLoc = source
   return lval
 }
