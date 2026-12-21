@@ -480,6 +480,7 @@ function declareImpl(
     const source = info.node.children[1].source
     if (names.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' in impl`, source))
+      continue
     }
     names.add(info.name)
     if (trait === undefined) {
