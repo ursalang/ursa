@@ -27,7 +27,7 @@ import {compile as ursaCompile} from './ursa/compiler.js'
 import {format} from './ursa/fmt.js'
 import version from './version.js'
 
-export const ursaCommand = process.env.NODE_ENV === 'coverage' ? './bin/test-run.sh' : './bin/run.js'
+export const ursaCommand = './bin/run.js'
 
 const arkTargets = new Set(['ark', 'js'])
 
@@ -207,7 +207,7 @@ export const dirTest = test.macro(async (
   await doDirTest(t, dir, callback)
 })
 
-async function makeReformattedSource(
+function makeReformattedSource(
   t: ExecutionContext,
   inputBasename: string,
   replInputBasename?: string,
@@ -217,13 +217,7 @@ async function makeReformattedSource(
   if (source.startsWith('#!')) {
     source = source.substring(source.indexOf('\n'))
   }
-  let reformattedSource: string
-  if (process.env.NODE_ENV === 'coverage') {
-    const {stdout} = await run(['fmt', sourceFile], {stripFinalNewline: false})
-    reformattedSource = stdout as string
-  } else {
-    reformattedSource = format(source)
-  }
+  const reformattedSource = format(source)
   const tempDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tempDir.removeCallback)
   // Copy optional related files into temporary directory.
@@ -301,7 +295,7 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
       t,
       'ursa',
       inputBasename,
-      await makeReformattedSource(t, inputBasename),
+      makeReformattedSource(t, inputBasename),
       extraArgs,
       replInputBasename,
       undefined,
@@ -362,7 +356,7 @@ const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
           t,
           'ursa',
           inputBasename,
-          await makeReformattedSource(t, inputBasename),
+          makeReformattedSource(t, inputBasename),
           [tmpDirPath, ...extraArgs ?? []],
           replInputBasename,
           undefined,
