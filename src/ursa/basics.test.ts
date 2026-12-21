@@ -19,6 +19,7 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, typeName, ArkAnyType, ArkStructType, ArkMemberType, ArkInstantiatedType,
+  ArkUnionType,
 } from '../ark/type.js'
 
 testGroup('Comments', [
@@ -28,7 +29,12 @@ testGroup('Comments', [
 
 testGroup('Concrete values', [
   ['4', 4, ArkNumberTraitType],
+  ['.5', 0.5, ArkNumberTraitType],
+  ['1.25', 1.25, ArkNumberTraitType],
   [String.raw`"hello \u00e9"`, 'hello é', ArkStringTraitType],
+  [String.raw`"\x41\t\"\\"`, 'A\t"\\', ArkStringTraitType],
+  // An escaped character that has no special meaning stands for itself.
+  [String.raw`"\q"`, 'q', ArkStringTraitType],
 ])
 
 testGroup('Intrinsics', [
@@ -37,6 +43,12 @@ testGroup('Intrinsics', [
   ['3 + 4 == 7', true, ArkBooleanTraitType],
   ['not true', false, ArkBooleanTraitType],
   ['~2', -3, ArkNumberTraitType],
+  ['+3', 3, ArkNumberTraitType],
+  ['-(+3)', -3, ArkNumberTraitType],
+  ['2 ** 10', 1024, ArkNumberTraitType],
+  ['2 ** 3 ** 2', 512, ArkNumberTraitType],
+  ['7 % 3', 1, ArkNumberTraitType],
+  ['7 / 2', 3.5, ArkNumberTraitType],
   ['34 & 48', 32, ArkNumberTraitType],
   ['34 | 48', 50, ArkNumberTraitType],
   ['34 ^ 48', 18, ArkNumberTraitType],
@@ -848,13 +860,6 @@ Line 1, col 68:
 
 Duplicate method \`get' for struct C`)
 
-testCompileError('Method without self', 'struct C { n: Num }; impl C { get: fn(x) { 1 } }', `\
-Line 1, col 39:
-> 1 | struct C { n: Num }; impl C { get: fn(x) { 1 } }
-                                            ^
-
-The first parameter of method \`get' must be \`self'`)
-
 testCompileError('Impl for a built-in type', 'impl Num { f: fn(self) { 1 } }', `\
 Line 1, col 6:
 > 1 | impl Num { f: fn(self) { 1 } }
@@ -1252,3 +1257,175 @@ Line 1, col 115:
                                                                                                                         ^~~~~~~~~~~~~~
 
 Missing member of variant Shape.Circle: \`radius'`)
+
+// Language features and error messages not covered above.
+
+test('Undefined symbols are reported with their location', (t) => {
+  const error = t.throws(() => compile('let a = 1; b'), {instanceOf: ArkCompilerError})
+  t.is(error.message, `\
+Line 1, col 12:
+> 1 | let a = 1; b
+                 ^
+
+Undefined symbol b`)
+})
+
+testGroup('if without else', [
+  // When its value is used, an `if' without `else' may give null.
+  ['let f = fn(b: Bool) { if b { 1 } }; f(true)', 1, new ArkUnionType(new Set([ArkNumberTraitType, ArkNullTraitType]))],
+  ['let f = fn(b: Bool) { if b { 1 } }; f(false)', null, new ArkUnionType(new Set([ArkNumberTraitType, ArkNullTraitType]))],
+  ['let f = fn(b: Bool) { if b { return 1 }; 2 }; f(false)', 2, ArkNumberTraitType],
+])
+
+testGroup('Built-in methods', [
+  ['"abc".get(1)', 'b', ArkStringTraitType],
+  ['"abc".len()', 3, ArkNumberTraitType],
+  ['var l = [1, 2, 3]; l.pop(); l', [1, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['[1, 2, 3, 4].slice(1, 3)', [2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['[3, 1, 2].sorted()', [1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['["a", "b"].join("-")', 'a-b', ArkStringTraitType],
+  ['let m = {"a": 1, "b": 2}; m.delete("a"); [m.has("a"), m.has("b")]', [false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['(12).toString()', '12', ArkStringTraitType],
+])
+
+testGroup('Prelude', [
+  ['[sqrt(4), exp(0), log(1), sin(0), cos(0), tan(0)]', [2, 1, 0, 0, 1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['infinity > 1000000000', true, ArkBooleanTraitType],
+  ['var t = 0; for i in range(4) { t := t + i }; t', 6, ArkNumberTraitType],
+])
+
+testGroup('pub methods', [
+  ['struct P { x: Num }; impl P { pub get: fn(self): Num { self.x } }; P {x = 2}.get()', 2, ArkNumberTraitType],
+  ['trait T { pub f: fn(self): Num }; struct P { x: Num }; impl T for P { pub f: fn(self): Num { self.x } }; P {x = 3}.f()', 3, ArkNumberTraitType],
+])
+
+testCompileError('Non-Boolean condition of if', 'if 1 { 2 } else { 3 }', `\
+Line 1, col 1:
+> 1 | if 1 { 2 } else { 3 }
+      ^~~~~~~~~~
+
+Condition of \`if' must be Bool`)
+
+testCompileError('Breaks of different types', 'loop { if true { break 1 } else { break "a" } }', `\
+Line 1, col 35:
+> 1 | loop { if true { break 1 } else { break "a" } }
+                                        ^~~~~~~~~
+
+Type of \`break' expression Str does not match other \`break's (Num)`)
+
+testCompileError('yield type mismatch', 'gen(): Num { yield "a" }', `\
+Line 1, col 14:
+> 1 | gen(): Num { yield "a" }
+                   ^~~~~~~~~
+
+Type of \`yield' expression does not match generator return type`)
+
+testCompileError('Function body type mismatch', 'fn(): Num { "a" }', `\
+Line 1, col 1:
+> 1 | fn(): Num { "a" }
+      ^~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Variant member default of the wrong type', 'enum E { A { x: Num = "a" } }', `\
+Line 1, col 23:
+> 1 | enum E { A { x: Num = "a" } }
+                            ^~~
+
+Default of member \`x' does not match its type`)
+
+testCompileError('Super-trait that is not a user trait', 'trait T: Num { f: fn(self): Num }', `\
+Line 1, col 10:
+> 1 | trait T: Num { f: fn(self): Num }
+               ^~~
+
+Num is not a user-defined trait`)
+
+testCompileError('Duplicate method in trait', 'trait T { f: fn(self): Num; f: fn(self): Num }', `\
+Line 1, col 29:
+> 1 | trait T { f: fn(self): Num; f: fn(self): Num }
+                                  ^
+
+Duplicate method \`f' in trait T`)
+
+testCompileError('Impl for an unknown type', 'impl Foo { f: fn(self) { 1 } }', `\
+Line 1, col 6:
+> 1 | impl Foo { f: fn(self) { 1 } }
+           ^~~
+
+Bad type \`Foo'`)
+
+testCompileError('Duplicate method in impl', 'struct P { x: Num }; impl P { f: fn(self) { 1 }; f: fn(self) { 2 } }', `\
+Line 1, col 50:
+> 1 | struct P { x: Num }; impl P { f: fn(self) { 1 }; f: fn(self) { 2 } }
+                                                       ^
+
+Duplicate method \`f' in impl`)
+
+testCompileError('Duplicate method in two impls', 'struct P { x: Num }; impl P { f: fn(self) { 1 } }; impl P { f: fn(self) { 2 } }', `\
+Line 1, col 61:
+> 1 | struct P { x: Num }; impl P { f: fn(self) { 1 } }; impl P { f: fn(self) { 2 } }
+                                                                  ^
+
+Duplicate method \`f' for struct P`)
+
+testCompileError('Trait implemented twice', 'trait T { f: fn(self): Num }; struct P { x: Num }; impl T for P { f: fn(self): Num { 1 } }; impl T for P { f: fn(self): Num { 1 } }', `\
+Line 1, col 98:
+> 1 | trait T { f: fn(self): Num }; struct P { x: Num }; impl T for P { f: fn(self): Num { 1 } }; impl T for P { f: fn(self): Num { 1 } }
+                                                                                                       ^
+
+Struct P already implements T`)
+
+testCompileError('Generic method', 'struct P { x: Num }; impl P { f: fn<T>(self, t: T) { t } }', `\
+Line 1, col 36:
+> 1 | struct P { x: Num }; impl P { f: fn<T>(self, t: T) { t } }
+                                         ^~~
+
+Generic methods are not supported yet`)
+
+testCompileError('Method without self', 'struct P { x: Num }; impl P { f: fn(x: Num) { x } }', `\
+Line 1, col 37:
+> 1 | struct P { x: Num }; impl P { f: fn(x: Num) { x } }
+                                          ^~~~~~
+
+The first parameter of method \`f' must be \`self'`)
+
+testCompileError('Variant literal of a type parameter', 'fn<T>(x: T) { T.A {} }', `\
+Line 1, col 15:
+> 1 | fn<T>(x: T) { T.A {} }
+                    ^
+
+T is not an enum`)
+
+testCompileError('Variant literal of a struct', 'struct P { x: Num }; P.A {}', `\
+Line 1, col 22:
+> 1 | struct P { x: Num }; P.A {}
+                           ^
+
+P is not an enum`)
+
+testCompileError('Variant literal of an unknown variant', 'enum E { A { x: Num } }; E.B { x = 1 }', `\
+Line 1, col 28:
+> 1 | enum E { A { x: Num } }; E.B { x = 1 }
+                                 ^
+
+Enum E has no variant \`B'`)
+
+testCompileError('Qualified pattern of a struct', 'struct P { x: Num }; let f = fn(p: P) { match p { P.A => 1 } }', `\
+Line 1, col 51:
+> 1 | struct P { x: Num }; let f = fn(p: P) { match p { P.A => 1 } }
+                                                        ^
+
+P is not an enum`)
+
+testCompileError('Qualified pattern of an unknown enum', 'enum E { A; B }; let f = fn(e: E) { match e { Foo.A => 1; _ => 2 } }', `\
+Line 1, col 47:
+> 1 | enum E { A; B }; let f = fn(e: E) { match e { Foo.A => 1; _ => 2 } }
+                                                    ^~~
+
+Foo is not an enum`)
+
+test('Calling a generator with an argument is a run-time error', async (t) => {
+  const exp = compile('let g = gen() { yield 1 }; let i = g(); i(3)')
+  await t.throwsAsync(new ArkState(expToInsts(exp).first).run(), {message: /No argument allowed to initial generator invocation/})
+})

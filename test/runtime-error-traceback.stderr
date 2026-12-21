@@ -1,0 +1,13 @@
+Error: Line 3, col 5:
+  2 | let f = fn(x: Any) {
+> 3 |     x.foo()
+          ^~~~~~~
+  4 | }
+
+Invalid method
+
+Traceback (most recent call last)
+  line 6
+        f(y), in g
+  line 8
+    g(1), at top level

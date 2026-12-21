@@ -1,0 +1,8 @@
+// A run-time error in a nested function call shows a traceback.
+let f = fn(x: Any) {
+    x.foo()
+}
+let g = fn(y: Any) {
+    f(y)
+}
+g(1)

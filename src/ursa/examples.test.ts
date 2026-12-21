@@ -83,6 +83,7 @@ const relaxedTests = [
   ['Averages/Mode', 'rosettacode/Averages-Mode'],
   ['Test error on invalid method invocation', 'test/sum-map-iterator-invalid-method'],
   ['Test error on invalid property access', 'test/sum-map-iterator-invalid-property'],
+  ['Test traceback of a run-time error', 'test/runtime-error-traceback'],
 ]
 for (const [title, file] of relaxedTests) {
   ursaRelaxedTest(title, file)

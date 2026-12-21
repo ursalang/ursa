@@ -34,6 +34,8 @@ testGroup('Intrinsics', [
   ]],
   ['not 2', [{1: '2', type: 'LogicNotExp_not'}]],
   ['~2', [{1: '2', type: 'UnaryExp_bitwise_not'}]],
+  ['+2', [{1: '2', type: 'UnaryExp_pos'}]],
+  ['-2', [{1: '2', type: 'UnaryExp_neg'}]],
   ['34 & 48', [{0: '34', 2: '48', type: 'BitwiseExp_and'}]],
   ['34 | 48', [{0: '34', 2: '48', type: 'BitwiseExp_or'}]],
   ['34 ^ 48', [{0: '34', 2: '48', type: 'BitwiseExp_xor'}]],
