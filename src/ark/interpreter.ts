@@ -21,7 +21,7 @@ import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
   ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
-  ArkContinuation, ArkTypedId, ArkUndefined,
+  ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded,
 } from './data.js'
 import {type ArkType, ArkFnType} from './type.js'
 import {
@@ -53,7 +53,8 @@ class ArkFrameDebugInfo {
 export class ArkState {
   public stop: boolean = false
 
-  public continuation?: ArkContinuation
+  // Whether the state is that of a generator's body.
+  public inGenerator = false
 
   public loopStack: ArkBlockOpenInst[] = []
 
@@ -66,6 +67,25 @@ export class ArkState {
   push(items: ArkRef[]) {
     this.frame.locals.push(...items)
     return this
+  }
+
+  // A copy of a generator's state, to resume it: the generator's own
+  // locals, temporaries and loops are copied, and its captures are shared.
+  resumeFrom(outerState?: ArkState): ArkState {
+    const frame = this.frame
+    const state = new ArkState(
+      this.inst,
+      new ArkFrame(
+        frame.locals.map((ref) => new ArkRef(ref.get())),
+        frame.captures,
+        new Map(frame.memory),
+        frame.debug,
+      ),
+      outerState,
+    )
+    state.inGenerator = true
+    state.loopStack = [...this.loopStack]
+    return state
   }
 
   pop(nItems: number) {
@@ -92,20 +112,20 @@ export class ArkRuntimeError extends ArkError {
 
 class ArkFlatClosure extends ArkClosure {
   constructor(params: ArkTypedId[], returnType: ArkType, captures: ArkRef[], public body: ArkInst) {
-    super(false, params, returnType, captures)
+    super(params, returnType, captures)
   }
 
   async call(locals: ArkRef[]) {
     return evalFlat(new ArkState(this.body, new ArkFrame(locals, this.captures)))
   }
 }
+// Calling a generator function runs its body until it yields or ends, and
+// gives a Step: see ArkGenerator.
 class ArkFlatGeneratorClosure extends ArkFlatClosure {
-  constructor(params: ArkTypedId[], returnType: ArkType, captures: ArkRef[], body: ArkInst) {
-    super(params, returnType, captures, body)
-    // Calling a generator function returns a generator, which returns the
-    // next value each time it is called. This is the type the compiler
-    // gives to generator functions: see ArkGenerator.
-    this.type = new ArkFnType(true, params, new ArkFnType(false, undefined, returnType))
+  async call(locals: ArkRef[]) {
+    const state = new ArkState(this.body, new ArkFrame(locals, this.captures))
+    state.inGenerator = true
+    return evalFlat(state)
   }
 }
 
@@ -138,20 +158,7 @@ function* call(
   callable: ArkCallable,
   args: ArkVal[],
 ): Generator<Instruction, [ArkState, ArkInst | undefined]> {
-  if (callable instanceof ArkFlatGeneratorClosure) {
-    const result = new ArkContinuation(new ArkState(
-      callable.body,
-      new ArkFrame(
-        makeLocals(callable.params ?? [], args),
-        callable.captures,
-        new Map(),
-        new ArkFrameDebugInfo(inst.name, inst.sourceLoc),
-      ),
-      ark,
-    ))
-    ark.frame.memory.set(inst.id, result)
-    return [ark, inst.next]
-  } else if (callable instanceof ArkFlatClosure) {
+  if (callable instanceof ArkFlatClosure) {
     ark.inst = inst
     ark = new ArkState(
       callable.body,
@@ -163,28 +170,16 @@ function* call(
       ),
       ark,
     )
+    ark.inGenerator = callable instanceof ArkFlatGeneratorClosure
     return [ark, ark.inst]
   } else if (callable instanceof ArkContinuation) {
-    if (callable.done) {
-      ark.frame.memory.set(inst.id, ArkNull())
-      return [ark, inst.next]
-    } else {
-      callable.state.frame.memory.set(callable.state.inst!.id, args[0])
-      ark.inst = inst
-      callable.state.outerState = ark
-      ark = callable.state
-      if (ark.continuation === undefined && inst.argIds.length > 0) {
-        throw new ArkRuntimeError(ark, 'No argument allowed to initial generator invocation', inst.sourceLoc)
-      }
-      ark.continuation = callable
-      let nextInst = ark.inst
-      // If we're resuming, 'ark.inst' pointed to the ArkYieldInst so we can
-      // set its result, so we need to advance to the next instruction.
-      if (nextInst instanceof ArkYieldInst) {
-        nextInst = nextInst.next
-      }
-      return [ark, nextInst]
-    }
+    // Resume a copy of the generator's state at its `yield', which gets
+    // the value passed (null if none is).
+    ark.inst = inst
+    const yieldInst = callable.state.inst!
+    ark = callable.state.resumeFrom(ark)
+    ark.frame.memory.set(yieldInst.id, args[0] ?? ArkNull())
+    return [ark, yieldInst.next]
   } else if (callable instanceof NativeFn
     || callable instanceof NativeAsyncFn
     || callable instanceof NativeOperation) {
@@ -316,22 +311,26 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       ark.pop(nPops)
       inst = ark.loopStack[0]
     } else if (inst instanceof ArkYieldInst) {
-      const result = mem.get(inst.argId)!
-      ark.inst = inst
-      if (ark.outerState === undefined || ark.continuation === undefined) {
+      // Return a Step.Yielded whose `next' resumes the generator from here.
+      // The generator's state is not used again, except to copy it.
+      if (!ark.inGenerator) {
         throw new ArkRuntimeError(ark, 'yield outside a generator', inst.sourceLoc)
       }
+      ark.inst = inst
+      const result = ArkYielded(mem.get(inst.argId)!, new ArkContinuation(ark))
+      const genState = ark
       ark = ark.outerState
+      genState.outerState = undefined
+      if (ark === undefined) {
+        return result
+      }
       const caller = ark.inst!
       inst = caller.next
       prevInst = caller
       ark.frame.memory.set(caller.id, result)
     } else if (inst instanceof ArkReturnInst) {
-      const result = mem.get(inst.argId)!
-      if (ark.continuation !== undefined) {
-        // If we're in a generator, end it.
-        ark.continuation.done = true
-      }
+      // Returning from a generator ends it.
+      const result = ark.inGenerator ? ArkDone() : mem.get(inst.argId)!
       ark = ark.outerState
       if (ark === undefined) {
         return result

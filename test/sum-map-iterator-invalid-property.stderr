@@ -1,11 +1,11 @@
-Error: Line 6, col 13:
-  5 |     let l = it()
-> 6 |     let k = l.get
-                  ^~~~~
-  7 |     if l == null { return tot }
+Error: Line 15, col 17:
+  14 |         }
+> 15 |         let k = l.get
+                       ^~~~~
+  16 |         if l == null { return tot }
 
 Invalid property
 
 Traceback (most recent call last)
-  line 11
+  line 20
     sum({"a": 10, "b": 30, "c": 50, "d": 5, "e": 5}), at top level

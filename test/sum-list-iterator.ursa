@@ -1,10 +1,14 @@
 let sum = fn(l: List<Num>): Num {
-  var tot = 0
-  let it = l.iter()
-  loop {
-    let e = it()
-    if e == null { return tot }
-    tot := tot + e
-  }
+    var tot = 0
+    var step = l.iter()
+    loop {
+        match step {
+            Done => { return tot }
+            Yielded { value; next } => {
+                tot := tot + value
+                step := next()
+            }
+        }
+    }
 }
 sum([10, 30, 50, 5, 5])

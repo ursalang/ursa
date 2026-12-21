@@ -107,7 +107,7 @@ test('Union type equality', (t) => {
 })
 
 test('Unequal types of different kinds', (t) => {
-  const fnType = new ArkFnType(false, [], ArkNumberTraitType)
+  const fnType = new ArkFnType([], ArkNumberTraitType)
   const union = new ArkUnionType(new Set([ArkNumberTraitType, ArkStringTraitType]))
   t.false(typeEquals(ArkNumberTraitType, ArkStringTraitType, undefined))
   t.false(typeEquals(ArkNumberTraitType, fnType, undefined))
@@ -116,7 +116,7 @@ test('Unequal types of different kinds', (t) => {
 })
 
 test('Trait method lookup through several supertraits', (t) => {
-  const method = new ArkMethodType(new ArkFnType(false, [], ArkNumberTraitType))
+  const method = new ArkMethodType(new ArkFnType([], ArkNumberTraitType))
   const grandparent = new ArkTraitType('Grandparent', new Map([['m', method]]))
   const parent = new ArkTraitType('Parent', new Map(), new Set([grandparent]))
   const child = new ArkTraitType('Child', new Map(), new Set([parent]))

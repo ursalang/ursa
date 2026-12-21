@@ -88,9 +88,20 @@ export function valToJs(val: ArkVal | ArkExp) {
       return doValToJs(val.val)
     } else if (val instanceof ArkGlobal) {
       return val.name
+    } else if (val instanceof ArkGenerator) {
+      // A generator's types are those it yields and, if not Null, that it
+      // is sent.
+      const sendType = typeToStr(val.sendType)
+      return [
+        'gen',
+        val.params.map((l) => [l.name, typeToStr(l.type)]),
+        typeToStr(val.yieldType),
+        doValToJs(val.body),
+        ...(sendType === 'Null' ? [] : [sendType]),
+      ]
     } else if (val instanceof ArkFn) {
       return [
-        val instanceof ArkGenerator ? 'gen' : 'fn',
+        'fn',
         val.params.map((l) => [l.name, typeToStr(l.type)]),
         typeToStr(val.returnType),
         doValToJs(val.body),

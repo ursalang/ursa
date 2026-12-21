@@ -20,6 +20,8 @@ export const ArkUnknownType = 'Unknown'
 export const ArkNonterminatingType = 'Nonterminating'
 export const ArkAnyType = 'Any'
 export const ArkSelfType = 'Self'
+// `Gen<T, R>`, which the compiler expands to fn(T): Step<T, R>.
+export const ArkGenAlias = 'Gen'
 
 // A type variable, used by type inference.
 // While unbound, `instance` is undefined; once unification binds the
@@ -219,7 +221,6 @@ export function isGeneric(ty: ArkType): ty is ArkStructType | ArkTraitType {
 // FIXME: just a trait with one method, 'call'
 export class ArkFnType {
   constructor(
-    public isGenerator: boolean,
     public params: ArkTypedId[] | undefined,
     public returnType: ArkType,
     // The type variables bound by the function's type parameters, as in

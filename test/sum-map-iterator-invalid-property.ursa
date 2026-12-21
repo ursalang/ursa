@@ -1,11 +1,20 @@
+// A value of any type, which is null.
+let nothing = fn(): Any { null }
+
 let sum = fn(m: Map<Str, Num>): Num {
-  var tot = 0
-  let it = m.iter()
-  loop {
-    let l = it()
-    let k = l.get
-    if l == null { return tot }
-    print(k)
-  }
+    var tot = 0
+    var step = m.iter()
+    loop {
+        let l = match step {
+            Done => nothing()
+            Yielded { value; next } => {
+                step := next()
+                value
+            }
+        }
+        let k = l.get
+        if l == null { return tot }
+        print(k)
+    }
 }
 sum({"a": 10, "b": 30, "c": 50, "d": 5, "e": 5})

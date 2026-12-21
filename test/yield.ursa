@@ -1,33 +1,60 @@
-let my_range = gen(n: Num): Union<Num, Null> {
+let my_range = gen(n: Num): Num {
     var i = 0
     loop {
         i := i + 1
-        if i <= n { yield i - 1 } else { return null }
+        if i <= n { yield i - 1 } else { return }
     }
 }
 
 for i in my_range(5) { print(i) }
 
-let h = my_range(5)
+// Take the values of a generator one at a time.
+var step = my_range(3)
+loop {
+    match step {
+        Done => { break }
+        Yielded { value; next } => {
+            print(value)
+            step := next()
+        }
+    }
+}
 
-print(h())
-print(h())
-print(h())
-print(h())
-print(h())
-print(h())
-print(h())
+// Any step of a generator can be resumed more than once.
+match my_range(3) {
+    Done => print("empty")
+    Yielded { next } => {
+        for i in next() { print(i) }
+        for i in next() { print(i) }
+    }
+}
 
-let totalizer = gen(): Num {
+// A generator that is sent numbers, and yields their running total.
+let totalizer = gen(): Step<Num, Num> {
     var i = 0
     loop {
         i := i + (yield i)
     }
 }
+
+let valueOf = fn(s: Step<Num, Num>): Num {
+    match s {
+        Done => -1
+        Yielded { value } => value
+    }
+}
+
+let send = fn(s: Step<Num, Num>, x: Num): Step<Num, Num> {
+    match s {
+        Done => s
+        Yielded { next } => next(x)
+    }
+}
+
 let t = totalizer()
-// FIXME: Add test that an argument is not allowed in the generator call
-// below.
-print(t())
-print(t(1))
-print(t(4))
-print(t(0))
+print(valueOf(t))
+let t1 = send(t, 1)
+print(valueOf(t1))
+print(valueOf(send(t1, 4)))
+print(valueOf(send(send(t1, 4), 2)))
+print(valueOf(send(t1, 10)))

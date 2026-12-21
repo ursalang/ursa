@@ -8,6 +8,7 @@ import {type Location} from './compiler-utils.js'
 import {
   ArkNull, type ArkVal, type ArkTypedId,
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkNullTraitType,
+  stepType,
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
@@ -103,26 +104,24 @@ export class ArkFn extends ArkExp {
     sourceLoc?: Interval,
   ) {
     super(sourceLoc)
-    this.type = new ArkFnType(false, params, returnType)
+    this.type = new ArkFnType(params, returnType)
   }
 }
 
+// A generator function. Calling it runs its body until it yields or ends,
+// giving a Step<T, R>: `yieldType` is R, the type of the values it yields,
+// and `sendType` is T, the type of the value of a `yield` expression,
+// which is passed to the `next` of the step.
 export class ArkGenerator extends ArkFn {
   constructor(
     params: ArkTypedId[],
-    returnType: ArkType,
+    public yieldType: ArkType,
+    public sendType: ArkType,
     capturedVars: ArkNamedLoc[],
     body: ArkExp,
     sourceLoc?: Interval,
   ) {
-    super(params, returnType, capturedVars, body, sourceLoc)
-    this.type = new ArkFnType(
-      true,
-      this.type.params,
-      // FIXME: function is variadic because on the first call it takes zero
-      // arguments, and on subsequent calls one. We need different types!
-      new ArkFnType(false, undefined, this.type.returnType),
-    ) // FIXME return type
+    super(params, stepType(sendType, yieldType), capturedVars, body, sourceLoc)
   }
 }
 

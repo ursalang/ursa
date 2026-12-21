@@ -12,12 +12,12 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  ArkStructTraitType, globalTypes,
+  ArkStructTraitType, ArkNullTraitType, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
   ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, ImplScope, ArkMemberType, ArkMethodType,
-  isGeneric,
+  isGeneric, ArkGenAlias,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -203,22 +203,58 @@ function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserA
   return innerA
 }
 
+// The compiled type of a function. For a generator, `gen` gives the types
+// of the values it yields and of the values it is sent.
+type CompiledFnType = {
+  type: ArkFnType
+  gen?: {yieldType: ArkType, sendType: ArkType}
+}
+
+// Compile the type of a function or generator. A generator's annotation is
+// its full result type, Step<T, R>, or R, which is short for
+// Step<Null, R>. Without an annotation, T and R are inferred.
 function compileFnType(
   a: ParserArgs,
   fn: ParserNode,
   typeParams: ParserIterationNode,
   params: ParserNode,
   typeAnnotation: ParserIterationNode,
-): ArkFnType {
+): CompiledFnType {
   const parsedParams = params.asIteration().children.map((p) => p.toParam(a))
   checkParamList(parsedParams.map((p) => p.name), params.source)
-  const returnType = maybeType(a, typeAnnotation)
+  const annotatedType = maybeType(a, typeAnnotation)
   const typeVars = typeParams.children.length === 0
     ? []
     : typeParams.children[0].children[1].asIteration().children.map(
       (p) => a.typeVars!.get(p.children[0].sourceString)!,
     )
-  return new ArkFnType(fn.ctorName === 'gen', parsedParams, returnType, typeVars)
+  if (fn.ctorName !== 'gen') {
+    return {type: new ArkFnType(parsedParams, annotatedType, typeVars)}
+  }
+  let sendType: ArkType
+  let yieldType: ArkType
+  if (typeAnnotation.children.length === 0) {
+    sendType = new ArkTypeVar()
+    yieldType = annotatedType
+  } else if (annotatedType instanceof ArkInstantiatedType && annotatedType.baseType === ArkStepType) {
+    [sendType, yieldType] = annotatedType.typeArguments.values()
+  } else {
+    sendType = ArkNullTraitType
+    yieldType = annotatedType
+  }
+  return {
+    type: new ArkFnType(parsedParams, stepType(sendType, yieldType), typeVars),
+    gen: {yieldType, sendType},
+  }
+}
+
+// Make the code of a function or generator of the given type, with an
+// empty body.
+function makeFn(fnType: CompiledFnType, source: Interval): ArkFn {
+  const params = fnType.type.params!
+  return fnType.gen === undefined
+    ? new ArkFn(params, fnType.type.returnType, [], new ArkExp(), source)
+    : new ArkGenerator(params, fnType.gen.yieldType, fnType.gen.sendType, [], new ArkExp(), source)
 }
 
 function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
@@ -336,10 +372,9 @@ function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): Me
     a.errors.push(new ArkCompilerError(`The first parameter of method \`${name}' must be \`self'`, params.source))
   } else if (paramNodes[0].children[1].children.length === 0) {
     // An unannotated `self` has type Self.
-    fnType.params![0].type = selfType
+    fnType.type.params![0].type = selfType
   }
-  const CodeConstructor = fnType.isGenerator ? ArkGenerator : ArkFn
-  const fn = new CodeConstructor(fnType.params!, fnType.returnType, [], new ArkExp(), method.source)
+  const fn = makeFn(fnType, method.source)
   makeMonomorphic(fn.type)
   return {node: method, name, fn}
 }
@@ -1298,23 +1333,16 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     const a = withTypeParams(this.args.a, typeParams)
     const fnType = compileFnType(a, fnKeyword, typeParams, params, typeAnnotation)
     const innerEnv = this.args.a.env.pushFrame(
-      new Frame(fnType.params!.map((p) => new Location(p.name, p.type, false)), []),
+      new Frame(fnType.type.params!.map((p) => new Location(p.name, p.type, false)), []),
     )
     // TODO: ArkFn should be an ArkStruct which contains one method.
-    const CodeConstructor = fnType.isGenerator ? ArkGenerator : ArkFn
-    const fn = new CodeConstructor(
-      fnType.params!,
-      fnType.returnType,
-      [],
-      new ArkExp(),
-      this.source,
-    )
-    fn.type.typeParameters = fnType.typeParameters
+    const fn = makeFn(fnType, this.source)
+    fn.type.typeParameters = fnType.type.typeParameters
     fn.body = body.toExp({
       env: innerEnv,
       outerLoop: undefined,
       outerFn: fn,
-      inGenerator: fnType.isGenerator,
+      inGenerator: fn instanceof ArkGenerator,
       typeVars: a.typeVars,
       types: this.args.a.types,
       decls: this.args.a.decls,
@@ -1325,6 +1353,18 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     fn.capturedVars = innerEnv.top().captures.map(
       (c) => symRef(this.args.a.env, c.name) as ArkNamedLoc,
     )
+    // Resuming a generator copies its variables, so a closure that captured
+    // one would not see later assignments to it.
+    if (this.args.a.outerFn instanceof ArkGenerator && !this.args.a.relaxed) {
+      for (const v of fn.capturedVars) {
+        if (v instanceof ArkLocal && v.location.isVar) {
+          this.args.a.errors.push(new ArkCompilerError(
+            `A function in a generator cannot capture the generator's variable \`${v.location.name}'`,
+            this.source,
+          ))
+        }
+      }
+    }
     return fn
   },
 
@@ -1335,44 +1375,62 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   For(_for, ident, _in, iterator, body) {
-    const iterVar = ident.sourceString
-    // The types of $iter and the loop variable are inferred by the type
-    // checker.
+    // `for x in e`, where `e` is a Step<Null, R>, runs the body for each
+    // value yielded. The generator is resumed only when the next value is
+    // wanted, so it is compiled as:
+    //
+    //   let $iter = e
+    //   var $next = fn($x: Null) { $iter }
+    //   loop {
+    //     match $next(null) {
+    //       Step.Done => break
+    //       Step.Yielded {x = value; $gen = next} => { $next := $gen; body }
+    //     }
+    //   }
+    const a = this.args.a
+    const localsDepth = a.env.top().locals.length
+    const compiledIterator = iterator.toExp(a)
     const iterLocation = new Location('$iter', new ArkTypeVar(), false)
-    const iterVarLocation = new Location(iterVar, new ArkTypeVar(), false)
-    const innerEnv = this.args.a.env.push([iterLocation])
-    const compiledIterator = iterator.toExp({...this.args.a, env: innerEnv})
-    const loopEnv = innerEnv.push([iterVarLocation])
-    // The iterator returns null when it is finished. The type checker
-    // allows any value to be compared with null, so the loop variable has
-    // the type of the iterator's other results.
-    // FIXME: give the iterator the type Union<T, Null>, and narrow it.
-    const compiledIterVar = symRef(loopEnv, iterVar)
-    const localsDepth = this.args.a.env.top().locals.length
-    const loop = new ArkLoop(new ArkExp(), localsDepth + 1)
-    const compiledForBody = body.toExp({...this.args.a, env: loopEnv, outerLoop: loop})
-    const innerIndex = innerEnv.top().locals.length
-    const loopBody = new ArkLet(
-      [new ArkBoundVar(
-        iterVarLocation,
-        innerIndex,
-        new ArkCall(symRefWithSource(loopEnv, '$iter', iterator.source), [], this.source),
-      )],
+    const iterEnv = a.env.push([iterLocation])
+    const fnEnv = iterEnv.pushFrame(new Frame([new Location('$x', ArkNullTraitType, false)], []))
+    const first = new ArkFn([new ArkTypedId('$x', ArkNullTraitType)], new ArkTypeVar(), [], symRef(fnEnv, '$iter'), iterator.source)
+    first.capturedVars = fnEnv.top().captures.map((c) => symRef(iterEnv, c.name) as ArkNamedLoc)
+    const nextLocation = new Location('$next', new ArkTypeVar(), true)
+    const nextEnv = iterEnv.push([nextLocation])
+    const loop = new ArkLoop(new ArkExp(), localsDepth + 2, this.source)
+    const matchLocation = new Location('$match', new ArkTypeVar(), false)
+    const matchEnv = nextEnv.push([matchLocation])
+    const subjectRef = () => symRef(matchEnv, '$match')
+    const doneArm = new ArkMatchArm(ArkStepType, 'Done', new Set(), new ArkBreak(loop), iterator.source)
+    const yieldedArm = new ArkMatchArm(ArkStepType, 'Yielded', new Set(['value', 'next']), new ArkExp(), iterator.source)
+    const varLocation = new Location(ident.sourceString, new ArkTypeVar(), false)
+    const genLocation = new Location('$gen', new ArkTypeVar(), false)
+    const bodyEnv = matchEnv.push([varLocation, genLocation])
+    yieldedArm.body = new ArkLet(
+      [
+        new ArkBoundVar(varLocation, localsDepth + 3, new ArkVariantMember(subjectRef(), 'value', yieldedArm)),
+        new ArkBoundVar(genLocation, localsDepth + 4, new ArkVariantMember(subjectRef(), 'next', yieldedArm, iterator.source)),
+      ],
       new ArkSequence([
-        new ArkIf(
-          new ArkInvoke(compiledIterVar, 'equals', [new ArkLiteral(ArkNull())], this.source),
-          new ArkBreak(loop),
-        ),
-        compiledForBody,
+        new ArkSet(symRef(bodyEnv, '$next'), symRef(bodyEnv, '$gen')),
+        body.toExp({...a, env: bodyEnv, outerLoop: loop}),
       ]),
       this.source,
     )
-    loop.body = loopBody
-    return new ArkLet([new ArkBoundVar(
-      iterLocation,
-      localsDepth,
-      compiledIterator,
-    )], loop, this.source)
+    loop.body = new ArkLet(
+      [new ArkBoundVar(
+        matchLocation,
+        localsDepth + 2,
+        new ArkCall(symRefWithSource(nextEnv, '$next', iterator.source), [new ArkLiteral(ArkNull())], iterator.source),
+      )],
+      new ArkMatch(subjectRef(), [doneArm, yieldedArm], this.source),
+      this.source,
+    )
+    return new ArkLet(
+      [new ArkBoundVar(iterLocation, localsDepth, compiledIterator)],
+      new ArkLet([new ArkBoundVar(nextLocation, localsDepth + 1, first)], loop, this.source),
+      this.source,
+    )
   },
 
   UnaryExp_bitwise_not(_not, exp) {
@@ -1598,6 +1656,18 @@ semantics.addOperation<ArkType>('toType(a)', {
     if (basicTy instanceof ArkUnionType && args !== undefined) {
       return new ArkUnionType(new Set(args))
     }
+    if (basicTy === ArkGenAlias) {
+      // Gen<T, R> is fn(T): Step<T, R>.
+      if (args !== undefined && args.length !== 2) {
+        this.args.a.errors.push(new ArkCompilerError(
+          `Gen takes 2 type arguments, but was given ${args.length}`,
+          typeArgs.source,
+        ))
+        return ArkUnknownType
+      }
+      const [sendType, yieldType] = args ?? [new ArkTypeVar(undefined, 'T'), new ArkTypeVar(undefined, 'R')]
+      return genType(sendType, yieldType)
+    }
     if (isGeneric(basicTy)) {
       // The type arguments of a generic type that has none are inferred.
       if (args === undefined) {
@@ -1625,7 +1695,7 @@ semantics.addOperation<ArkType>('toType(a)', {
   },
 
   FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {
-    return compileFnType(withTypeParams(this.args.a, typeParams), fn, typeParams, params, typeAnnotation)
+    return compileFnType(withTypeParams(this.args.a, typeParams), fn, typeParams, params, typeAnnotation).type
   },
 })
 

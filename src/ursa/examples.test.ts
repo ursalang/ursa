@@ -61,6 +61,8 @@ import {
   // ['Conditional structures', 'rosettacode/Conditional structures'],
   ['FizzBuzz', 'rosettacode/FizzBuzz'],
   ['Generator/Exponential', 'rosettacode/Generator-Exponential'],
+  ['yield', 'test/yield'],
+  ['Generators', 'test/generators'],
   ['Hello world/Text', 'rosettacode/Hello world-Text'],
   // This program does not terminate
   // ['Integer sequence', 'rosettacode/Integer sequence'],
@@ -74,13 +76,12 @@ import {
 
 // Tests of programs that use Any, so need relaxed mode.
 // (Factorial (recurse with function argument) needs a recursive type; the
-// entries of a Map's iterator are List<Any>; yield's value is Any.)
+// entries of a Map's iterator are List<Any>.)
 const relaxedTests = [
   ['Factorial (recurse with function argument)', 'test/fac-function-argument'],
   ['Sum map (with iterator)', 'test/sum-map-iterator'],
   ['Test JSON', 'test/json'],
   ['use jslib.fs', 'test/use-jslib-fs'],
-  ['yield', 'test/yield'],
   ['Averages/Mode', 'rosettacode/Averages-Mode'],
   ['Test error on invalid method invocation', 'test/sum-map-iterator-invalid-method'],
   ['Test error on invalid property access', 'test/sum-map-iterator-invalid-property'],

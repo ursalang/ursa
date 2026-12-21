@@ -12,26 +12,30 @@ let powers = gen(m: Num): Num {
     }
 }
 
-let filtered = gen(s1: fn(): Num, s2: fn(): Num): Num {
-    var v = s1()
-    var f = s2()
+// The values of s1 that are not in s2, where both are increasing.
+let filtered = gen(s1: Step<Null, Num>, s2: Step<Null, Num>): Num {
+    var a = s1
+    var b = s2
     loop {
-        if v > f {
-            f := s2()
-            continue
-        } else if v < f {
-            yield v
+        match a {
+            Done => { return }
+            Yielded { v = value; nextV = next } => match b {
+                Done => { return }
+                Yielded { f = value; nextF = next } => if v > f {
+                    b := nextF()
+                } else {
+                    if v < f { yield v }
+                    a := nextV()
+                }
+            }
         }
-        v := s1()
     }
 }
 
-
-let squares = powers(2)
-let cubes = powers(3)
-let f = filtered(squares, cubes)
-
-// Drop first 20 items.
-for i in range(20) {f()}
-// Print next 10 items.
-for i in range(10) {print(f())}
+// Drop the first 20 values, and print the next 10.
+var i = 0
+for v in filtered(powers(2), powers(3)) {
+    if i >= 20 { print(v) }
+    i := i + 1
+    if i == 30 { break }
+}

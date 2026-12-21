@@ -5,7 +5,7 @@
 import fs from 'fs'
 import test from 'ava'
 
-import {ursaTest, ursaRelaxedTest, run} from '../testutil.js'
+import {ursaTest, run} from '../testutil.js'
 import {format} from './fmt.js'
 import version from '../version.js'
 
@@ -15,7 +15,7 @@ ursaTest('REPL: Test syntax error', undefined, [], 'test/repl-syntax-error', tru
 ursaTest('REPL: Run a loop', undefined, [], 'test/repl-loop')
 ursaTest('REPL: Compile a generator', undefined, [], 'test/repl-generator')
 ursaTest('REPL: Any is allowed by default', undefined, [], 'test/repl-relaxed')
-ursaRelaxedTest('REPL: Test values compiled in a script', 'test/yield', [], 'test/script-then-interact')
+ursaTest('REPL: Test values compiled in a script', 'test/yield', [], 'test/script-then-interact')
 
 test('eval command', async (t) => {
   const {stdout} = await run(['eval', 'print(3 + 4)'], {})

@@ -15,7 +15,7 @@ import {ArkState} from '../ark/interpreter.js'
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkMapTraitType, ArkListTraitType,
+  ArkMapTraitType, ArkListTraitType, type ArkStruct, type ArkNumberVal,
 } from '../ark/data.js'
 import {
   type ArkType, typeName, ArkAnyType, ArkStructType, ArkMemberType, ArkInstantiatedType,
@@ -221,6 +221,20 @@ testGroup('Type inference', [
   ['let f = fn(c) { var x = 0; if c {x := 1} else {"a"}; x }; f(true)', 1, ArkNumberTraitType],
   ['var n = 0; loop { if n > 2 {break} else {n := n + 1} }; n', 3, ArkNumberTraitType],
   ['let g = gen(n) { var i = 0; loop { if i == n {return null}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
+])
+
+testGroup('Generators', [
+  ['let g = gen(): Num { yield 1; yield 2 }; var t = 0; for x in g() { t := t + x }; t', 3, ArkNumberTraitType],
+  ['let g = gen(): Null { yield null; yield null }; var n = 0; for x in g() { n := n + 1 }; n', 2, ArkNumberTraitType],
+  ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { value } => value }', 1, ArkNumberTraitType],
+  ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
+  ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next(null) { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
+  ['let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => 0; Yielded { next } => { next(); match next() { Done => 0; Yielded { value } => value } } }', 2, ArkNumberTraitType],
+  ['let g = gen(): Step<Num, Num> { var t = 0; loop { t := t + (yield t) } }; match g() { Done => 0; Yielded { next } => { next(5); match next(1) { Done => 0; Yielded { value } => value } } }', 1, ArkNumberTraitType],
+  ['let g = gen() { yield "a" }; match g() { Done => ""; Yielded { value } => value }', 'a', ArkStringTraitType],
+  ['let first = fn(g: Gen<Null, Num>): Num { match g(null) { Done => 0; Yielded { value } => value } }; first(fn(x: Null): Step<Null, Num> { gen(): Num { yield 3 }() })', 3, ArkNumberTraitType],
+  ['let f = fn(g: gen(Num): Num): Step<Null, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
+  ['var t = 0; for x in [1, 2].iter() { for y in [10, 20].iter() { t := t + x * y } }; t', 90, ArkNumberTraitType],
 ])
 
 testGroup('Generic types', [
@@ -1401,7 +1415,35 @@ Line 1, col 14:
 > 1 | gen(): Num { yield "a" }
                    ^~~~~~~~~
 
-Type of \`yield' expression does not match generator return type`)
+Type of \`yield' expression Str does not match generator's yield type Num`)
+
+testCompileError('Generator returning a value', 'gen(): Num { return 1 }', `\
+Line 1, col 14:
+> 1 | gen(): Num { return 1 }
+                   ^~~~~~~~
+
+A generator may only return null`)
+
+testCompileError('Function in a generator capturing its variable', 'gen(): Num { var i = 0; let f = fn() { i }; yield f() }', `\
+Line 1, col 33:
+> 1 | gen(): Num { var i = 0; let f = fn() { i }; yield f() }
+                                      ^~~~~~~~~~
+
+A function in a generator cannot capture the generator's variable \`i'`, true)
+
+testCompileError('Gen with the wrong number of type arguments', 'let f = fn(g: Gen<Num>) { 1 }', `\
+Line 1, col 18:
+> 1 | let f = fn(g: Gen<Num>) { 1 }
+                       ^~~~~
+
+Gen takes 2 type arguments, but was given 1`)
+
+testCompileError('Resuming a generator that is sent numbers without an argument', 'let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }', `\
+Line 1, col 93:
+> 1 | let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }
+                                                                                                  ^~~~~~
+
+Function with 1 parameters passed 0 arguments`)
 
 testCompileError('Function body type mismatch', 'fn(): Num { "a" }', `\
 Line 1, col 1:
@@ -1508,7 +1550,8 @@ Line 1, col 47:
 
 Foo is not an enum`)
 
-test('Calling a generator with an argument is a run-time error', async (t) => {
-  const exp = compile('let g = gen() { yield 1 }; let i = g(); i(3)')
-  await t.throwsAsync(new ArkState(expToInsts(exp).first).run(), {message: /No argument allowed to initial generator invocation/})
+test('A step of a generator can be resumed more than once', async (t) => {
+  const exp = compile('let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => g(); Yielded { next } => { next(); next() } }')
+  const step = await new ArkState(expToInsts(exp).first).run() as ArkStruct
+  t.is((step.get('value') as ArkNumberVal).val, 2)
 })

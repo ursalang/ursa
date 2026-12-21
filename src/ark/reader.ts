@@ -158,7 +158,10 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
         }
         case 'fn':
         case 'gen': {
-          if (value.length !== 4 || !(value[1] instanceof Array) || typeof value[2] !== 'string') {
+          // A generator may also give the type it is sent, which is
+          // otherwise Null.
+          if (!(value.length === 4 || (value[0] === 'gen' && value.length === 5 && typeof value[4] === 'string'))
+            || !(value[1] instanceof Array) || typeof value[2] !== 'string') {
             throw new ArkCompilerError(`Invalid '${value[0]}'`)
           }
           const params = value[1].map(
@@ -171,12 +174,10 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           )
           checkParamList(params.map((p) => p.name))
           const innerEnv = env.pushFrame(new Frame(params, []))
-          const fn = new (value[0] === 'fn' ? ArkFn : ArkGenerator)(
-            params,
-            getType(value[2]),
-            [],
-            new ArkExp(),
-          )
+          // A generator's type is that of the values it yields.
+          const fn = value[0] === 'fn'
+            ? new ArkFn(params, getType(value[2]), [], new ArkExp())
+            : new ArkGenerator(params, getType(value[2]), getType((value[4] as string | undefined) ?? 'Null'), [], new ArkExp())
           fn.body = doCompile(innerEnv, value[3], fn, outerLoop)
           fn.capturedVars = innerEnv.top().captures.map((c) => symRef(env, c.name) as ArkNamedLoc)
           return fn

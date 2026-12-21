@@ -9,7 +9,7 @@ import {
 import {
   ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
-  ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType,
+  ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkGenAlias,
 } from './type.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
@@ -41,20 +41,20 @@ export abstract class ArkAbstractStructBase extends ArkVal {
 
 export abstract class ArkCallable extends ArkVal {
   constructor(
-    isGenerator: boolean,
     public params: ArkTypedId[] | undefined,
     public returnType: ArkType,
   ) {
     super()
-    this.type = new ArkFnType(isGenerator, this.params, this.returnType)
+    this.type = new ArkFnType(this.params, this.returnType)
   }
 }
 
+// The `next` of a generator's `Step.Yielded`: the state of the generator
+// where it yielded. The state is never changed, so the continuation can be
+// resumed any number of times; each resumption runs a copy of it.
 export class ArkContinuation extends ArkCallable {
-  public done = false
-
   constructor(public state: ArkState) {
-    super(false, [new ArkTypedId('x', ArkAnyType)], ArkAnyType) // FIXME: correct type
+    super([new ArkTypedId('x', ArkAnyType)], ArkAnyType)
   }
 }
 
@@ -66,7 +66,7 @@ export class NativeFn<T extends ArkVal[]> extends ArkCallable {
     returnType: ArkType,
     innerBody: (...args: [...T]) => ArkVal | Operation<ArkVal>,
   ) {
-    super(false, params, returnType)
+    super(params, returnType)
     if (isGeneratorFunction(innerBody)) {
       this.body = innerBody as (...args: [...T]) => Operation<ArkVal>
     } else {
@@ -75,7 +75,7 @@ export class NativeFn<T extends ArkVal[]> extends ArkCallable {
         return innerBody(...args)
       } as (...args: [...T]) => Operation<ArkVal>
     }
-    this.type = new ArkFnType(false, params, returnType)
+    this.type = new ArkFnType(params, returnType)
   }
 }
 
@@ -125,7 +125,7 @@ export class ArkNullVal extends ArkConcreteVal<null> {
 
 export const ArkBooleanTraitType = new ArkTraitType('Bool', new Map(), new Set([ArkStructTraitType]))
 ArkBooleanTraitType.methods = new Map([
-  ['not', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
+  ['not', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
 ])
 
 export class ArkBooleanVal extends ArkConcreteVal<boolean> {
@@ -133,8 +133,8 @@ export class ArkBooleanVal extends ArkConcreteVal<boolean> {
 }
 
 ArkStructTraitType.methods = new Map([
-  ['equals', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['notEquals', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['equals', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['notEquals', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
 ])
 
 // Avoid forward reference to ArkBooleanTrait
@@ -174,33 +174,32 @@ export const ArkStringTraitType = new ArkTraitType('Str', new Map(), new Set([Ar
 export const ArkNumberTraitType = new ArkTraitType('Num')
 
 ArkStringTraitType.methods = new Map([
-  ['len', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
+  ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
 ])
 
 ArkNumberTraitType.methods = new Map([
-  ['toString', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
-  ['pos', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['neg', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseNot', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['lt', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['leq', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['gt', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['geq', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['add', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['add', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['sub', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['mul', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['div', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['mod', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['exp', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseAnd', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseOr', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseXor', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftLeft', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftRight', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftRightArith', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['toString', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
+  ['pos', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['neg', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['bitwiseNot', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['lt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['leq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['gt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['geq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['sub', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['mul', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['div', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['mod', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['exp', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['bitwiseAnd', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['bitwiseOr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['bitwiseXor', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['shiftLeft', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['shiftRight', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ['shiftRightArith', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
 ])
 ArkNumberTraitType.superTraits = new Set([ArkStructTraitType])
 
@@ -247,16 +246,7 @@ export class ArkStringVal extends ArkConcreteVal<string> {
       [
         ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkStringVal) => ArkNumber(thisVal.val.length))],
         ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, index: ArkNumberVal) => ArkString(thisVal.val[index.val]))],
-        ['iter', new NativeFn([], ArkStringTraitType, (thisVal: ArkStringVal) => {
-          const str = thisVal.val
-          const generator = (function* stringGenerator() {
-            for (const elem of str) {
-              yield ArkString(elem)
-            }
-            return ArkNull()
-          }())
-          return new NativeFn([], ArkStringTraitType, () => generator.next().value)
-        })],
+        ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkStringVal) => stepsOf([...thisVal.val].map((c) => ArkString(c))))],
       ],
     )
   }
@@ -312,22 +302,14 @@ export class ArkOperation extends ArkVal {
 
 export abstract class ArkClosure extends ArkCallable {
   constructor(
-    isGenerator: boolean,
     params: ArkTypedId[],
     returnType: ArkType,
     public captures: ArkRef[],
   ) {
-    super(isGenerator, params, returnType)
+    super(params, returnType)
   }
 
   abstract call(locals: ArkRef[]): Promise<ArkVal>
-}
-
-// ts-unused-exports:disable-next-line
-export abstract class ArkGeneratorClosure extends ArkClosure {
-  constructor(params: ArkTypedId[], returnType: ArkType, public captures: ArkRef[]) {
-    super(true, params, returnType, captures)
-  }
 }
 
 export class NativeOperation extends ArkCallable {
@@ -336,7 +318,7 @@ export class NativeOperation extends ArkCallable {
     returnType: ArkType,
     public body: (...args: ArkVal[]) => Operation<ArkVal>,
   ) {
-    super(false, params, returnType)
+    super(params, returnType)
   }
 }
 
@@ -349,7 +331,7 @@ export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
     returnType: ArkType,
     innerBody: (...args: [...T]) => Promise<ArkVal>,
   ) {
-    super(false, params, returnType)
+    super(params, returnType)
     this.body = (...args: [...T]) => call(() => innerBody(...args))
   }
 }
@@ -452,16 +434,15 @@ export class NativeStruct extends ArkAbstractStructBase {
 const ListElemType = new ArkTypeVar(undefined, 'T')
 export const ArkListTraitType = new ArkTraitType('List', new Map(), new Set(), [ListElemType])
 ArkListTraitType.methods = new Map([
-  ['len', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
-  ['set', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
-  ['push', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
-  ['pop', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
-  ['slice', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ListElemType)))],
-  ['sorted', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
+  ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
+  ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
+  ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
+  ['pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
+  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
+  ['sorted', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
-  ['join', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType))],
+  ['join', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType))],
 ])
 ArkListTraitType.superTraits = new Set([ArkStructTraitType])
 
@@ -495,16 +476,7 @@ export class ArkList extends ArkStructBase {
           to instanceof ArkNumberVal ? to.val : undefined,
         ),
       ))],
-      ['iter', new NativeFn([], new ArkFnType(true, undefined, ArkAnyType), (thisVal: ArkList) => {
-        const list = thisVal.list
-        const generator = (function* listGenerator() {
-          for (const elem of list) {
-            yield elem
-          }
-          return ArkNull()
-        }())
-        return new NativeFn([], ArkAnyType, () => generator.next().value)
-      })],
+      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkList) => stepsOf(thisVal.list))],
       ['sorted', new NativeFn([], ArkListTraitType, (thisVal: ArkList) => new ArkList(thisVal.list.map(toJs).toSorted().map((v) => fromJs(v))))],
       // FIXME: This should only work for List<Str>
       ['join', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkList, sep: ArkStringVal) => ArkString(thisVal.list.map(toJs).join(sep.val)))],
@@ -521,7 +493,7 @@ export class ArkList extends ArkStructBase {
 ArkStringVal.addMethods([
   ['split', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType, (thisVal: ArkStringVal, sep: ArkStringVal) => new ArkList(thisVal.val.split(sep.val).map((s) => ArkString(s))))],
 ])
-ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType]))))
+ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType]))))
 
 // The type parameters of Map: the types of its keys and values.
 const MapKeyType = new ArkTypeVar(undefined, 'K')
@@ -530,18 +502,13 @@ export const ArkMapTraitType = new ArkTraitType('Map', new Map(), new Set(), [Ma
 ArkMapTraitType.methods = new Map([
   // FIXME: `get' returns null for a missing key, so its type should be
   // Union<V, Null>.
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], MapValueType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], MapValueType))],
   ['set', new ArkMethodType(new ArkFnType(
-    false,
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType), new ArkTypedId('val', MapValueType)],
     ArkSelfType,
   ))],
-  ['delete', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkSelfType))],
-  ['has', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkBooleanTraitType))],
-  // FIXME: the entries are [key, value] pairs, which need tuple types.
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, new ArkInstantiatedType(ArkListTraitType, [ArkAnyType]))))],
-  ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, MapKeyType)))],
-  ['values', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, MapValueType)))],
+  ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkSelfType))],
+  ['has', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkBooleanTraitType))],
 ])
 ArkMapTraitType.superTraits = new Set([ArkStructTraitType])
 
@@ -564,36 +531,9 @@ export class ArkMap extends ArkStructBase {
         return thisVal
       })],
       ['has', new NativeFn([new ArkTypedId('index', ArkAnyType)], ArkBooleanTraitType, (thisVal: ArkMap, index: ArkVal) => ArkBoolean(thisVal.map.has(index)))],
-      ['iter', new NativeFn([new ArkTypedId('self', ArkSelfType)], new ArkFnType(false, undefined, ArkAnyType), (thisVal: ArkMap) => {
-        const map = thisVal.map
-        const generator = (function* mapEntriesGenerator() {
-          for (const [key, value] of map.entries()) {
-            yield new ArkList([key, value])
-          }
-          return ArkNull()
-        }())
-        return new NativeFn([], ArkAnyType, () => generator.next().value)
-      })],
-      ['keys', new NativeFn([], new ArkFnType(true, undefined, ArkAnyType), (thisVal: ArkMap) => {
-        const map = thisVal.map
-        const generator = (function* mapKeysGenerator() {
-          for (const key of map.keys()) {
-            yield key
-          }
-          return ArkNull()
-        }())
-        return new NativeFn([], ArkAnyType, () => generator.next().value)
-      })],
-      ['values', new NativeFn([], new ArkFnType(true, undefined, ArkAnyType), (thisVal: ArkMap) => {
-        const map = thisVal.map
-        const generator = (function* mapValuesGenerator() {
-          for (const value of map.values()) {
-            yield value
-          }
-          return ArkNull()
-        }())
-        return new NativeFn([], ArkAnyType, () => generator.next().value)
-      })],
+      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.entries()].map(([k, v]) => new ArkList([k, v]))))],
+      ['keys', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.keys()]))],
+      ['values', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.values()]))],
     ])
   }
 
@@ -644,9 +584,9 @@ const [ArkOptionType, ArkOptionDescriptor] = makeEnum('Option', [OptionValueType
   ['None', undefined],
 ])
 addEnumMethods(ArkOptionType, ArkOptionDescriptor, [
-  ['isSome', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.Some'))],
-  ['isNone', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.None'))],
-  ['unwrapOr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Option.Some') ? (self as ArkStruct).get('value') : d)],
+  ['isSome', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.Some'))],
+  ['isNone', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.None'))],
+  ['unwrapOr', new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Option.Some') ? (self as ArkStruct).get('value') : d)],
 ])
 
 // Result<T, E>: the result of an operation that may fail.
@@ -657,10 +597,88 @@ const [ArkResultType, ArkResultDescriptor] = makeEnum('Result', [ResultValueType
   ['Err', [['error', ResultErrorType]]],
 ])
 addEnumMethods(ArkResultType, ArkResultDescriptor, [
-  ['isOk', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Ok'))],
-  ['isErr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Err'))],
-  ['unwrapOr', new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', ResultValueType)], ResultValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Result.Ok') ? (self as ArkStruct).get('value') : d)],
+  ['isOk', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Ok'))],
+  ['isErr', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Err'))],
+  ['unwrapOr', new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', ResultValueType)], ResultValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Result.Ok') ? (self as ArkStruct).get('value') : d)],
 ])
+
+// Step<T, R>: the result of running a generator until it yields or ends.
+// `Yielded` gives the value yielded, and `next`, which resumes the generator
+// with the value of the `yield` expression, of type T.
+const StepSendType = new ArkTypeVar(undefined, 'T')
+const StepYieldType = new ArkTypeVar(undefined, 'R')
+const [ArkStepType, ArkStepDescriptor] = makeEnum('Step', [StepSendType, StepYieldType], [
+  ['Done', undefined],
+  ['Yielded', [['value', StepYieldType], ['next', ArkUnknownType]]],
+])
+export {ArkStepType}
+
+// The type Step<T, R>.
+export function stepType(sendType: ArkType, yieldType: ArkType): ArkInstantiatedType {
+  return new ArkInstantiatedType(ArkStepType, [sendType, yieldType])
+}
+
+// The type Gen<T, R>, that is, fn(T): Step<T, R>.
+export function genType(sendType: ArkType, yieldType: ArkType): ArkFnType {
+  return new ArkFnType([new ArkTypedId('x', sendType)], stepType(sendType, yieldType))
+}
+
+ArkStepType.variants.get('Yielded')!.members.get('next')!.type = genType(StepSendType, StepYieldType)
+
+// The value Step.Done.
+export function ArkDone(): ArkVal {
+  return ArkStepDescriptor.members.get('Done')!
+}
+
+// The value Step.Yielded {value; next}.
+export function ArkYielded(value: ArkVal, next: ArkCallable): ArkVal {
+  return new ArkStruct(
+    ArkStepDescriptor.variantDescriptors.get('Yielded')!,
+    new Map([['value', value], ['next', next]]),
+  )
+}
+
+// The steps of an iterator over a list of values, from index `i`. The
+// iterator is immutable, so any step can be resumed again.
+function stepsOf(items: ArkVal[], i = 0): ArkVal {
+  if (i >= items.length) {
+    return ArkDone()
+  }
+  return ArkYielded(items[i], new NativeFn([new ArkTypedId('x', ArkNullTraitType)], ArkAnyType, () => stepsOf(items, i + 1)))
+}
+
+// The state of a compiled generator, and the function that runs it: see
+// flatToJs.
+type GenState = {pc: number, m: Record<string, ArkVal>, l: ArkVal[]}
+type GenStep = (s: GenState, x: ArkVal) => Operation<[ArkVal] | undefined>
+
+// Run a copy of a generator's state, and give the resulting Step.
+export function* genRun(step: GenStep, state: GenState, x: ArkVal): Operation<ArkVal> {
+  const s = {pc: state.pc, m: {...state.m}, l: [...state.l]}
+  const result = yield* step(s, x)
+  if (result === undefined) {
+    return ArkDone()
+  }
+  return ArkYielded(result[0], new NativeFn(
+    [new ArkTypedId('x', ArkAnyType)],
+    ArkAnyType,
+    function* resume(y?: ArkVal) {
+      return yield* genRun(step, s, y ?? ArkNull())
+    },
+  ))
+}
+
+// The type of an `iter`-like method, returning Step<Null, R>.
+function iterMethodType(yieldType: ArkType): ArkMethodType {
+  return new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], stepType(ArkNullTraitType, yieldType)))
+}
+
+ArkStringTraitType.methods.set('iter', iterMethodType(ArkStringTraitType))
+ArkListTraitType.methods.set('iter', iterMethodType(ListElemType))
+// FIXME: the entries are [key, value] pairs, which need tuple types.
+ArkMapTraitType.methods.set('iter', iterMethodType(new ArkInstantiatedType(ArkListTraitType, [ArkAnyType])))
+ArkMapTraitType.methods.set('keys', iterMethodType(MapKeyType))
+ArkMapTraitType.methods.set('values', iterMethodType(MapValueType))
 
 // The values that a directory holds: a file, with its contents, or a
 // subdirectory, with its entries.
@@ -678,20 +696,19 @@ export {ArkDirValueDescriptor}
 // Union<Str, Null>.
 export const ArkDirTraitType = new ArkTraitType('Dir', new Map(), new Set([ArkStructTraitType]))
 ArkDirTraitType.methods = new Map([
-  ['get', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType))],
-  ['dir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType))],
+  ['dir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
-    false,
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
     ArkSelfType,
   ))],
-  ['mkdir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
-  ['delete', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
-  ['has', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
-  ['isDir', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
-  ['keys', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
-  ['iter', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], new ArkFnType(true, undefined, ArkStringTraitType)))],
-  ['toMap', new ArkMethodType(new ArkFnType(false, [new ArkTypedId('self', ArkSelfType)], DirMapType))],
+  ['mkdir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
+  ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['has', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['isDir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['toMap', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], DirMapType))],
+  ['keys', iterMethodType(ArkStringTraitType)],
+  ['iter', iterMethodType(ArkStringTraitType)],
 ])
 
 // Convert a DirValue to a ValueTree that can be stored in the file system.
@@ -739,15 +756,7 @@ export class ArkDir extends ArkStructBase {
   static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
 
   static {
-    const keys = new NativeFn([], new ArkFnType(true, undefined, ArkStringTraitType), (thisVal: ArkDir) => {
-      const generator = (function* dirKeysGenerator() {
-        for (const key of thisVal.dir.keys()) {
-          yield ArkString(key)
-        }
-        return ArkNull()
-      }())
-      return new NativeFn([], ArkStringTraitType, () => generator.next().value)
-    })
+    const keys = new NativeFn([], ArkAnyType, (thisVal: ArkDir) => stepsOf([...thisVal.dir.keys()].map((k) => ArkString(k))))
     ArkDir.addMethods([
       ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkDir, name: ArkStringVal) => {
         const contents = thisVal.dir.getFile(name.val)
@@ -827,6 +836,7 @@ export const globals = new Map<string, ArkVal>([
   ['$DirValue', ArkDirValueDescriptor],
   ['$Option', ArkOptionDescriptor],
   ['$Result', ArkResultDescriptor],
+  ['$Step', ArkStepDescriptor],
 
   // Ursa's prelude (see also prelude.ursa).
   ['version', ArkString(programVersion)],
@@ -849,7 +859,7 @@ export const globals = new Map<string, ArkVal>([
     return ArkNull()
   })],
   ['action', new NativeFn(
-    [new ArkTypedId('resolve', new ArkFnType(false, undefined, ArkAnyType)), new ArkTypedId('reject', new ArkFnType(false, undefined, ArkAnyType))],
+    [new ArkTypedId('resolve', new ArkFnType(undefined, ArkAnyType)), new ArkTypedId('reject', new ArkFnType(undefined, ArkAnyType))],
     ArkAnyType,
     function* gen(fn) {
       const result = yield* action(
@@ -957,6 +967,14 @@ export function toJs(val: ArkVal): unknown {
       const locals = args.map((arg) => new ArkRef(fromJs(arg)))
       return val.call(locals)
     }
+  } else if (val instanceof ArkContinuation) {
+    return async (x?: unknown) => {
+      const yieldInst = val.state.inst!
+      const state = val.state.resumeFrom()
+      state.frame.memory.set(yieldInst.id, fromJs(x))
+      state.inst = yieldInst.next
+      return toJs(await state.run())
+    }
   } else if (val instanceof NativeFn || val instanceof NativeAsyncFn) {
     return async (...args: unknown[]) => toJs(
       await run(() => val.body(...args.map((arg) => fromJs(arg)))),
@@ -980,7 +998,10 @@ export const globalTypes = new Map<string, ArkType>([
   ['DirValue', ArkDirValueType],
   ['Option', ArkOptionType],
   ['Result', ArkResultType],
-  ['Fn', new ArkFnType(false, undefined, ArkAnyType)],
+  ['Step', ArkStepType],
+  // Gen<T, R> stands for fn(T): Step<T, R>; see the compiler.
+  ['Gen', ArkGenAlias],
+  ['Fn', new ArkFnType(undefined, ArkAnyType)],
 
   // TODO: implement union types.
   ['Union', new ArkUnionType(new Set())],

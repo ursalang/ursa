@@ -20,14 +20,14 @@ import prettier from '@prettier/sync'
 
 import {
   expToInsts, type ArkInsts, type ArkInst, ArkAwaitInst,
-  ArkBlockCloseInst, ArkBlockOpenInst, ArkIfBlockOpenInst, ArkLoopBlockOpenInst,
+  ArkBlockCloseInst, ArkBlockOpenInst, ArkIfBlockOpenInst, ArkLoopBlockOpenInst, ArkLoopBlockCloseInst,
   ArkBreakInst, ArkCallInst, ArkInvokeInst, ArkContinueInst,
   ArkElseBlockInst, ArkElseBlockCloseInst, ArkFnBlockOpenInst, ArkFnBlockCloseInst,
   ArkGeneratorBlockOpenInst, ArkLetCopyInst,
   ArkLaunchBlockOpenInst, ArkLaunchBlockCloseInst, ArkLetBlockOpenInst,
   ArkLocalInst, ArkCaptureInst, ArkListLiteralInst, ArkLiteralInst, ArkMapLiteralInst,
   ArkStructLiteralInst, ArkStructDeclInst, ArkEnumDeclInst, ArkIsVariantInst, ArkErrorInst, ArkImplInst, ArkPropertyInst, ArkReturnInst, ArkYieldInst,
-  ArkSetNamedLocInst, ArkSetPropertyInst, ArkGlobalInst,
+  ArkSetNamedLocInst, ArkSetLocalInst, ArkSetCaptureInst, ArkSetPropertyInst, ArkGlobalInst,
 } from '../flatten.js'
 import {
   jsGlobals, ArkBoolean, ArkBooleanVal, ArkList, ArkMap, ArkNull,
@@ -36,12 +36,13 @@ import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
+  genRun,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
   ArkStructType,
 } from '../type.js'
-import {type ArkExp} from '../code.js'
+import {type ArkExp, ArkLocal, ArkCapture} from '../code.js'
 import {ArkNativeError} from '../error.js'
 import {debug} from '../util.js'
 import {
@@ -144,6 +145,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkUnionType,
   ArkVal,
   NativeFn,
+  genRun,
   jsGlobals,
 }
 
@@ -173,9 +175,125 @@ function sourceLocToLineAndCol(sourceLoc?: Interval): [number | null, number | n
   return [line, col]
 }
 
+// The context in which code is generated: the top level, the body of a
+// function or generator, or a `launch' block, which runs in the frame of
+// the code around it.
+type CodeContext = {
+  kind: 'top' | 'fn' | 'gen' | 'launch'
+  // The JavaScript that ends the function's code.
+  close?: string
+  // The JavaScript for the function's captures that are locals of a
+  // generator, by index.
+  captures?: Map<number, string>
+}
+
+// Generators are compiled to state machines, so that their state can be
+// copied, and each `Step.Yielded`'s `next' can be resumed any number of
+// times. A generator's state, `$s', holds its program counter (`pc'), its
+// temporaries (`m'), and its locals (`l'). The body is a function that runs
+// the generator from `$s.pc' with the value `$x' of the `yield' it resumes,
+// until it yields, returning `[value]', or ends, returning undefined.
+// Control flow in the body is compiled to jumps between the cases of a
+// `switch' on `$s.pc'. See genRun.
+
 export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithSourceMap {
   function instsToJs(insts: ArkInsts): SourceNode {
     let env = new Environment()
+    const contexts: CodeContext[] = [{kind: 'top'}]
+    // The context whose frame holds the temporaries and locals.
+    function frameContext(): CodeContext {
+      return contexts.findLast((c) => c.kind !== 'launch')!
+    }
+
+    // Whether temporaries and locals are those of a generator.
+    function inGen(): boolean {
+      return frameContext().kind === 'gen'
+    }
+
+    function capture(index: number, name: string): string {
+      return frameContext().captures?.get(index) ?? jsMangle(name)
+    }
+
+    // Whether control flow is compiled to jumps.
+    function lowered(): boolean {
+      return contexts.at(-1)!.kind === 'gen'
+    }
+
+    // Program counters: 0 is the start of a generator; `label(inst)' is
+    // the point just after `inst'.
+    let nextLabel = 1
+    const labels = new Map<ArkInst, number>()
+    function label(inst: ArkInst): number {
+      let l = labels.get(inst)
+      if (l === undefined) {
+        l = nextLabel
+        nextLabel += 1
+        labels.set(inst, l)
+      }
+      return l
+    }
+
+    function jump(inst: ArkInst): string {
+      return `$s.pc = ${label(inst)}; continue\n`
+    }
+
+    function here(inst: ArkInst): string {
+      return `case ${label(inst)}:\n`
+    }
+
+    function ref(id: symbol): string {
+      return inGen() ? `$m.${id.description}` : id.description!
+    }
+
+    function def(id: symbol, valueJs: string): string {
+      assert(valueJs !== undefined, 'valueJs is undefined')
+      return inGen() ? `${ref(id)} = ${valueJs}\n` : letAssign(id, valueJs)
+    }
+
+    function set(id: symbol, valueJs: string): string {
+      return `${ref(id)} = ${valueJs}\n`
+    }
+
+    // Open the code of a function or generator, whose value is assigned to
+    // `inst.matchingClose.id'. A function made in a generator captures the
+    // generator's locals in the array that holds them while the generator
+    // runs (until it yields).
+    let nextLocalsName = 0
+    function openFn(inst: ArkFnBlockOpenInst, kind: 'fn' | 'gen', head: string): string {
+      let start = ''
+      let end = ''
+      const parent = frameContext()
+      const captures = new Map<number, string>()
+      const localsName = `$gl${nextLocalsName}`
+      nextLocalsName += 1
+      for (const [i, v] of inst.capturedVars.entries()) {
+        if (v instanceof ArkLocal && parent.kind === 'gen') {
+          captures.set(i, `${localsName}[${v.index}]`)
+        } else if (v instanceof ArkCapture && parent.captures?.has(v.index)) {
+          captures.set(i, parent.captures.get(v.index)!)
+        }
+      }
+      if (parent.kind === 'gen' && inst.capturedVars.some((v) => v instanceof ArkLocal)) {
+        start = `((${localsName}) => `
+        end = ')($l)'
+      }
+      const paramList = inst.params.map((p) => jsMangle(p.name)).join(', ')
+      const fn = `new NativeFn([${inst.params.map((p) => `new ArkTypedId('${p.name}', ${typeToJs(p.type)})`).join(', ')}], ${typeToJs(inst.returnType)}, function* (${paramList}) {\n`
+      const code = def(inst.matchingClose.id, `${start}${fn}${head}`)
+      const close = kind === 'gen'
+        ? `default:\nthrow new Error('invalid generator state')\n}\n}, {pc: 0, m: {}, l: [${paramList}]}, ArkNull())\n})${end}\n`
+        : `})${end}\n`
+      contexts.push({kind, close, captures})
+      env = env.pushFrame(
+        new Frame(
+          inst.params.map((p) => new Location(p.name, p.type, false)),
+          [],
+          inst.name,
+        ),
+      )
+      return code
+    }
+
     function valToJs(val: ArkVal): string {
       if (val instanceof ArkNullVal) {
         return 'ArkNull()'
@@ -196,136 +314,146 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return new SourceNode(line, col, file, stmt, env.top().fnName)
       }
       if (inst instanceof ArkGlobalInst) {
-        return sourceNode(letAssign(inst.id, `jsGlobals.get('${inst.name}')`))
+        return sourceNode(def(inst.id, `jsGlobals.get('${inst.name}')`))
       } else if (inst instanceof ArkLiteralInst) {
-        return sourceNode(letAssign(inst.id, valToJs(inst.val)))
+        return sourceNode(def(inst.id, valToJs(inst.val)))
       } else if (inst instanceof ArkLaunchBlockCloseInst) {
-        return sourceNode([
-          `return ${inst.blockId.description!}\n`,
-          '})\n',
-        ])
+        const code = `return ${ref(inst.blockId)}\n})\n`
+        contexts.pop()
+        return sourceNode(code)
       } else if (inst instanceof ArkFnBlockCloseInst) {
         env = env.popFrame()
-        if (inst.matchingOpen instanceof ArkGeneratorBlockOpenInst) {
-          return sourceNode(['}()\nreturn new NativeFn([new ArkTypedId(\'x\', ArkVal)], ArkVal, (x) => {\nconst {value, done} = gen.next(x)\nreturn done ? ArkNull() : value\n})\n})\n'])
-        }
-        return sourceNode(['})\n'])
+        return sourceNode(contexts.pop()!.close!)
       } else if (inst instanceof ArkIfBlockOpenInst) {
-        return sourceNode([letAssign(inst.matchingClose.id, 'ArkNull()'), `if (${inst.condId.description} !== ArkBoolean(false)) {\n`])
+        if (lowered()) {
+          return sourceNode([set(inst.matchingClose.id, 'ArkNull()'), `if (${ref(inst.condId)} === ArkBoolean(false)) {\n`, jump(inst.matchingClose), '}\n'])
+        }
+        return sourceNode([def(inst.matchingClose.id, 'ArkNull()'), `if (${ref(inst.condId)} !== ArkBoolean(false)) {\n`])
       } else if (inst instanceof ArkElseBlockInst) {
-        return sourceNode([`${assign(inst.ifBlockId.description!, inst.id.description!)}\n`, '} else {\n'])
+        if (lowered()) {
+          return sourceNode([set(inst.id, ref(inst.ifBlockId)), jump(inst.matchingClose), here(inst)])
+        }
+        return sourceNode([set(inst.id, ref(inst.ifBlockId)), '} else {\n'])
       } else if (inst instanceof ArkElseBlockCloseInst) {
-        return sourceNode([`${assign(inst.blockId.description!, inst.matchingOpen.id.description!)}\n`, '}\n'])
+        if (lowered()) {
+          return sourceNode([set(inst.matchingOpen.id, ref(inst.blockId)), here(inst)])
+        }
+        return sourceNode([set(inst.matchingOpen.id, ref(inst.blockId)), '}\n'])
+      } else if (inst instanceof ArkLoopBlockCloseInst && lowered()) {
+        return sourceNode([jump(inst.matchingOpen), here(inst)])
       } else if (inst instanceof ArkBlockCloseInst) {
         // Also covers ArkLoopBlockCloseInst.
-        return sourceNode([`${assign(inst.blockId.description!, inst.id.description!)}\n`, '}\n'])
+        if (lowered()) {
+          return sourceNode([set(inst.id, ref(inst.blockId)), here(inst)])
+        }
+        return sourceNode([set(inst.id, ref(inst.blockId)), '}\n'])
       } else if (inst instanceof ArkLoopBlockOpenInst) {
-        return sourceNode([letAssign(inst.matchingClose.id, 'ArkNull()'), 'for (;;) {\n'])
+        if (lowered()) {
+          return sourceNode([set(inst.matchingClose.id, 'ArkNull()'), here(inst)])
+        }
+        return sourceNode([def(inst.matchingClose.id, 'ArkNull()'), 'for (;;) {\n'])
       } else if (inst instanceof ArkLaunchBlockOpenInst) {
-        return sourceNode([letAssign(inst.matchingClose.id, 'yield* spawn(function* () {')])
+        const code = def(inst.matchingClose.id, 'yield* spawn(function* () {')
+        contexts.push({kind: 'launch'})
+        return sourceNode(code)
       } else if (inst instanceof ArkGeneratorBlockOpenInst) {
-        env = env.pushFrame(
-          new Frame(
-            inst.params.map((p) => new Location(p.name, p.type, false)),
-            [],
-            inst.name,
-          ),
-        )
-        return sourceNode([
-          letAssign(inst.matchingClose.id, `new NativeFn([${inst.params.map((p) => `new ArkTypedId('${p.name}', ${typeToJs(p.type)})`).join(', ')}], ${typeToJs(inst.returnType)}, function (${inst.params.map((p) => jsMangle(p.name)).join(', ')}) {\nconst gen = function* () {`),
-        ])
+        return sourceNode(openFn(inst, 'gen', 'return yield* genRun(function* ($s, $x) {\nconst $m = $s.m, $l = $s.l\nfor (;;) switch ($s.pc) {\ncase 0:\n'))
       } else if (inst instanceof ArkFnBlockOpenInst) {
-        env = env.pushFrame(
-          new Frame(
-            inst.params.map((p) => new Location(p.name, p.type, false)),
-            [],
-            inst.name,
-          ),
-        )
-        return sourceNode([
-          letAssign(inst.matchingClose.id, `new NativeFn([${inst.params.map((p) => `new ArkTypedId('${p.name}', ${typeToJs(p.type)})`).join(', ')}], ${typeToJs(inst.returnType)}, function* (${inst.params.map((p) => jsMangle(p.name)).join(', ')}) {`),
-        ])
+        return sourceNode(openFn(inst, 'fn', ''))
       } else if (inst instanceof ArkLetBlockOpenInst) {
+        if (inGen()) {
+          return sourceNode(lowered() ? '' : '{\n')
+        }
         return sourceNode([
           `let ${inst.matchingClose.id.description!}\n`,
           '{\n',
           ...inst.vars.map((v) => `let ${jsMangle(v.name)} = ArkUndefined()\n`),
         ])
       } else if (inst instanceof ArkBlockOpenInst) {
+        if (inGen()) {
+          return sourceNode(lowered() ? '' : '{\n')
+        }
         return sourceNode([`let ${inst.matchingClose.id.description!}\n`, '{\n'])
       } else if (inst instanceof ArkAwaitInst) {
-        return sourceNode(letAssign(inst.id, `yield* ${inst.argId.description}`))
+        return sourceNode(def(inst.id, `yield* ${ref(inst.argId)}`))
       } else if (inst instanceof ArkBreakInst) {
-        return sourceNode([`${assign(inst.argId.description!, inst.loopInst.matchingClose.id.description!)}\n`, 'break\n'])
+        if (lowered()) {
+          return sourceNode([set(inst.loopInst.matchingClose.id, ref(inst.argId)), jump(inst.loopInst.matchingClose)])
+        }
+        return sourceNode([set(inst.loopInst.matchingClose.id, ref(inst.argId)), 'break\n'])
       } else if (inst instanceof ArkContinueInst) {
-        return sourceNode('continue\n')
+        return sourceNode(lowered() ? jump(inst.loopInst) : 'continue\n')
       } else if (inst instanceof ArkYieldInst) {
-        return sourceNode(letAssign(inst.id, `yield ${inst.argId.description}`))
+        return sourceNode([`$s.pc = ${label(inst)}\n`, `return [${ref(inst.argId)}]\n`, here(inst), set(inst.id, '$x')])
       } else if (inst instanceof ArkReturnInst) {
-        return sourceNode(`return ${inst.argId.description}\n`)
+        return sourceNode(inGen() ? 'return undefined\n' : `return ${ref(inst.argId)}\n`)
       } else if (inst instanceof ArkLetCopyInst) {
-        return sourceNode(letAssign(inst.id, inst.argId.description!))
+        return sourceNode(def(inst.id, ref(inst.argId)))
       } else if (inst instanceof ArkCallInst) {
-        return sourceNode(letAssign(inst.id, `yield* ${inst.fnId.description}.body(${inst.argIds.map((id) => id.description).join(', ')})`))
+        return sourceNode(def(inst.id, `yield* ${ref(inst.fnId)}.body(${inst.argIds.map(ref).join(', ')})`))
       } else if (inst instanceof ArkInvokeInst) {
-        return sourceNode(letAssign(inst.id, `yield* ${inst.objId.description}.getMethod('${inst.prop}').body(${inst.objId.description}, ${inst.argIds.map((id) => id.description).join(', ')})`))
+        return sourceNode(def(inst.id, `yield* ${ref(inst.objId)}.getMethod('${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`))
+      } else if (inst instanceof ArkSetLocalInst && inGen()) {
+        return sourceNode([`$l[${inst.lexpIndex}] = ${ref(inst.valId)}\n`, def(inst.id, ref(inst.valId))])
+      } else if (inst instanceof ArkSetCaptureInst) {
+        return sourceNode(def(inst.id, `${capture(inst.lexpIndex, inst.lexpId.description!)} = ${ref(inst.valId)}`))
       } else if (inst instanceof ArkSetNamedLocInst) {
-        return sourceNode(letAssign(inst.id, `${jsMangle(inst.lexpId.description!)} = ${inst.valId.description}`))
+        return sourceNode(def(inst.id, `${jsMangle(inst.lexpId.description!)} = ${ref(inst.valId)}`))
       } else if (inst instanceof ArkSetPropertyInst) {
-        return sourceNode(letAssign(inst.id, `${inst.lexpId.description}.set('${inst.prop}', ${inst.valId.description})`))
+        return sourceNode(def(inst.id, `${ref(inst.lexpId)}.set('${inst.prop}', ${ref(inst.valId)})`))
       } else if (inst instanceof ArkStructLiteralInst) {
         const objInits: string[] = []
         for (const [k, v] of inst.members.entries()) {
-          objInits.push(`[${util.inspect(k)}, ${v.description}]`)
+          objInits.push(`[${util.inspect(k)}, ${ref(v)}]`)
         }
-        return sourceNode(letAssign(inst.id, `new ArkStruct(${inst.descriptorId?.description ?? 'ArkAnonymousStruct'}, new Map([${objInits.join(', ')}]))`))
+        return sourceNode(def(inst.id, `new ArkStruct(${inst.descriptorId === undefined ? 'ArkAnonymousStruct' : ref(inst.descriptorId)}, new Map([${objInits.join(', ')}]))`))
       } else if (inst instanceof ArkImplInst) {
         const methodInits: string[] = []
         for (const [k, v] of inst.methods.entries()) {
-          methodInits.push(`[${util.inspect(k)}, ${v.description}]`)
+          methodInits.push(`[${util.inspect(k)}, ${ref(v)}]`)
         }
         return sourceNode([
-          `${inst.descriptorId.description}.addMethods(new Map([${methodInits.join(', ')}]))\n`,
-          letAssign(inst.id, 'ArkNull()'),
+          `${ref(inst.descriptorId)}.addMethods(new Map([${methodInits.join(', ')}]))\n`,
+          def(inst.id, 'ArkNull()'),
         ])
       } else if (inst instanceof ArkStructDeclInst) {
         const defaultInits: string[] = []
         for (const [k, v] of inst.defaults.entries()) {
-          defaultInits.push(`[${util.inspect(k)}, ${v.description}]`)
+          defaultInits.push(`[${util.inspect(k)}, ${ref(v)}]`)
         }
-        return sourceNode(letAssign(inst.id, `new ArkStructDescriptor(${util.inspect(inst.name)}, ${util.inspect(inst.memberNames)}, new Map([${defaultInits.join(', ')}]))`))
+        return sourceNode(def(inst.id, `new ArkStructDescriptor(${util.inspect(inst.name)}, ${util.inspect(inst.memberNames)}, new Map([${defaultInits.join(', ')}]))`))
       } else if (inst instanceof ArkEnumDeclInst) {
         const variantInits = inst.variants.map(([name, memberNames, defaultIds]) => {
           const defaultInits = [...defaultIds.entries()].map(
-            ([k, v]) => `[${util.inspect(k)}, ${v.description}]`,
+            ([k, v]) => `[${util.inspect(k)}, ${ref(v)}]`,
           )
           return `[${util.inspect(name)}, ${memberNames === undefined ? 'undefined' : util.inspect(memberNames)}, new Map([${defaultInits.join(', ')}])]`
         })
-        return sourceNode(letAssign(inst.id, `new ArkEnumDescriptor(${util.inspect(inst.name)}, [${variantInits.join(', ')}])`))
+        return sourceNode(def(inst.id, `new ArkEnumDescriptor(${util.inspect(inst.name)}, [${variantInits.join(', ')}])`))
       } else if (inst instanceof ArkIsVariantInst) {
-        return sourceNode(letAssign(inst.id, `ArkBoolean(ArkEnumDescriptor.isVariant(${inst.valId.description}, ${util.inspect(inst.variant)}))`))
+        return sourceNode(def(inst.id, `ArkBoolean(ArkEnumDescriptor.isVariant(${ref(inst.valId)}, ${util.inspect(inst.variant)}))`))
       } else if (inst instanceof ArkErrorInst) {
         return sourceNode([
           `throw new JsRuntimeError(${util.inspect(inst.message)})\n`,
-          letAssign(inst.id, 'ArkNull()'),
+          def(inst.id, 'ArkNull()'),
         ])
       } else if (inst instanceof ArkListLiteralInst) {
-        return sourceNode(letAssign(inst.id, `new ArkList([${inst.valIds.map((id) => id.description).join(', ')}])`))
+        return sourceNode(def(inst.id, `new ArkList([${inst.valIds.map(ref).join(', ')}])`))
       } else if (inst instanceof ArkMapLiteralInst) {
         const mapInits: string[] = []
         for (const [k, v] of inst.map.entries()) {
-          mapInits.push(`[${k.description}, ${v.description}]`)
+          mapInits.push(`[${ref(k)}, ${ref(v)}]`)
         }
-        return sourceNode(letAssign(inst.id, `new ArkMap(new Map([${mapInits.join(', ')}]))`))
+        return sourceNode(def(inst.id, `new ArkMap(new Map([${mapInits.join(', ')}]))`))
       } else if (inst instanceof ArkPropertyInst) {
         return sourceNode([
-          letAssign(inst.id, `${inst.objId.description}.get('${inst.prop}')`),
-          `if (${inst.id.description} === ArkUndefined()) throw new JsRuntimeError('Invalid property')\n`,
+          def(inst.id, `${ref(inst.objId)}.get('${inst.prop}')`),
+          `if (${ref(inst.id)} === ArkUndefined()) throw new JsRuntimeError('Invalid property')\n`,
         ])
       } else if (inst instanceof ArkCaptureInst) {
-        return sourceNode(letAssign(inst.id, jsMangle(inst.name)))
+        return sourceNode(def(inst.id, capture(inst.index, inst.name)))
       } else if (inst instanceof ArkLocalInst) {
-        return sourceNode(letAssign(inst.id, jsMangle(inst.name)))
+        return sourceNode(def(inst.id, inGen() ? `$l[${inst.index}]` : jsMangle(inst.name)))
       } else {
         console.log('Invalid ArkInst:')
         debug(inst)

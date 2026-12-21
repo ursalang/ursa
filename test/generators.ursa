@@ -1,0 +1,73 @@
+// A generator method.
+struct Counter { n: Num }
+impl Counter {
+    upTo: gen(self): Num {
+        var i = 0
+        loop {
+            if i == self.n { return }
+            yield i
+            i := i + 1
+        }
+    }
+}
+for i in Counter { n = 3 }.upTo() { print(i) }
+
+// A closure in a generator capturing a let.
+let g = gen(k: Num): Num {
+    let add = fn(x: Num): Num { x + k }
+    for i in range(3) {
+        let j = i * 10
+        let f = fn(): Num { j + add(1) }
+        yield f()
+    }
+}
+for v in g(100) { print(v) }
+
+// Nested generators, and generators in loops with break and continue.
+let evens = gen(): Num {
+    for i in range(10) {
+        if i % 2 == 1 { continue }
+        if i > 6 { break }
+        yield i
+    }
+    yield 100
+}
+for e in evens() { print(e) }
+
+// A generator that is sent strings.
+let echo = gen(): Step<Str, Str> {
+    var s = "start"
+    loop {
+        s := yield s
+    }
+}
+let step1 = echo()
+match step1 {
+    Done => print("done")
+    Yielded { value; next } => {
+        print(value)
+        match next("hello") {
+            Done => print("done")
+            Yielded { v = value } => print(v)
+        }
+        match next("again") {
+            Done => print("done")
+            Yielded { v = value } => print(v)
+        }
+    }
+}
+
+// Map keys and values, and if/else inside a generator.
+let classify = gen(m: Map<Str, Num>): Str {
+    for k in m.keys() {
+        if m.get(k) > 1 { yield "big" } else { yield k }
+    }
+}
+for c in classify({"a": 1, "b": 2}) { print(c) }
+
+// A recursive function in a generator.
+let factorials = gen(n: Num): Num {
+    let fact = fn(k: Num): Num { if k == 0 { 1 } else { k * fact(k - 1) } }
+    yield fact(n)
+}
+for v in factorials(5) { print(v) }

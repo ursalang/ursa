@@ -64,7 +64,7 @@ import {
 import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType,
-  ArkStructTraitType, ArkTypedId, globalTypes,
+  ArkStructTraitType, ArkTypedId, ArkStepType, globalTypes,
 } from './data.js'
 import {
   typeName, prune, isGeneric,
@@ -73,6 +73,13 @@ import {
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
+
+// Whether a function type is that of a generator's step, fn(T): Step<T, R>.
+function isGenType(ty: ArkFnType): boolean {
+  const returnType = prune(ty.returnType)
+  return ty.params?.length === 1 && returnType instanceof ArkInstantiatedType
+    && returnType.baseType === ArkStepType
+}
 
 // The corresponding type arguments of two instances of the same generic
 // type.
@@ -195,7 +202,6 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
   }
   if (ty instanceof ArkFnType) {
     return new ArkFnType(
-      ty.isGenerator,
       ty.params?.map((p) => new ArkTypedId(p.name, mapType(p.type, f))),
       mapType(ty.returnType, f),
       // Keep the type parameters that are still type variables.
@@ -1261,28 +1267,43 @@ class TypeChecker {
     } else if (exp instanceof ArkContinue) {
       return ArkNonterminatingType
     } else if (exp instanceof ArkYield) {
+      // The value yielded has the generator's yield type, and the value of
+      // the `yield' expression, which is passed to the step's `next', has
+      // its send type.
       const ty = this.infer(exp.exp)
-      // A generator whose return type is a union may yield any member of it.
-      // FIXME: give generators proper types.
-      const returnType = prune(exp.fn.returnType)
-      const isMember = returnType instanceof ArkUnionType
-        && [...returnType.types].some((t) => typeEquals(t, ty, exp.sourceLoc))
-      if (!isMember && !this.unify(ty, returnType)) {
-        this.error('Type of `yield\' expression does not match generator return type', exp.sourceLoc)
+      const gen = exp.fn as ArkGenerator
+      if (!this.unify(ty, gen.yieldType)) {
+        this.error(`Type of \`yield' expression ${typeName(ty)} does not match generator's yield type ${typeName(gen.yieldType)}`, exp.sourceLoc)
       }
-      return ArkAnyType // FIXME: the type of the value passed to the generator
+      return gen.sendType
     } else if (exp instanceof ArkReturn) {
       const ty = this.infer(exp.exp)
-      // FIXME: Type-check generators
-      if (!(exp.fn instanceof ArkGenerator) && !this.unify(ty, exp.fn.returnType)) {
+      if (exp.fn instanceof ArkGenerator) {
+        // Returning from a generator ends it, giving Step.Done.
+        if (!this.unify(ty, ArkNullTraitType)) {
+          this.error('A generator may only return null', exp.sourceLoc)
+        }
+      } else if (!this.unify(ty, exp.fn.returnType)) {
         this.error('Type of `return\' expression does not match function return type', exp.sourceLoc)
       }
       return ArkNonterminatingType
     } else if (exp instanceof ArkFn) {
       this.adopt(exp.type, this.level)
+      if (exp instanceof ArkGenerator) {
+        this.adopt(exp.yieldType, this.level)
+        this.adopt(exp.sendType, this.level)
+      }
       // A generator's body's value is not returned.
       const bodyType = this.infer(exp.body, !(exp instanceof ArkGenerator))
-      if (!(exp instanceof ArkGenerator) && prune(bodyType) !== ArkNonterminatingType
+      if (exp instanceof ArkGenerator) {
+        // A generator whose `yield' expressions' values are not used is
+        // sent null.
+        const sendType = prune(exp.sendType)
+        if (sendType instanceof ArkTypeVar && !this.polymorphic.has(sendType)
+          && sendType.name === undefined) {
+          this.unify(sendType, ArkNullTraitType)
+        }
+      } else if (prune(bodyType) !== ArkNonterminatingType
         && !this.unify(exp.returnType, bodyType)) {
         this.error('Type of function body does not match function return type', exp.sourceLoc)
       }
@@ -1293,12 +1314,17 @@ class TypeChecker {
       if (isDynamic(fnType) || fnType === ArkNonterminatingType) {
         return ArkAnyType
       } else if (fnType instanceof ArkFnType) {
+        // A generator's `next' may be called without an argument when it is
+        // sent null.
+        if (exp.args.length === 0 && isGenType(fnType)
+          && this.unify(fnType.params![0].type, ArkNullTraitType)) {
+          return fnType.returnType
+        }
         this.checkArgs(fnType.params, argTypes, exp.args, exp.sourceLoc)
         return fnType.returnType
       } else if (fnType instanceof ArkTypeVar) {
         const returnType = this.newVar()
         this.unify(fnType, new ArkFnType(
-          false,
           argTypes.map((ty, i) => new ArkTypedId(`arg${i}`, ty)),
           returnType,
         ))
@@ -1350,7 +1376,7 @@ class TypeChecker {
       // The closure that computes a member's default.
       this.infer(exp.obj)
       const member = exp.structType.members.get(exp.prop)!
-      return new ArkFnType(false, [], member.type)
+      return new ArkFnType([], member.type)
     } else if (exp instanceof ArkProperty) {
       return this.property(exp, this.infer(exp.obj))
     } else if (exp instanceof ArkSet) {
@@ -1545,7 +1571,11 @@ class TypeChecker {
     if (ty instanceof ArkTypeVar) {
       return this.polymorphic.has(ty) ? undefined : 'unknown'
     }
-    // A function's type is not checked: its result will be.
+    // A function's type is not checked: its result will be. Nor is a
+    // generator's Step: the values taken from it will be.
+    if (ty instanceof ArkInstantiatedType && ty.baseType === ArkStepType) {
+      return undefined
+    }
     let types: ArkType[] = []
     if (ty instanceof ArkInstantiatedType) {
       types = [...ty.typeArguments.values()]
@@ -1618,6 +1648,10 @@ class TypeChecker {
       if (exp instanceof ArkFn) {
         resolveParams(exp.params)
         exp.returnType = resolve(exp.returnType)
+      }
+      if (exp instanceof ArkGenerator) {
+        exp.yieldType = resolve(exp.yieldType)
+        exp.sendType = resolve(exp.sendType)
       }
       exp.type = resolve(exp.type)
     }
