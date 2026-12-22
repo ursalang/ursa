@@ -21,7 +21,7 @@ import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
   ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
-  ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded, mayEqual,
+  ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded,
 } from './data.js'
 import {type ArkType, ArkFnType} from './type.js'
 import {
@@ -348,12 +348,12 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       if (!(obj instanceof ArkAbstractStructBase)) {
         throw new ArkRuntimeError(ark, 'Invalid object', inst.sourceLoc)
       }
-      const method = obj.getMethod(inst.prop) as ArkCallable
+      const method = inst.impls.getMethod(obj, inst.prop)
       if (method === undefined) {
         throw new ArkRuntimeError(ark, 'Invalid method', inst.sourceLoc)
       }
       const args = inst.argIds.map((id) => mem.get(id)!)
-      if (inst.prop === 'equals' && !mayEqual(obj, args[0])) {
+      if (inst.prop === 'equals' && !inst.impls.mayEqual(obj, args[0])) {
         mem.set(inst.id, ArkBoolean(false))
         inst = inst.next
       } else {
@@ -396,7 +396,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       for (const [k, v] of inst.methods) {
         methods.set(k, mem.get(v)!)
       }
-      (mem.get(inst.descriptorId) as ArkStructDescriptor).addMethods(methods)
+      inst.impls.addMethods(mem.get(inst.descriptorId) as ArkStructDescriptor, methods)
       mem.set(inst.id, ArkNull())
       inst = inst.next
     } else if (inst instanceof ArkStructDeclInst) {

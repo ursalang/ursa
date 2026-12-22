@@ -899,13 +899,6 @@ Line 1, col 68:
 
 Duplicate method \`get' for struct C`)
 
-testCompileError('Impl for a built-in type', 'impl Num { f: fn(self) { 1 } }', `\
-Line 1, col 6:
-> 1 | impl Num { f: fn(self) { 1 } }
-           ^~~
-
-Only structs and enums may have impls, not Num`)
-
 testCompileError('Self outside a trait or impl', 'fn(x: Self) { x }', `\
 Line 1, col 7:
 > 1 | fn(x: Self) { x }
@@ -1365,6 +1358,110 @@ Line 1, col 58:
                                                                ^~~~~~~~~~~~~~~~
 
 Num does not implement A, the bound of T`)
+
+const showBuiltins = 'trait Show { show: fn(self): Str; twice: fn(self): Str { self.show() + self.show() } }; impl Show for Num { show: fn(self) { "#" + self.toString() } }; impl Show for Str { show: fn(self) { self } }; impl<T: Show> Show for List<T> { show: fn(self) { var s = ""; for x in self.iter() { s := s + x.show() + ";" }; s } }; '
+const eqList = 'impl<T: Eq> Eq for List<T> { equals: fn(self, o) { if self.len() != o.len() { return false }; for i in range(self.len()) { if self.get(i) != o.get(i) { return false } }; true } }; '
+
+testGroup('Impls for built-in types', [
+  [`${showBuiltins}1.show() + "a".twice()`, '#1aa', ArkStringTraitType],
+  [`${showBuiltins}[[1, 2], [3]].show()`, '#1;#2;;#3;;', ArkStringTraitType],
+  [`${showBuiltins}let f = fn<T: Show>(x: T): Str { x.show() }; f(1) + f("a") + f([1])`, '#1a#1;', ArkStringTraitType],
+  // A type parameter bounded by a built-in type has the methods of its
+  // impls.
+  [`${showBuiltins}let f = fn<T: Num>(x: T): Str { x.show() }; f(1)`, '#1', ArkStringTraitType],
+  // In a generator.
+  [`${showBuiltins}let g = gen(l: List<Num>) { yield l.show() }; var s = ""; for x in g([1]) { s := x }; s`, '#1;', ArkStringTraitType],
+  // Built-in enums and other types.
+  ['trait A { a: fn(self): Num }; impl A for Null { a: fn(self) { 0 } }; impl A for Bool { a: fn(self) { 1 } }; impl<K, V> A for Map<K, V> { a: fn(self) { 2 } }; impl<T: A> A for Option<T> { a: fn(self) { match self { Some {value} => value.a() + 10; None => 3 } } }; [null.a(), true.a(), {1: 2}.a(), Option.Some {value = true}.a()]', [0, 1, 2, 11], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // Equality.
+  [`${eqList}[[1, 2] == [1, 2], [1] == [2], [[1]] == [[1]], [1] != [1], [1] == null]`, [true, false, true, false, false], boolList],
+  // Impls for built-in types belong to the program they are in.
+  ['[1] == [1]', false, ArkBooleanTraitType],
+])
+
+testCompileError('Inherent impl for a built-in type', 'impl Num { f: fn(self) { 1 } }', `\
+Line 1, col 6:
+> 1 | impl Num { f: fn(self) { 1 } }
+           ^~~
+
+An impl for the built-in type Num must be of a trait`)
+
+testCompileError('Impl for a built-in type that is not at top level', '{ trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } } }', `\
+Line 1, col 44:
+> 1 | { trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } } }
+                                                 ^~~
+
+An impl for the built-in type Num must be at the top level of the program`)
+
+testCompileError('Impl for a built-in type in a function', 'trait A { a: fn(self): Num }; let f = fn(): Num { impl A for Num { a: fn(self) { 1 } }; 1.a() }', `\
+Line 1, col 62:
+> 1 | trait A { a: fn(self): Num }; let f = fn(): Num { impl A for Num { a: fn(self) { 1 } }; 1.a() }
+                                                                   ^~~
+
+An impl for the built-in type Num must be at the top level of the program`)
+
+testCompileError('Impl for a built-in type of a method that it has', 'trait A { len: fn(self): Num }; impl A for Str { len: fn(self) { 1 } }', `\
+Line 1, col 38:
+> 1 | trait A { len: fn(self): Num }; impl A for Str { len: fn(self) { 1 } }
+                                           ^
+
+Type Str already has a method \`len'`)
+
+testCompileError('Impl of Eq for a type that has it', 'impl Eq for Num { equals: fn(self, o) { true } }', `\
+Line 1, col 6:
+> 1 | impl Eq for Num { equals: fn(self, o) { true } }
+           ^~
+
+Type Num already implements Eq`)
+
+testCompileError('Impl for a union', 'trait A { a: fn(self): Num }; impl A for Union { a: fn(self) { 1 } }', `\
+Line 1, col 42:
+> 1 | trait A { a: fn(self): Num }; impl A for Union { a: fn(self) { 1 } }
+                                               ^~~~~
+
+Only structs, enums and some built-in types may have impls, not Union`)
+
+testCompileError('Impl for a type that may not have one', 'trait A { a: fn(self): Num }; impl A for Struct { a: fn(self) { 1 } }', `\
+Line 1, col 42:
+> 1 | trait A { a: fn(self): Num }; impl A for Struct { a: fn(self) { 1 } }
+                                               ^~~~~~
+
+Only structs, enums and some built-in types may have impls, not Struct`)
+
+testCompileError('Impl for an instance of a built-in type', 'trait A { a: fn(self): Num }; impl A for List<Num> { a: fn(self) { 1 } }', `\
+Line 1, col 42:
+> 1 | trait A { a: fn(self): Num }; impl A for List<Num> { a: fn(self) { 1 } }
+                                               ^~~~~~~~~
+
+An impl for List must be for all its instances, as in impl<T> List<T>`)
+
+testCompileError('Method of an impl for a built-in type before it', 'trait A { a: fn(self): Num }; let n = 1.a(); impl A for Num { a: fn(self) { 1 } }', `\
+Line 1, col 39:
+> 1 | trait A { a: fn(self): Num }; let n = 1.a(); impl A for Num { a: fn(self) { 1 } }
+                                            ^~~~~
+
+Method \`a' of Num is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Method of a conditional impl for a built-in type whose condition is not met', 'trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; impl<T: A> A for List<T> { a: fn(self) { 1 } }; ["a"].a()', `\
+Line 1, col 117:
+> 1 | trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; impl<T: A> A for List<T> { a: fn(self) { 1 } }; ["a"].a()
+                                                                                                                          ^~~~~~~~~
+
+Method \`a' of List<Str> is not available, as Str does not implement A, the bound of T`)
+
+testCompileError('Built-in type that does not satisfy a bound', 'trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; let f = fn<T: A>(x: T): Num { x.a() }; f("a")', `\
+Line 1, col 110:
+> 1 | trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; let f = fn<T: A>(x: T): Num { x.a() }; f("a")
+                                                                                                                   ^~~
+
+Str does not implement A, the bound of T`)
+
+testCompileError('Second impl of a trait for a built-in type', 'trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; impl A for Num { a: fn(self) { 1 } }', `\
+Line 1, col 74:
+> 1 | trait A { a: fn(self): Num }; impl A for Num { a: fn(self) { 1 } }; impl A for Num { a: fn(self) { 1 } }
+                                                                               ^
+
+Type Num already implements A`)
 
 const shape = 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; '
 const area = 'let area = fn(s: Shape): Num { match s { Shape.Circle { radius } => 3 * radius * radius; Rect { w = width; height } => w * height; Empty => 0 } }; '

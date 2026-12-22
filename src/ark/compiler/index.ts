@@ -36,7 +36,7 @@ import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
-  genRun, mayEqual,
+  genRun, ProgramImpls,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
@@ -146,7 +146,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkVal,
   NativeFn,
   genRun,
-  mayEqual,
+  ProgramImpls,
   jsGlobals,
 }
 
@@ -393,9 +393,9 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkCallInst) {
         return sourceNode(def(inst.id, `yield* ${ref(inst.fnId)}.body(${inst.argIds.map(ref).join(', ')})`))
       } else if (inst instanceof ArkInvokeInst) {
-        const call = `yield* ${ref(inst.objId)}.getMethod('${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`
+        const call = `yield* programImpls.getMethod(${ref(inst.objId)}, '${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`
         return sourceNode(def(inst.id, inst.prop === 'equals'
-          ? `mayEqual(${ref(inst.objId)}, ${inst.argIds.map(ref).join(', ')}) ? ${call} : ArkBoolean(false)`
+          ? `programImpls.mayEqual(${ref(inst.objId)}, ${inst.argIds.map(ref).join(', ')}) ? ${call} : ArkBoolean(false)`
           : call))
       } else if (inst instanceof ArkSetLocalInst && inGen()) {
         return sourceNode([`$l[${inst.lexpIndex}] = ${ref(inst.valId)}\n`, def(inst.id, ref(inst.valId))])
@@ -417,7 +417,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
           methodInits.push(`[${util.inspect(k)}, ${ref(v)}]`)
         }
         return sourceNode([
-          `${ref(inst.descriptorId)}.addMethods(new Map([${methodInits.join(', ')}]))\n`,
+          `programImpls.addMethods(${ref(inst.descriptorId)}, new Map([${methodInits.join(', ')}]))\n`,
           def(inst.id, 'ArkNull()'),
         ])
       } else if (inst instanceof ArkStructDeclInst) {
@@ -471,7 +471,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
 
   const sourceNode = new SourceNode(1, 1, 'src/ursa/flat-to-js.ts', [
     '"use strict";\n',
-    '(function* () {\n',
+    '(function* () { const programImpls = new ProgramImpls()\n',
     instsToJs(insts),
     `return ${insts.id.description}\n})`,
   ])

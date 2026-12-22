@@ -15,7 +15,7 @@ import {
 import {type Location} from './compiler-utils.js'
 import {
   ArkBoolean, ArkNull, ArkTypedId, type ArkVal,
-  globals,
+  globals, ProgramImpls,
 } from './data.js'
 import {type ArkType} from './type.js'
 
@@ -225,6 +225,7 @@ export class ArkCallInst extends ArkInst {
 export class ArkInvokeInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
+    public impls: ProgramImpls,
     public objId: symbol,
     public prop: string,
     public argIds: symbol[],
@@ -300,6 +301,7 @@ export class ArkErrorInst extends ArkInst {
 export class ArkImplInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
+    public impls: ProgramImpls,
     public descriptorId: symbol,
     public methods: Map<string, symbol>,
   ) {
@@ -346,6 +348,8 @@ export class ArkPropertyInst extends ArkInst {
 }
 
 export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
+  const impls = new ProgramImpls()
+
   function ifElseBlock(
     sourceLoc: Interval | undefined,
     cond: ArkExp,
@@ -484,7 +488,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return ArkInsts.chain(
         ...argInsts,
         objInsts,
-        new ArkInvokeInst(exp.sourceLoc, objInsts.id, exp.prop, argIds, `${exp.obj.debug.name}.${exp.prop}`),
+        new ArkInvokeInst(exp.sourceLoc, impls, objInsts.id, exp.prop, argIds, `${exp.obj.debug.name}.${exp.prop}`),
       )
     } else if (exp instanceof ArkSet) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
@@ -534,7 +538,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
           return [name, methodInsts.id]
         },
       ))
-      return ArkInsts.chain(...insts, new ArkImplInst(exp.sourceLoc, descriptorInsts.id, methodIds))
+      return ArkInsts.chain(...insts, new ArkImplInst(exp.sourceLoc, impls, descriptorInsts.id, methodIds))
     } else if (exp instanceof ArkStructDecl) {
       const insts: ArkInsts[] = []
       const defaultIds = new Map([...exp.defaults.entries()].map(

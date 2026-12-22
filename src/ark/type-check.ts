@@ -74,7 +74,7 @@ import {
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, type Impl, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
+  ArkSelfType, ArkStructType, type BuiltinImpls, implsFor, type Impl, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -312,28 +312,26 @@ type FoundMethod = {
   impl?: Impl
 }
 
-// Find a method of a type: a method of a built-in type, an inherent method
-// of a struct, or a method of a trait that a struct implements.
-function findMethod(receiver: ArkType, name: string): FoundMethod | undefined {
+// Find a method of a type: a method of a trait that it implements, a method
+// of a built-in type, or an inherent method of a struct.
+function findMethod(receiver: ArkType, name: string, builtinImpls: BuiltinImpls): FoundMethod | undefined {
   const base = baseType(receiver)
+  for (const [trait, impl] of implsFor(base, builtinImpls)) {
+    const method = trait.methods.get(name)
+    if (method !== undefined) {
+      return {method, env: implEnvironment(impl, receiver, trait), impl}
+    }
+  }
   if (base instanceof ArkTraitType) {
     const method = base.getMethod(name)
     return method && {method, env: typeEnvironment(receiver)}
   }
   if (base instanceof ArkStructType) {
     const method = base.methods.get(name)
-    if (method !== undefined) {
-      // The methods of a built-in enum do not come from an impl.
-      const impl = base.methodImpls.get(name)
-      const env = impl === undefined ? typeEnvironment(receiver) : implEnvironment(impl, receiver)
-      return {method, env, impl}
-    }
-    for (const [trait, impl] of base.traits) {
-      const traitMethod = trait.methods.get(name)
-      if (traitMethod !== undefined) {
-        return {method: traitMethod, env: implEnvironment(impl, receiver, trait), impl}
-      }
-    }
+    // The methods of a built-in enum do not come from an impl.
+    const impl = base.methodImpls.get(name)
+    const env = impl === undefined ? typeEnvironment(receiver) : implEnvironment(impl, receiver)
+    return method && {method, env, impl}
   }
   return undefined
 }
@@ -412,6 +410,11 @@ type Deferred = {
 }
 
 class TypeChecker {
+  constructor(
+    // The program's impls for built-in types.
+    public builtinImpls: BuiltinImpls,
+  ) {}
+
   // Whether the checker is in relaxed mode.
   relaxed = false
 
@@ -609,12 +612,10 @@ class TypeChecker {
     if (base === trait) {
       return this.unify(ty, bound)
     }
-    if (base instanceof ArkTraitType) {
-      return [...base.superTraits].some((t) => this.satisfiesBound(t, bound))
-    }
-    const impl = base instanceof ArkStructType ? base.traits.get(trait) : undefined
+    const impl = implsFor(base, this.builtinImpls).get(trait)
     if (impl === undefined) {
-      return false
+      return base instanceof ArkTraitType
+        && [...base.superTraits].some((t) => this.satisfiesBound(t, bound))
     }
     if (!impl.contains(this.useLoc)) {
       this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)} here: its impl can only be used after it, in the same block`
@@ -810,7 +811,7 @@ class TypeChecker {
     const universalMethod = ArkStructTraitType.getMethod(exp.prop)
     if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType
       || receiver instanceof ArkInstantiatedType) {
-      const found = findMethod(receiver, exp.prop)
+      const found = findMethod(receiver, exp.prop, this.builtinImpls)
       if (found?.impl !== undefined) {
         // Values may be compared outside the block of an impl of Eq.
         const isInScope = exp.prop === 'equals'
@@ -843,6 +844,11 @@ class TypeChecker {
         if (method !== undefined) {
           return this.applyMethod(method, exp, receiver, argTypes, typeEnvironment(bound))
         }
+      }
+      // A type parameter bounded by a built-in type has all its methods.
+      const only = onlyInstance(receiver)
+      if (findMethod(only, exp.prop, this.builtinImpls) !== undefined) {
+        return this.invoke(exp, only, argTypes)
       }
       if (universalMethod === undefined && !receiver.isRigid) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
@@ -921,7 +927,7 @@ class TypeChecker {
     // Undo the unification whether or not it succeeds.
     this.tryUnifying(() => {
       const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
-      const {method, env} = findMethod(receiver, d.exp.prop)!
+      const {method, env} = findMethod(receiver, d.exp.prop, this.builtinImpls)!
       const fnType = this.methodInstance(method, receiver, env)
       const params = fnType.params?.slice(1)
       const argsFit = params === undefined || (params.length === d.argTypes.length
@@ -1522,8 +1528,7 @@ class TypeChecker {
       // The conditions of an impl of a trait must imply those of the impls
       // of its super-traits.
       for (const superTrait of exp.trait?.superTraits ?? []) {
-        const base = baseType(exp.structType!)
-        const impl = base instanceof ArkStructType ? base.traits.get(superTrait) : undefined
+        const impl = implsFor(baseType(exp.structType!), this.builtinImpls).get(superTrait)
         if (impl !== undefined && !this.meetsConditions(impl, implEnvironment(impl, exp.structType!))) {
           this.error(`Implementing ${exp.trait!.name} for ${typeName(exp.structType!)} requires it to implement ${superTrait.name}, but ${this.boundFailure}`, exp.sourceLoc)
         }
@@ -1825,8 +1830,13 @@ class TypeChecker {
 }
 
 // Type-check an expression. In relaxed mode, types may involve Any.
-export function typecheck(exp: ArkExp, relaxed = false): ArkCompilerError[] {
-  const checker = new TypeChecker()
+export function typecheck(
+  exp: ArkExp,
+  relaxed = false,
+  // The program's impls for built-in types.
+  builtinImpls: BuiltinImpls = new Map(),
+): ArkCompilerError[] {
+  const checker = new TypeChecker(builtinImpls)
   checker.relaxed = relaxed
   checker.infer(exp)
   checker.resolveAllDeferred()

@@ -12,11 +12,11 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
+  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, ArkMemberType, ArkMethodType,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, type BuiltinImpls, implsFor, ArkMemberType, ArkMethodType,
   isGeneric, ArkGenAlias,
 } from '../ark/type.js'
 import {
@@ -61,6 +61,10 @@ type ParserArgs = {
   decls?: Map<number, DeclInfo>
   // Whether a user-defined trait may be used as a type: only as a bound.
   inBound?: boolean
+  // The program's impls for built-in types.
+  builtinImpls: BuiltinImpls
+  // Whether this is the top level of the program.
+  atTop?: boolean
   // The variables of enclosing blocks that are declared after the
   // block's types and methods are created, when compiling them.
   laterLets?: Set<string>
@@ -347,12 +351,15 @@ type DeclInfo = {
 }
 
 // The name of a struct type, for error messages.
-function structName(ty: ArkStructType): string {
+function structName(ty: ArkStructType | ArkTraitType): string {
   return ty.name ?? 'Struct'
 }
 
 // The kind of a struct type, for error messages.
-function structKind(ty: ArkStructType): string {
+function structKind(ty: ArkStructType | ArkTraitType): string {
+  if (ty instanceof ArkTraitType) {
+    return 'Type'
+  }
   return ty instanceof ArkEnumType ? 'Enum' : 'Struct'
 }
 
@@ -461,9 +468,9 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
   a.decls!.set(decl.source.startIdx, {type: trait, a: traitA, methods: infos})
 }
 
-// Report a method name that a struct would get from two places.
-function checkMethodClash(a: ParserArgs, structType: ArkStructType, name: string, source: Interval, trait?: ArkTraitType) {
-  const traits = [...structType.traits.keys()].filter((t) => t !== trait && t.getMethod(name) !== undefined)
+// Report a method name that a type would get from two places.
+function checkMethodClash(a: ParserArgs, structType: ArkStructType | ArkTraitType, name: string, source: Interval, trait?: ArkTraitType) {
+  const traits = [...implsFor(structType, a.builtinImpls).keys()].filter((t) => t !== trait && t.getMethod(name) !== undefined)
   if ((trait !== undefined && structType.methods.has(name)) || traits.length > 0) {
     a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already has a method \`${name}'`, source))
   }
@@ -480,17 +487,28 @@ function declareImpl(
   const [_impl, typeParams, target, forClause, _open, methods] = impl.children
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : target
   const structType = (a.types ?? globalTypes).get(structNode.children[0].sourceString)
-  if (!(structType instanceof ArkStructType)) {
-    if (structType !== undefined) {
-      a.errors.push(new ArkCompilerError(`Only structs and enums may have impls, not ${structNode.children[0].sourceString}`, structNode.source))
-    } else {
-      structNode.toType(a) // Report the bad type.
-    }
+  if (structType === undefined) {
+    structNode.toType(a) // Report the bad type.
+    return
+  }
+  const isBuiltin = builtinDescriptors.has(structType)
+  if (!(structType instanceof ArkStructType || (structType instanceof ArkTraitType && isBuiltin))) {
+    a.errors.push(new ArkCompilerError(`Only structs, enums and some built-in types may have impls, not ${structNode.children[0].sourceString}`, structNode.source))
     return
   }
   // An impl runs where it is, so it must be in the struct's block, for the
   // struct's methods to exist wherever the struct is used after it.
-  if (!blockStructs.has(structType)) {
+  // An impl for a built-in type is for the whole program.
+  if (isBuiltin) {
+    if (forClause.children.length === 0) {
+      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structName(structType)} must be of a trait`, structNode.source))
+      return
+    }
+    if (!a.atTop) {
+      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structName(structType)} must be at the top level of the program`, structNode.source))
+      return
+    }
+  } else if (!blockStructs.has(structType as ArkStructType)) {
     a.errors.push(new ArkCompilerError(`An impl for ${structName(structType)} must be in the same block as its declaration`, structNode.source))
     return
   }
@@ -555,6 +573,9 @@ function declareImpl(
     }
     names.add(info.name)
     if (trait === undefined) {
+      if (!(structType instanceof ArkStructType)) {
+        continue
+      }
       checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structName(structType)}`)
       if (structType.methods.has(info.name) || structType.functions.has(info.name)) {
         a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structName(structType)}`, source))
@@ -574,13 +595,18 @@ function declareImpl(
     }
   }
   if (trait !== undefined) {
-    if (structType.traits.has(trait)) {
+    const impls = implsFor(structType, a.builtinImpls)
+    if (impls.has(trait) || (structType instanceof ArkTraitType && structType.superTraits.has(trait))) {
       a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already implements ${trait.name}`, target.source))
     }
     for (const name of trait.methods.keys()) {
       checkMethodClash(a, structType, name, target.source, trait)
     }
-    structType.traits.set(trait, implInfo)
+    if (isBuiltin) {
+      a.builtinImpls.set(structType, new Map([...impls, [trait, implInfo]]))
+    } else {
+      impls.set(trait, implInfo)
+    }
   }
   a.decls!.set(impl.source.startIdx, {
     type: structType, selfType, trait, a: implA, methods: infos,
@@ -597,7 +623,7 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
       continue
     }
     const {trait} = info
-    const structType = info.type as ArkStructType
+    const structType = info.type
     const given = new Set(info.methods.map((m) => m.name))
     const defaults = traitDefaults(trait)
     const missing = [...trait.methods.keys()].filter((m) => !given.has(m) && !defaults.has(m))
@@ -605,7 +631,7 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
       a.errors.push(new ArkCompilerError(`Missing method${missing.length > 1 ? 's' : ''} of trait ${trait.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, impl.source))
     }
     for (const superTrait of trait.superTraits) {
-      if (isImplementable(superTrait) && !structType.traits.has(superTrait)) {
+      if (isImplementable(superTrait) && !implsFor(structType, a.builtinImpls).has(superTrait)) {
         a.errors.push(new ArkCompilerError(`Implementing ${trait.name} for ${structName(structType)} requires an impl of ${superTrait.name}`, impl.source))
       }
     }
@@ -656,7 +682,7 @@ function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
   if (info === undefined) {
     return new ArkLiteral(ArkNull()) // An error has been reported.
   }
-  const structType = info.type as ArkStructType
+  const structType = info.type
   const methods = compileMethods(a, info)
   if (info.trait !== undefined) {
     for (const name of traitDefaults(info.trait)) {
@@ -668,7 +694,7 @@ function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
   const forClause = impl.children[3]
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : impl.children[2]
   const descriptor = descriptorRef(a, structType, structNode.source)
-  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, info.trait && structType.traits.get(info.trait)?.traitArgs)
+  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, info.trait && implsFor(structType, a.builtinImpls).get(info.trait)?.traitArgs)
 }
 
 // Compile a trait declaration to a let-binding of its descriptor: a struct
@@ -688,7 +714,7 @@ function compileTraitDecl(a: ParserArgs, decl: ParserNode): LetBinding {
 
 // A reference to the descriptor of a struct or trait.
 function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: Interval): ArkExp {
-  const name = ty instanceof ArkStructType ? structName(ty) : ty.name
+  const name = structName(ty)
   try {
     return symRefWithSource(a.env, descriptorName(name), source)
   } catch {
@@ -894,6 +920,7 @@ function compileDefaults(
         inGenerator: false,
         typeVars: declTypeVars.get(declType) ?? a.typeVars,
         types: a.types,
+        builtinImpls: a.builtinImpls,
         relaxed: a.relaxed,
         decls: a.decls,
         laterLets: a.laterLets,
@@ -1280,7 +1307,7 @@ function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
 semantics.addOperation<ArkExp>('toExp(a)', {
   Sequence(exps, _sc) {
     const statements = exps.asIteration().children
-    return makeSequence(declareTypes(this.args.a, statements, this.source), this, statements)
+    return makeSequence({...declareTypes(this.args.a, statements, this.source), atTop: false}, this, statements)
   },
 
   Implementation(_impl, _typeParams, _target, _forClause, _open, _methods, _sc, _close) {
@@ -1425,6 +1452,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       inGenerator: fn instanceof ArkGenerator,
       typeVars: a.typeVars,
       types: this.args.a.types,
+      builtinImpls: this.args.a.builtinImpls,
       decls: this.args.a.decls,
       relaxed: this.args.a.relaxed,
       narrowed: this.args.a.narrowed,
@@ -1827,7 +1855,8 @@ export function compile(
     env,
     outerLoop: undefined,
     outerFn: undefined,
-    atSeqTop: true,
+    atTop: true,
+    builtinImpls: new Map<ArkType, Map<ArkTraitType, Impl>>(),
     relaxed: options.relaxed,
     errors: [] as ArkCompilerError[],
   }
@@ -1836,7 +1865,7 @@ export function compile(
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))
   }
   if (args.errors.length === 0) {
-    const typeErrors = typecheck(exp, options.relaxed)
+    const typeErrors = typecheck(exp, options.relaxed, args.builtinImpls)
     if (typeErrors.length > 0) {
       throw new ArkCompilerErrors(typeErrors.map((e) => e.message))
     }

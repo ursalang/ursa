@@ -433,13 +433,53 @@ export class ArkStruct extends ArkStructBase {
   }
 }
 
-// Whether `obj.equals(other)` should be called to compare two values. A
-// struct or enum's own `equals`, from its impl of Eq, can only compare values
-// of its type; a value of another type, such as null, is not equal.
-export function mayEqual(obj: ArkVal, other: ArkVal): boolean {
-  return !(obj instanceof ArkStruct && obj.descriptor.methods.has('equals'))
-    // The variants of an enum share its methods.
-    || (other instanceof ArkStruct && other.descriptor.methods === obj.descriptor.methods)
+// The run-time descriptor of a built-in type, to which impls refer.
+class ArkBuiltinDescriptor extends ArkStructDescriptor {
+  constructor(name: string, public valueClass: object) {
+    super(name, [])
+  }
+}
+
+// What identifies the type of a value, or the type that a descriptor
+// describes. The variants of an enum share its methods.
+function typeKey(val: ArkVal): object {
+  if (val instanceof ArkBuiltinDescriptor) {
+    return val.valueClass
+  }
+  if (val instanceof ArkStructDescriptor) {
+    return val.methods
+  }
+  return val instanceof ArkStruct ? val.descriptor.methods : val.constructor
+}
+
+// The methods that a program's impls give to values. Those of built-in types
+// are kept here, not in the types, as they belong only to the program.
+export class ProgramImpls {
+  private methods = new Map<object, Map<string, ArkCallable>>()
+
+  addMethods(descriptor: ArkStructDescriptor, methods: Map<string, ArkVal>) {
+    if ([...builtinDescriptors.values()].includes(descriptor)) {
+      const key = typeKey(descriptor)
+      this.methods.set(key, new Map([...this.methods.get(key) ?? [], ...methods as Map<string, ArkCallable>]))
+    } else {
+      descriptor.addMethods(methods)
+    }
+  }
+
+  getMethod(obj: ArkAbstractStructBase, prop: string): ArkCallable | undefined {
+    return (this.methods.size > 0 ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
+      ?? obj.getMethod(prop)
+  }
+
+  // Whether `obj.equals(other)` should be called to compare two values. An
+  // `equals` from an impl of Eq can only compare values of its type; a value
+  // of another type, such as null, is not equal.
+  mayEqual(obj: ArkVal, other: ArkVal): boolean {
+    const key = typeKey(obj)
+    const isUserDefined = this.methods.get(key)?.has('equals')
+      || (obj instanceof ArkStruct && obj.descriptor.methods.has('equals'))
+    return !isUserDefined || typeKey(other) === key
+  }
 }
 
 export class NativeStruct extends ArkAbstractStructBase {
@@ -859,15 +899,27 @@ export function argvList(args: string[]): ArkList {
   return list
 }
 
+// The descriptors of the built-in types that may have impls.
+export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
+  [ArkNullTraitType, new ArkBuiltinDescriptor('Null', ArkNullVal)],
+  [ArkBooleanTraitType, new ArkBuiltinDescriptor('Bool', ArkBooleanVal)],
+  [ArkNumberTraitType, new ArkBuiltinDescriptor('Num', ArkNumberVal)],
+  [ArkStringTraitType, new ArkBuiltinDescriptor('Str', ArkStringVal)],
+  [ArkListTraitType, new ArkBuiltinDescriptor('List', ArkList)],
+  [ArkMapTraitType, new ArkBuiltinDescriptor('Map', ArkMap)],
+  [ArkDirTraitType, new ArkBuiltinDescriptor('Dir', ArkDir)],
+  [ArkDirValueType, ArkDirValueDescriptor],
+  [ArkOptionType, ArkOptionDescriptor],
+  [ArkResultType, ArkResultDescriptor],
+  [ArkStepType, ArkStepDescriptor],
+])
+
 export const globals = new Map<string, ArkVal>([
   // Placeholder (will be set at start-up).
   ['argv', argvList([])],
 
-  // The descriptors of the built-in enums.
-  ['$DirValue', ArkDirValueDescriptor],
-  ['$Option', ArkOptionDescriptor],
-  ['$Result', ArkResultDescriptor],
-  ['$Step', ArkStepDescriptor],
+  // The descriptors of the built-in types.
+  ...[...builtinDescriptors.values()].map((d): [string, ArkVal] => [`$${d.name}`, d]),
 
   // Ursa's prelude (see also prelude.ursa).
   ['version', ArkString(programVersion)],

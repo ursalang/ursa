@@ -107,6 +107,15 @@ export class Impl {
   }
 }
 
+// The impls of traits for built-in types in a program. They are not kept in
+// the types, as they belong only to the program.
+export type BuiltinImpls = Map<ArkType, Map<ArkTraitType, Impl>>
+
+// The traits that a type implements, and the impls of them.
+export function implsFor(ty: ArkType, builtinImpls: BuiltinImpls): Map<ArkTraitType, Impl> {
+  return builtinImpls.get(ty) ?? (ty instanceof ArkStructType ? ty.traits : new Map<ArkTraitType, Impl>())
+}
+
 // A struct type. A declared struct has a name, and is compared by
 // identity (nominally). The type of an anonymous `Struct {…}` literal has
 // no name, and is compared structurally: two anonymous struct types are the
