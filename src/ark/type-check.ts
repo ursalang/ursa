@@ -771,6 +771,21 @@ class TypeChecker {
     }
   }
 
+  // The type of a method as invoked on a receiver: Self is replaced by the
+  // type of the receiver, the type parameters of `envType` (by default, the
+  // receiver's) by its type arguments, and the method's own type parameters
+  // by fresh type variables.
+  methodInstance(method: ArkMethodType, receiver: ArkType, envType = receiver): ArkFnType {
+    const type = substSelf(method.type, receiver, envType)
+    const params = method.type.typeParameters
+    const fresh = new Map(params.map((p) => [p, new ArkTypeVar(this.level, p.name)]))
+    const freshen = (ty: ArkType) => mapType(ty, (t) => (t instanceof ArkTypeVar ? fresh.get(t) : undefined))
+    for (const [p, v] of fresh) {
+      v.bounds = p.bounds.map((b) => freshen(substSelf(b, receiver, envType)))
+    }
+    return freshen(type) as ArkFnType
+  }
+
   applyMethod(
     method: ArkMethodType,
     exp: ArkInvoke,
@@ -778,7 +793,7 @@ class TypeChecker {
     argTypes: ArkType[],
     envType: ArkType = receiver,
   ): ArkType {
-    const fnType = substSelf(method.type, receiver, envType)
+    const fnType = this.methodInstance(method, receiver, envType)
     this.checkArgs(fnType.params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
     return fnType.returnType
   }
@@ -909,7 +924,7 @@ class TypeChecker {
     // Undo the unification whether or not it succeeds.
     this.tryUnifying(() => {
       const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
-      const fnType = substSelf(method.type, receiver)
+      const fnType = this.methodInstance(method, receiver)
       const params = fnType.params?.slice(1)
       const argsFit = params === undefined || (params.length === d.argTypes.length
         && params.every((p, i) => this.unify(p.type, d.argTypes[i])))
@@ -1499,11 +1514,8 @@ class TypeChecker {
         // method, for the impl's struct.
         const traitMethod = exp.trait?.methods.get(name)
         if (method instanceof ArkFn && traitMethod !== undefined) {
-          const traitType = exp.traitArgs === undefined
-            ? traitMethod.type
-            : substParams(traitMethod.type, exp.trait!.typeParameters, exp.traitArgs)
-          const expected = substSelf(traitType, exp.structType!)
-          if (!this.unify(method.type, expected)) {
+          const {expected, sameParams} = this.expectedMethodType(exp, method.type, traitMethod.type)
+          if (!sameParams || !this.unify(method.type, expected)) {
             this.error(`Method \`${name}' should have type ${typeName(expected)}, as in trait ${exp.trait!.name}, but has type ${typeName(method.type)}`, method.sourceLoc)
           }
         }
@@ -1661,6 +1673,36 @@ class TypeChecker {
       return loop.broken ? loop.type : ArkNonterminatingType
     }
     return exp.type
+  }
+
+  // The type that a method of a trait impl should have, given its type as
+  // declared, and that of the trait's method. The method's type parameters
+  // correspond to those of the trait's method; `sameParams` is whether there
+  // are as many, with the same bounds.
+  expectedMethodType(
+    impl: ArkImpl,
+    type: ArkFnType,
+    traitType: ArkFnType,
+  ): {expected: ArkFnType, sameParams: boolean} {
+    const trait = impl.trait!
+    const params = traitType.typeParameters
+    const inImpl = (ty: ArkType) => substSelf(
+      impl.traitArgs === undefined ? ty : substParams(ty, trait.typeParameters, impl.traitArgs),
+      impl.structType!,
+    )
+    if (params.length !== type.typeParameters.length) {
+      return {expected: inImpl(traitType) as ArkFnType, sameParams: false}
+    }
+    const rename = (ty: ArkType) => substParams(inImpl(ty), params, type.typeParameters)
+    const sameParams = params.every((p, i) => {
+      const expected = p.bounds.map(rename)
+      const given = type.typeParameters[i].bounds
+      return expected.length === given.length
+        && expected.every((b, j) => typeEquals(b, given[j], undefined))
+    })
+    // If the bounds differ, keep the trait's type parameters, to show them in
+    // the error message.
+    return {expected: (sameParams ? rename : inImpl)(traitType) as ArkFnType, sameParams}
   }
 
   // How a type involves Any, other than in function types: 'any' if it

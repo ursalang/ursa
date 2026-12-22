@@ -270,7 +270,10 @@ export function typeName(ty_: ArkType): string {
     const params = ty.params === undefined ? '...' : types.join(', ')
     const typeParams = ty.typeParameters.length === 0
       ? ''
-      : `<${ty.typeParameters.map(typeName).join(', ')}>`
+      : `<${ty.typeParameters.map((p) => {
+        const bounds = p.bounds.length === 0 ? '' : `: ${p.bounds.map(typeName).join(' + ')}`
+        return `${typeName(p)}${bounds}`
+      }).join(', ')}>`
     return `fn${typeParams} (${params}): ${typeName(ty.returnType)}`
   } else if (ty instanceof ArkInstantiatedType) {
     const args = [...ty.typeArguments.values()].map(typeName)

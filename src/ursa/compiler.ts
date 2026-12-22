@@ -394,9 +394,6 @@ function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType, may
   const [_pub, ident, _colon, fnTypeNode] = method.children
   const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = fnTypeNode.children
   const name = ident.sourceString
-  if (typeParams.children.length > 0) {
-    a.errors.push(new ArkCompilerError('Generic methods are not supported yet', typeParams.source))
-  }
   const fnType = compileFnType(withTypeParams(a, typeParams), fnKeyword, typeParams, params, typeAnnotation)
   const paramNodes = params.asIteration().children
   const hasSelf = paramNodes.length > 0 && paramNodes[0].children[0].sourceString === 'self'
@@ -407,6 +404,7 @@ function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType, may
     fnType.type.params![0].type = selfType
   }
   const fn = makeFn(fnType, method.source)
+  fn.type.typeParameters = fnType.type.typeParameters
   makeMonomorphic(fn.type)
   return {
     node: method, name, fn, hasSelf,

@@ -1240,6 +1240,48 @@ Line 1, col 30:
 
 Struct P is not generic`)
 
+const box = 'struct Box<T> { v: T }; impl<T> Box<T> { map: fn<U>(self, f: fn(x: T): U): Box<U> { Box {v = f(self.v)} }; each: gen<U>(self, f: fn(x: T): U): U { yield f(self.v) } }; '
+
+testGroup('Generic methods', [
+  [`${box}Box {v = 1}.map(fn(x) { x.toString() }).v`, '1', ArkStringTraitType],
+  [`${box}let b = Box {v = 1}; b.map(fn(x) { x.toString() }).v.len() + b.map(fn(x) { x * 3 }).v`, 4, ArkNumberTraitType],
+  [`${box}var s = ""; for x in Box {v = 1}.each(fn(x) { x.toString() }) { s := s + x }; s`, '1', ArkStringTraitType],
+  // A generic method of a trait, used by a default method and by a function.
+  ['trait Coll<T> { fold: fn<A>(self, init: A, f: fn(a: A, x: T): A): A; count: fn(self): Num { self.fold(0, fn(a, x) { a + 1 }) } }; struct L<T> { l: List<T> }; impl<T> Coll<T> for L<T> { fold: fn<B>(self, init, f) { var r = init; for x in self.l.iter() { r := f(r, x) }; r } }; let total = fn<C: Coll<Num>>(c: C): Num { c.fold(0, fn(a, x: Num) { a + x }) + c.fold("", fn(a, x) { a + x.toString() }).len() }; let l = L {l = [1, 2, 3]}; [total(l), l.count()]', [9, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // A bound on a method's type parameter.
+  ['trait Show { show: fn(self): Str }; struct S { }; impl Show for S { show: fn(self) { "s" } }; trait Fmt { fmt: fn<T: Show>(self, x: T): Str }; struct D { }; impl Fmt for D { fmt: fn<X: Show>(self, x) { x.show() } }; D {}.fmt(S {})', 's', ArkStringTraitType],
+  // A generic associated function.
+  ['struct P<A, B> { a: A; b: B }; struct F { }; impl F { pair: fn<A, B>(a: A, b: B): P<A, B> { P {a = a; b = b} } }; F.pair(1, "a").b', 'a', ArkStringTraitType],
+])
+
+testCompileError('Generic method with the wrong bounds for its trait', 'trait A { a: fn(self): Num }; trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn<T: A>(self, x: T): Num { x.a() } }', `\
+Line 1, col 106:
+> 1 | trait A { a: fn(self): Num }; trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn<T: A>(self, x: T): Num { x.a() } }
+                                                                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Method \`f' should have type fn<T> (P, T): Num, as in trait F, but has type fn<T: A> (P, T): Num`)
+
+testCompileError('Generic method with too few type parameters for its trait', 'trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn(self, x: Num): Num { x } }', `\
+Line 1, col 76:
+> 1 | trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn(self, x: Num): Num { x } }
+                                                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Method \`f' should have type fn<T> (P, T): Num, as in trait F, but has type fn (P, Num): Num`)
+
+testCompileError('Argument that does not satisfy a bound of a generic method', 'trait A { a: fn(self): Num }; struct P { x: Num }; impl P { f: fn<T: A>(self, t: T): Num { t.a() } }; P {x = 1}.f("a")', `\
+Line 1, col 115:
+> 1 | trait A { a: fn(self): Num }; struct P { x: Num }; impl P { f: fn<T: A>(self, t: T): Num { t.a() } }; P {x = 1}.f("a")
+                                                                                                                        ^~~
+
+Str does not implement A, the bound of T`)
+
+testCompileError('Generic method called with inconsistent types', 'struct P { x: Num }; impl P { f: fn<T>(self, a: T, b: T): T { a } }; P {x = 1}.f(1, "a")', `\
+Line 1, col 85:
+> 1 | struct P { x: Num }; impl P { f: fn<T>(self, a: T, b: T): T { a } }; P {x = 1}.f(1, "a")
+                                                                                          ^~~
+
+Expecting Num found Str`)
+
 testCompileError('Conditional impl', 'struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }', `\
 Line 1, col 66:
 > 1 | struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }
@@ -1729,13 +1771,6 @@ Line 1, col 98:
                                                                                                        ^
 
 Struct P already implements T`)
-
-testCompileError('Generic method', 'struct P { x: Num }; impl P { f: fn<T>(self, t: T) { t } }', `\
-Line 1, col 36:
-> 1 | struct P { x: Num }; impl P { f: fn<T>(self, t: T) { t } }
-                                         ^~~
-
-Generic methods are not supported yet`)
 
 testCompileError('Variant literal of a type parameter', 'fn<T>(x: T) { T.A {} }', `\
 Line 1, col 15:
