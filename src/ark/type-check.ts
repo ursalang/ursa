@@ -74,7 +74,7 @@ import {
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, type ImplScope, ArkTraitType, ArkUnionType, ArkTypeVar, ArkMethodType,
+  ArkSelfType, ArkStructType, type Impl, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -269,11 +269,15 @@ function typeEnvironment(ty: ArkType): Map<ArkTypeVar, ArkType> {
   return new Map()
 }
 
-// Substitute the type of the receiver for Self, and the type arguments of
-// `envType` (by default, the receiver's) for its type parameters, in the
+// Substitute types for type variables in a type.
+export function substitute(ty: ArkType, env: Map<ArkTypeVar, ArkType>): ArkType {
+  return mapType(ty, (t) => (t instanceof ArkTypeVar ? env.get(t) : undefined))
+}
+
+// Substitute the type of the receiver for Self, and the types given by `env`
+// (by default, the receiver's type arguments) for type parameters, in the
 // type of a method or member.
-function substSelf<T extends ArkType>(ty: T, selfType: ArkType, envType = selfType): T {
-  const env = typeEnvironment(envType)
+function substSelf<T extends ArkType>(ty: T, selfType: ArkType, env = typeEnvironment(selfType)): T {
   return mapType(ty, (t) => {
     if (t === ArkSelfType || (t instanceof ArkTypeVar && t.isSelf)) {
       return selfType
@@ -282,66 +286,56 @@ function substSelf<T extends ArkType>(ty: T, selfType: ArkType, envType = selfTy
   }) as T
 }
 
-// Substitute type arguments for type parameters in a type.
-function substParams(ty: ArkType, params: ArkTypeVar[], args: ArkType[]): ArkType {
-  const env = new Map(params.map((p, i) => [p, args[i]]))
-  return mapType(ty, (t) => (t instanceof ArkTypeVar ? env.get(t) : undefined))
+// The type that has a type's methods and impls: for an instance of a generic
+// type, the generic type.
+function baseType(ty: ArkType): ArkType {
+  return ty instanceof ArkInstantiatedType ? ty.baseType : ty
 }
 
-// The type of a method of a trait, as implemented by a struct: the trait's
-// type parameters are replaced by the impl's type arguments.
-function traitMethodForStruct(
-  structType: ArkStructType,
-  trait: ArkTraitType,
-  method: ArkMethodType,
-): ArkMethodType {
-  const args = structType.traitArgs.get(trait)
-  return args === undefined
-    ? method
-    : new ArkMethodType(substParams(method.type, trait.typeParameters, args) as ArkFnType, method.isPub)
+// The type environment in which to use an impl on a receiver: the
+// receiver's type arguments for the impl's type parameters, and, if the impl
+// is of a generic trait, its arguments for the trait's type parameters.
+function implEnvironment(impl: Impl, receiver: ArkType, trait?: ArkTraitType): Map<ArkTypeVar, ArkType> {
+  const args = [...typeEnvironment(receiver).values()]
+  const env = new Map(impl.typeParameters.map((p, i) => [p, args[i]]))
+  const traitEnv = impl.traitArgs.map(
+    (arg, i): [ArkTypeVar, ArkType] => [trait!.typeParameters[i], substitute(arg, env)],
+  )
+  return new Map([...env, ...traitEnv])
 }
 
-// Find a method of a struct, an inherent method or a method of a trait it
-// implements, and the impl that gives it.
-function structMethod(
-  structType: ArkStructType,
-  name: string,
-): {method: ArkMethodType, impl: ImplScope | undefined} | undefined {
-  const method = structType.methods.get(name)
-  if (method !== undefined) {
-    return {method, impl: structType.methodImpls.get(name)}
+// A method of a type, with the type environment in which to use it, and the
+// impl that gives it, if any.
+type FoundMethod = {
+  method: ArkMethodType
+  env: Map<ArkTypeVar, ArkType>
+  impl?: Impl
+}
+
+// Find a method of a type: a method of a built-in type, an inherent method
+// of a struct, or a method of a trait that a struct implements.
+function findMethod(receiver: ArkType, name: string): FoundMethod | undefined {
+  const base = baseType(receiver)
+  if (base instanceof ArkTraitType) {
+    const method = base.getMethod(name)
+    return method && {method, env: typeEnvironment(receiver)}
   }
-  for (const trait of structType.traits) {
-    const traitMethod = trait.methods.get(name)
-    if (traitMethod !== undefined) {
-      return {
-        method: traitMethodForStruct(structType, trait, traitMethod),
-        impl: structType.traitImpls.get(trait),
+  if (base instanceof ArkStructType) {
+    const method = base.methods.get(name)
+    if (method !== undefined) {
+      // The methods of a built-in enum do not come from an impl.
+      const impl = base.methodImpls.get(name)
+      const env = impl === undefined ? typeEnvironment(receiver) : implEnvironment(impl, receiver)
+      return {method, env, impl}
+    }
+    for (const [trait, impl] of base.traits) {
+      const traitMethod = trait.methods.get(name)
+      if (traitMethod !== undefined) {
+        return {method: traitMethod, env: implEnvironment(impl, receiver, trait), impl}
       }
     }
   }
   return undefined
-}
-
-// Whether a type implements a trait.
-function implementsTrait(ty_: ArkType, trait: ArkTraitType): boolean {
-  const ty = prune(ty_)
-  if (trait === ArkStructTraitType || ty === trait) {
-    return true // Every type implements Struct.
-  }
-  if (ty instanceof ArkTraitType) {
-    return [...ty.superTraits].some((t) => implementsTrait(t, trait))
-  }
-  if (ty instanceof ArkInstantiatedType) {
-    return implementsTrait(ty.baseType, trait)
-  }
-  if (ty instanceof ArkStructType) {
-    return [...ty.traits].some((t) => implementsTrait(t, trait))
-  }
-  if (ty instanceof ArkUnionType) {
-    return [...ty.types].every((t) => implementsTrait(t, trait))
-  }
-  return false
 }
 
 // The trait of a type-parameter bound, which may be a generic trait's
@@ -568,79 +562,82 @@ class TypeChecker {
     if (this.occursAndAdjustLevels(v, ty)) {
       return false
     }
-    if (!this.satisfiesBounds(v, ty)) {
+    if (!this.satisfiesBounds(ty, v.bounds, v)) {
       return false
     }
     v.instance = isDynamic(ty) ? ArkAnyType : ty
     return true
   }
 
-  // Check that `ty` satisfies the bounds of `v`, which it is about to
-  // instantiate. If `ty` is a type variable, it acquires the bounds, unless
-  // it is a type parameter, whose own bounds must imply them.
-  satisfiesBounds(v: ArkTypeVar, ty_: ArkType): boolean {
+  // Check that `ty` satisfies `bounds`, the bounds of type parameter
+  // `param`, recording why if it does not.
+  satisfiesBounds(ty: ArkType, bounds: ArkType[], param: ArkTypeVar): boolean {
+    return bounds.every((bound) => {
+      this.boundFailure = undefined
+      if (this.satisfiesBound(ty, bound)) {
+        return true
+      }
+      this.boundFailure ??= `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(param)}`
+      return false
+    })
+  }
+
+  // Whether a type satisfies a bound, that is, implements a trait. If the
+  // bound is an instance of a generic trait, the type must implement the
+  // trait with type arguments that unify with the bound's. If the type is a
+  // type variable, it acquires the bound, unless it is a type parameter,
+  // whose own bounds must imply it.
+  satisfiesBound(ty_: ArkType, bound_: ArkType): boolean {
     const ty = prune(ty_)
-    if (v.bounds.length === 0 || isDynamic(ty)) {
-      return true
+    const bound = prune(bound_)
+    const trait = boundTrait(bound)!
+    if (isDynamic(ty) || trait === ArkStructTraitType) {
+      return true // Every type implements Struct.
     }
     if (isBindable(ty)) {
       this.save(ty)
-      ty.bounds = [...new Set([...ty.bounds, ...v.bounds])]
+      ty.bounds = [...new Set([...ty.bounds, bound])]
       return true
     }
-    for (const bound_ of v.bounds) {
-      const bound = prune(bound_)
-      const ok = bound instanceof ArkInstantiatedType
-        ? this.satisfiesGenericBound(ty, bound)
-        : [ty, ...(isRigid(ty) ? ty.bounds : [])].some((t) => implementsTrait(t, boundTrait(bound)!))
-      if (!ok) {
-        this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(v)}`
-        return false
-      }
-      const impl = this.unavailableTraitImpl(ty, boundTrait(bound)!)
-      if (impl !== undefined) {
-        this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)} here: its impl can only be used after it, in the same block`
-        return false
-      }
+    if (isRigid(ty)) {
+      return ty.bounds.some((b) => this.satisfiesBound(b, bound))
+    }
+    if (ty instanceof ArkUnionType) {
+      return [...ty.types].every((t) => this.satisfiesBound(t, bound))
+    }
+    const base = baseType(ty)
+    if (base === trait) {
+      return this.unify(ty, bound)
+    }
+    if (base instanceof ArkTraitType) {
+      return [...base.superTraits].some((t) => this.satisfiesBound(t, bound))
+    }
+    const impl = base instanceof ArkStructType ? base.traits.get(trait) : undefined
+    if (impl === undefined) {
+      return false
+    }
+    if (!impl.contains(this.useLoc)) {
+      this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)} here: its impl can only be used after it, in the same block`
+      return false
+    }
+    const env = implEnvironment(impl, ty, trait)
+    const boundArgs = [...typeEnvironment(bound).values()]
+    if (trait.typeParameters.some((p, i) => !this.unify(env.get(p)!, boundArgs[i]))) {
+      return false
+    }
+    if (!this.meetsConditions(impl, env)) {
+      this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, as ${this.boundFailure}`
+      return false
     }
     return true
   }
 
-  // The impl, if any, that makes a struct type implement a trait, if the
-  // code being checked is not in its scope.
-  unavailableTraitImpl(ty_: ArkType, trait: ArkTraitType): ImplScope | undefined {
-    const ty = prune(ty_)
-    const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
-    if (!(structType instanceof ArkStructType)) {
-      return undefined
-    }
-    const impls = [...structType.traits].filter((t) => implementsTrait(t, trait))
-      .map((t) => structType.traitImpls.get(t))
-    return impls.every((impl) => impl !== undefined && !impl.contains(this.useLoc))
-      ? impls[0]
-      : undefined
-  }
-
-  // Whether a type satisfies a bound that is an instance of a generic
-  // trait: it is an instance of the trait whose type arguments unify with
-  // the bound's, or a struct that implements such an instance.
-  satisfiesGenericBound(ty: ArkType, bound: ArkInstantiatedType): boolean {
-    if (ty instanceof ArkInstantiatedType && ty.baseType === bound.baseType) {
-      return this.unify(ty, bound)
-    }
-    if (isRigid(ty)) {
-      return ty.bounds.some((b) => this.satisfiesGenericBound(prune(b), bound))
-    }
-    const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
-    if (!(structType instanceof ArkStructType) || !(bound.baseType instanceof ArkTraitType)) {
-      return false
-    }
-    const args = structType.traitArgs.get(bound.baseType)
-    if (args === undefined) {
-      return false
-    }
-    const boundArgs = [...bound.typeArguments.values()]
-    return args.every((arg, i) => this.unify(substSelf(arg, ty), boundArgs[i]))
+  // Whether the type arguments given by `env` satisfy the bounds of an
+  // impl's type parameters.
+  meetsConditions(impl: Impl, env: Map<ArkTypeVar, ArkType>): boolean {
+    return impl.typeParameters.every(
+      (p) => this.satisfiesBounds(env.get(p)!, p.bounds.map((b) => substitute(b, env)), p),
+    )
   }
 
   unify(t1_: ArkType, t2_: ArkType): boolean {
@@ -772,18 +769,16 @@ class TypeChecker {
   }
 
   // The type of a method as invoked on a receiver: Self is replaced by the
-  // type of the receiver, the type parameters of `envType` (by default, the
-  // receiver's) by its type arguments, and the method's own type parameters
-  // by fresh type variables.
-  methodInstance(method: ArkMethodType, receiver: ArkType, envType = receiver): ArkFnType {
-    const type = substSelf(method.type, receiver, envType)
+  // type of the receiver, the type parameters in `env` by their arguments,
+  // and the method's own type parameters by fresh type variables.
+  methodInstance(method: ArkMethodType, receiver: ArkType, env: Map<ArkTypeVar, ArkType>): ArkFnType {
+    const type = substSelf(method.type, receiver, env)
     const params = method.type.typeParameters
     const fresh = new Map(params.map((p) => [p, new ArkTypeVar(this.level, p.name)]))
-    const freshen = (ty: ArkType) => mapType(ty, (t) => (t instanceof ArkTypeVar ? fresh.get(t) : undefined))
     for (const [p, v] of fresh) {
-      v.bounds = p.bounds.map((b) => freshen(substSelf(b, receiver, envType)))
+      v.bounds = p.bounds.map((b) => substitute(substSelf(b, receiver, env), fresh))
     }
-    return freshen(type) as ArkFnType
+    return substitute(type, fresh) as ArkFnType
   }
 
   applyMethod(
@@ -791,9 +786,9 @@ class TypeChecker {
     exp: ArkInvoke,
     receiver: ArkType,
     argTypes: ArkType[],
-    envType: ArkType = receiver,
+    env = typeEnvironment(receiver),
   ): ArkType {
-    const fnType = this.methodInstance(method, receiver, envType)
+    const fnType = this.methodInstance(method, receiver, env)
     this.checkArgs(fnType.params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
     return fnType.returnType
   }
@@ -815,36 +810,38 @@ class TypeChecker {
     const universalMethod = ArkStructTraitType.getMethod(exp.prop)
     if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType
       || receiver instanceof ArkInstantiatedType) {
-      const baseType = receiver instanceof ArkInstantiatedType ? receiver.baseType : receiver
-      // A struct has the methods of every type, such as `equals`.
-      let method: ArkMethodType | undefined
-      if (baseType instanceof ArkStructType) {
-        const found = structMethod(baseType, exp.prop)
+      const found = findMethod(receiver, exp.prop)
+      if (found?.impl !== undefined) {
         // Values may be compared outside the block of an impl of Eq.
-        const impl = found?.impl
-        const mayEscape = exp.prop === 'equals'
-        if (impl !== undefined && !(mayEscape ? impl.isBefore(exp.sourceLoc) : impl.contains(exp.sourceLoc))) {
+        const isInScope = exp.prop === 'equals'
+          ? found.impl.isBefore(exp.sourceLoc)
+          : found.impl.contains(exp.sourceLoc)
+        this.useLoc = exp.sourceLoc
+        if (!isInScope) {
           this.error(`Method \`${exp.prop}' of ${typeName(receiver)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
+        } else if (!this.meetsConditions(found.impl, found.env)) {
+          this.error(`Method \`${exp.prop}' of ${typeName(receiver)} is not available, as ${this.boundFailure}`, exp.sourceLoc)
         }
-        method = found?.method ?? universalMethod
-      } else {
-        method = baseType.getMethod(exp.prop)
+        this.useLoc = undefined
       }
+      // A struct has the methods of every type, such as `equals`.
+      const base = baseType(receiver)
+      const method = found?.method ?? (base instanceof ArkStructType ? universalMethod : undefined)
       if (method === undefined) {
-        const hint = baseType instanceof ArkStructType && baseType.functions.has(exp.prop)
-          ? `: it is a function without \`self', so write ${typeName(baseType)}.${exp.prop}(…)`
+        const hint = base instanceof ArkStructType && base.functions.has(exp.prop)
+          ? `: it is a function without \`self', so write ${typeName(base)}.${exp.prop}(…)`
           : ''
         this.error(`Invalid method \`${exp.prop}'${hint}`, exp.sourceLoc)
         return ArkAnyType
       }
-      return this.applyMethod(method, exp, receiver, argTypes)
+      return this.applyMethod(method, exp, receiver, argTypes, found?.env)
     }
     // A type variable with bounds has the methods of its bounds' traits.
     if (receiver instanceof ArkTypeVar && receiver.bounds.length > 0) {
       for (const bound of receiver.bounds) {
         const method = boundTrait(bound)!.getMethod(exp.prop)
         if (method !== undefined) {
-          return this.applyMethod(method, exp, receiver, argTypes, bound)
+          return this.applyMethod(method, exp, receiver, argTypes, typeEnvironment(bound))
         }
       }
       if (universalMethod === undefined && !receiver.isRigid) {
@@ -919,12 +916,13 @@ class TypeChecker {
   // Whether a method of a type or trait `candidate` could be the one invoked
   // by a deferred invocation, given what is known about the types of its
   // arguments and result.
-  fitsInvocation(d: Deferred, candidate: ArkStructType | ArkTraitType, method: ArkMethodType): boolean {
+  fitsInvocation(d: Deferred, candidate: ArkStructType | ArkTraitType): boolean {
     let fits = false
     // Undo the unification whether or not it succeeds.
     this.tryUnifying(() => {
       const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
-      const fnType = this.methodInstance(method, receiver)
+      const {method, env} = findMethod(receiver, d.exp.prop)!
+      const fnType = this.methodInstance(method, receiver, env)
       const params = fnType.params?.slice(1)
       const argsFit = params === undefined || (params.length === d.argTypes.length
         && params.every((p, i) => this.unify(p.type, d.argTypes[i])))
@@ -946,7 +944,7 @@ class TypeChecker {
         const structs = d.exp.scope.structs.filter((s) => s.methods.has(prop))
         let candidates = [...structs, ...traits]
         if (candidates.length > 1) {
-          candidates = candidates.filter((c) => this.fitsInvocation(d, c, c.methods.get(prop)!))
+          candidates = candidates.filter((c) => this.fitsInvocation(d, c))
         }
         if (candidates.length === 1) {
           const [candidate] = candidates
@@ -1159,6 +1157,14 @@ class TypeChecker {
     }
     if (literalType instanceof ArkInstantiatedType) {
       this.adopt(literalType, this.level)
+      this.useLoc = exp.sourceLoc
+      const env = literalType.typeArguments
+      for (const [param, arg] of env) {
+        if (!this.satisfiesBounds(arg, param.bounds.map((b) => substitute(b, env)), param)) {
+          this.error(this.boundFailure!, exp.sourceLoc)
+        }
+      }
+      this.useLoc = undefined
     }
     for (const [name, v] of exp.members) {
       const ty = this.infer(v)
@@ -1174,8 +1180,12 @@ class TypeChecker {
         v.type = memberType
         continue
       }
-      if (!this.unifyMember(memberType, ty)) {
-        this.error(`Member \`${name}' of ${kind} ${structType.name} should be ${typeName(memberType)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
+      this.boundFailure = undefined
+      this.useLoc = v.sourceLoc
+      const ok = this.unifyMember(memberType, ty)
+      this.useLoc = undefined
+      if (!ok) {
+        this.error(this.boundFailure ?? `Member \`${name}' of ${kind} ${structType.name} should be ${typeName(memberType)}, but is ${typeName(ty)}`, v.sourceLoc ?? exp.sourceLoc)
       }
     }
     const missing = [...structType.members.keys()].filter((name) => !exp.members.has(name))
@@ -1449,8 +1459,8 @@ class TypeChecker {
       if (!impl.contains(exp.sourceLoc)) {
         this.error(`Function \`${exp.name}' of ${typeName(exp.structType)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
       }
-      // The type parameters of a generic struct are inferred.
-      return this.instantiate(type, new Set([...exp.structType.typeParameters, ...type.typeParameters]))
+      // The type parameters of the impl are inferred.
+      return this.instantiate(type, new Set([...impl.typeParameters, ...type.typeParameters]))
     } else if (exp instanceof ArkVariantRef) {
       // The value of a unit variant, or the descriptor of a variant with
       // members.
@@ -1509,6 +1519,15 @@ class TypeChecker {
       return ty
     } else if (exp instanceof ArkImpl) {
       this.infer(exp.descriptor)
+      // The conditions of an impl of a trait must imply those of the impls
+      // of its super-traits.
+      for (const superTrait of exp.trait?.superTraits ?? []) {
+        const base = baseType(exp.structType!)
+        const impl = base instanceof ArkStructType ? base.traits.get(superTrait) : undefined
+        if (impl !== undefined && !this.meetsConditions(impl, implEnvironment(impl, exp.structType!))) {
+          this.error(`Implementing ${exp.trait!.name} for ${typeName(exp.structType!)} requires it to implement ${superTrait.name}, but ${this.boundFailure}`, exp.sourceLoc)
+        }
+      }
       for (const [name, method] of exp.methods) {
         // The type of a method of a trait impl is that of the trait's
         // method, for the impl's struct.
@@ -1686,14 +1705,13 @@ class TypeChecker {
   ): {expected: ArkFnType, sameParams: boolean} {
     const trait = impl.trait!
     const params = traitType.typeParameters
-    const inImpl = (ty: ArkType) => substSelf(
-      impl.traitArgs === undefined ? ty : substParams(ty, trait.typeParameters, impl.traitArgs),
-      impl.structType!,
-    )
+    const traitEnv = new Map(impl.traitArgs?.map((arg, i) => [trait.typeParameters[i], arg]))
+    const inImpl = (ty: ArkType) => substSelf(ty, impl.structType!, traitEnv)
     if (params.length !== type.typeParameters.length) {
       return {expected: inImpl(traitType) as ArkFnType, sameParams: false}
     }
-    const rename = (ty: ArkType) => substParams(inImpl(ty), params, type.typeParameters)
+    const renaming = new Map(params.map((p, i) => [p, type.typeParameters[i]]))
+    const rename = (ty: ArkType) => substitute(inImpl(ty), renaming)
     const sameParams = params.every((p, i) => {
       const expected = p.bounds.map(rename)
       const given = type.typeParameters[i].bounds

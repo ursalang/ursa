@@ -16,7 +16,7 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, ImplScope, ArkMemberType, ArkMethodType,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, ArkMemberType, ArkMethodType,
   isGeneric, ArkGenAlias,
 } from '../ark/type.js'
 import {
@@ -34,7 +34,7 @@ import {
 import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
-import {typecheck} from '../ark/type-check.js'
+import {substitute, typecheck} from '../ark/type-check.js'
 
 type ParserOperations = {
   toExp(a: ParserArgs): ArkExp
@@ -463,7 +463,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
 
 // Report a method name that a struct would get from two places.
 function checkMethodClash(a: ParserArgs, structType: ArkStructType, name: string, source: Interval, trait?: ArkTraitType) {
-  const traits = [...structType.traits].filter((t) => t !== trait && t.getMethod(name) !== undefined)
+  const traits = [...structType.traits.keys()].filter((t) => t !== trait && t.getMethod(name) !== undefined)
   if ((trait !== undefined && structType.methods.has(name)) || traits.length > 0) {
     a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already has a method \`${name}'`, source))
   }
@@ -494,8 +494,7 @@ function declareImpl(
     a.errors.push(new ArkCompilerError(`An impl for ${structName(structType)} must be in the same block as its declaration`, structNode.source))
     return
   }
-  // The impl's type parameters are the struct's: `impl<T> Box<T>`.
-  const typeVars = new Map(a.typeVars)
+  // The impl's type parameters stand for the struct's: `impl<T> Box<T>`.
   const implParams = typeParams.children.length > 0
     ? typeParams.children[0].children[1].asIteration().children
     : []
@@ -516,20 +515,19 @@ function declareImpl(
     ))
     return
   }
-  for (const p of implParams) {
-    if (p.children[1].children.length > 0) {
-      a.errors.push(new ArkCompilerError('Conditional impls (with bounds on their type parameters) are not supported yet', p.source))
-      return
-    }
-    const name = p.children[0].sourceString
-    typeVars.set(name, structType.typeParameters[argNames.indexOf(name)])
-  }
+  const paramA = withTypeParams(a, typeParams)
+  const implTypeParams = argNames.map((name) => paramA.typeVars!.get(name)!)
+  // The bounds of the struct's type parameters hold for any instance of it.
+  const structEnv = new Map(structType.typeParameters.map((p, i) => [p, implTypeParams[i]]))
+  structType.typeParameters.forEach((p, i) => {
+    implTypeParams[i].bounds.push(...p.bounds.map((b) => substitute(b, structEnv)))
+  })
   const selfType = isGeneric(structType)
-    ? new ArkInstantiatedType(structType, structType.typeParameters)
+    ? new ArkInstantiatedType(structType, implTypeParams)
     : structType
   const types = new Map(a.types)
   types.set('Self', selfType)
-  const implA = {...a, types, typeVars}
+  const implA = {...paramA, types}
   let trait: ArkTraitType | undefined
   let traitArgs: ArkType[] | undefined
   if (forClause.children.length > 0) {
@@ -546,6 +544,7 @@ function declareImpl(
       traitArgs = [...traitType.typeArguments.values()]
     }
   }
+  const implInfo = new Impl(impl.source, block, implTypeParams, traitArgs)
   const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType, trait === undefined))
   const names = new Set<string>()
   for (const info of infos) {
@@ -564,12 +563,12 @@ function declareImpl(
         if (structType instanceof ArkEnumType && structType.variants.has(info.name)) {
           a.errors.push(new ArkCompilerError(`Enum ${structName(structType)} already has a variant \`${info.name}'`, source))
         }
-        structType.functions.set(info.name, {type: info.fn.type, impl: new ImplScope(impl.source, block)})
+        structType.functions.set(info.name, {type: info.fn.type, impl: implInfo})
         continue
       }
       checkMethodClash(a, structType, info.name, source)
       structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
-      structType.methodImpls.set(info.name, new ImplScope(impl.source, block))
+      structType.methodImpls.set(info.name, implInfo)
     } else if (!trait.methods.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Method \`${info.name}' is not in trait ${trait.name}`, source))
     }
@@ -581,11 +580,7 @@ function declareImpl(
     for (const name of trait.methods.keys()) {
       checkMethodClash(a, structType, name, target.source, trait)
     }
-    structType.traits.add(trait)
-    structType.traitImpls.set(trait, new ImplScope(impl.source, block))
-    if (traitArgs !== undefined) {
-      structType.traitArgs.set(trait, traitArgs)
-    }
+    structType.traits.set(trait, implInfo)
   }
   a.decls!.set(impl.source.startIdx, {
     type: structType, selfType, trait, a: implA, methods: infos,
@@ -673,7 +668,7 @@ function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
   const forClause = impl.children[3]
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : impl.children[2]
   const descriptor = descriptorRef(a, structType, structNode.source)
-  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, structType.traitArgs.get(info.trait!))
+  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, info.trait && structType.traits.get(info.trait)?.traitArgs)
 }
 
 // Compile a trait declaration to a let-binding of its descriptor: a struct

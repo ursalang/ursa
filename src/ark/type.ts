@@ -76,16 +76,23 @@ export class ArkMemberType {
   ) {}
 }
 
-// A struct type. A declared struct has a name, and is compared by
-// identity (nominally). The type of an anonymous `Struct {…}` literal has
-// no name, and is compared structurally: two anonymous struct types are the
-// same type if they have the same members, whose types are the same.
-// Where an impl's methods may be used: like a variable, from the impl to
-// the end of its block.
-export class ImplScope {
-  constructor(public impl: Interval, public block: Interval) {}
+// An impl.
+export class Impl {
+  constructor(
+    // The source of the impl, and of the block that it is in.
+    public impl: Interval,
+    public block: Interval,
+    // The impl's type parameters, in the order of the type parameters of the
+    // type it is for that they stand for. The types of the impl's methods
+    // are in terms of them. A bound on one is a condition: the impl is only
+    // for the types whose arguments satisfy it.
+    public typeParameters: ArkTypeVar[] = [],
+    // For an impl of a generic trait, the trait's type arguments.
+    public traitArgs: ArkType[] = [],
+  ) {}
 
-  // Whether code at `use` is in the scope. Code without a location, or
+  // Whether code at `use` may use the impl: like a variable, it is in scope
+  // from where it is to the end of its block. Code without a location, or
   // from other source (which cannot name the struct), is allowed.
   contains(use: Interval | undefined): boolean {
     return use === undefined || use.sourceString !== this.impl.sourceString
@@ -100,51 +107,34 @@ export class ImplScope {
   }
 }
 
+// A struct type. A declared struct has a name, and is compared by
+// identity (nominally). The type of an anonymous `Struct {…}` literal has
+// no name, and is compared structurally: two anonymous struct types are the
+// same type if they have the same members, whose types are the same.
 export class ArkStructType {
   constructor(
     public name: string | undefined,
     // public superType: ArkStructType,
     public members: Map<string, ArkMemberType>,
-    public traits: Set<ArkTraitType> = new Set(),
     public typeParameters: ArkTypeVar[] = [],
   ) {}
 
-  // The struct's methods, from its impls: its inherent methods, and the
-  // methods of the traits it implements, with their types as they are for
-  // this struct.
+  // The struct's inherent methods, and the impls that give them.
   public methods = new Map<string, ArkMethodType>()
+  public methodImpls = new Map<string, Impl>()
 
-  // The type arguments of the generic traits the struct implements, in
-  // terms of its type parameters.
-  public traitArgs = new Map<ArkTraitType, ArkType[]>()
+  // The traits the struct implements, and the impls of them.
+  public traits = new Map<ArkTraitType, Impl>()
 
   // The struct's associated functions: the functions in its impls that do
   // not have a `self` parameter.
-  public functions = new Map<string, {type: ArkFnType, impl: ImplScope}>()
-
-  // The scopes of the impls that give the struct's methods and traits.
-  public methodImpls = new Map<string, ImplScope>()
-  public traitImpls = new Map<ArkTraitType, ImplScope>()
+  public functions = new Map<string, {type: ArkFnType, impl: Impl}>()
 
   // For a variant of an enum, the enum.
   public enumType: ArkEnumType | undefined = undefined
 
   public isAnonymous(): boolean {
     return this.name === undefined
-  }
-
-  public getMethod(name: string): ArkMethodType | undefined {
-    const method = this.methods.get(name)
-    if (method !== undefined) {
-      return method
-    }
-    for (const t of this.traits) {
-      const m = t.getMethod(name)
-      if (m !== undefined) {
-        return m
-      }
-    }
-    return undefined
   }
 }
 

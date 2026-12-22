@@ -1282,12 +1282,89 @@ Line 1, col 85:
 
 Expecting Num found Str`)
 
-testCompileError('Conditional impl', 'struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }', `\
-Line 1, col 66:
-> 1 | struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }
-                                                                       ^~~~~~~
+const showBox = 'struct Box<T> { v: T }; trait Show { show: fn(self): Str; twice: fn(self): Str { self.show() + self.show() } }; struct S { }; impl Show for S { show: fn(self) { "s" } }; impl<A: Show> Show for Box<A> { show: fn(self) { "[" + self.v.show() + "]" } }; '
 
-Conditional impls (with bounds on their type parameters) are not supported yet`)
+testGroup('Conditional impls', [
+  [`${showBox}Box {v = Box {v = S {}}}.twice()`, '[[s]][[s]]', ArkStringTraitType],
+  [`${showBox}let f = fn<T: Show>(x: T): Str { x.show() }; f(Box {v = Box {v = S {}}})`, '[[s]]', ArkStringTraitType],
+  // The condition follows from the bound of a type parameter.
+  [`${showBox}let f = fn<T: Show>(x: T): Str { Box {v = x}.show() }; f(S {})`, '[s]', ArkStringTraitType],
+  // The other members of a struct whose type arguments do not meet the
+  // condition may still be used.
+  [`${showBox}Box {v = 1}.v`, 1, ArkNumberTraitType],
+  // The impl's type parameters may have other names and another order than
+  // the struct's.
+  ['struct P<A, B> { a: A; b: B }; impl<X: Num, Y: Str> P<Y, X> { f: fn(self): Num { self.a.len() + self.b } }; P {a = "abc"; b = 4}.f()', 7, ArkNumberTraitType],
+  // Conditional equality.
+  ['struct Box<T> { v: T }; impl<T: Eq> Eq for Box<T> { equals: fn(self, o) { self.v == o.v } }; let b = fn(v: Num) { Box {v = Box {v = v}} }; [b(1) == b(1), b(1) == b(2)]', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // A conditional impl of a generic trait.
+  ['trait Seq<T> { first: fn(self): T }; struct L<T> { l: List<T> }; impl<T: Num> Seq<T> for L<T> { first: fn(self) { self.l.get(0) } }; let f = fn<Q: Seq<Num>>(q: Q): Num { q.first() + 1 }; f(L {l = [1]})', 2, ArkNumberTraitType],
+  // A bound on a struct's type parameter holds in its impls.
+  ['trait A { a: fn(self): Num }; struct P { }; impl A for P { a: fn(self) { 3 } }; struct Box<T: A> { v: T }; impl<T> Box<T> { b: fn(self): Num { self.v.a() } }; Box {v = P {}}.b()', 3, ArkNumberTraitType],
+])
+
+testCompileError('Method of a conditional impl whose condition is not met', 'struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; Box {v = 1}.show()', `\
+Line 1, col 129:
+> 1 | struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; Box {v = 1}.show()
+                                                                                                                                      ^~~~~~~~~~~~~~~~~~
+
+Method \`show' of Box<Num> is not available, as Num does not implement Show, the bound of T`)
+
+testCompileError('Conditional impl that does not satisfy a bound', 'struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; let f = fn<S: Show>(x: S): Str { x.show() }; f(Box {v = 1})', `\
+Line 1, col 176:
+> 1 | struct Box<T> { v: T }; trait Show { show: fn(self): Str }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; let f = fn<S: Show>(x: S): Str { x.show() }; f(Box {v = 1})
+                                                                                                                                                                                     ^~~~~~~~~~~
+
+Box<Num> does not implement Show, as Num does not implement Show, the bound of T`)
+
+testCompileError('Conditional impl of Eq whose condition is not met', 'struct Box<T> { v: T }; struct P { }; impl<T: Eq> Eq for Box<T> { equals: fn(self, o) { self.v == o.v } }; Box {v = P {}} == Box {v = P {}}', `\
+Line 1, col 108:
+> 1 | struct Box<T> { v: T }; struct P { }; impl<T: Eq> Eq for Box<T> { equals: fn(self, o) { self.v == o.v } }; Box {v = P {}} == Box {v = P {}}
+                                                                                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Method \`equals' of Box<P> is not available, as P does not implement Eq, the bound of T`)
+
+testCompileError('Conditional impl of a super-trait', 'struct Box<T> { v: T }; trait A { a: fn(self): Num }; trait B: A { b: fn(self): Num }; impl<T: A> A for Box<T> { a: fn(self) { self.v.a() } }; impl<T> B for Box<T> { b: fn(self) { 1 } }', `\
+Line 1, col 144:
+> 1 | struct Box<T> { v: T }; trait A { a: fn(self): Num }; trait B: A { b: fn(self): Num }; impl<T: A> A for Box<T> { a: fn(self) { self.v.a() } }; impl<T> B for Box<T> { b: fn(self) { 1 } }
+                                                                                                                                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Implementing B for Box<T> requires it to implement A, but T does not implement A, the bound of T`)
+
+testCompileError('Conditional inherent impl whose condition is not met', 'struct Box<T> { v: T }; impl<T: Num> Box<T> { double: fn(self): Num { self.v * 2 } }; Box {v = "a"}.double()', `\
+Line 1, col 87:
+> 1 | struct Box<T> { v: T }; impl<T: Num> Box<T> { double: fn(self): Num { self.v * 2 } }; Box {v = "a"}.double()
+                                                                                            ^~~~~~~~~~~~~~~~~~~~~~
+
+Method \`double' of Box<Str> is not available, as Str does not implement Num, the bound of T`)
+
+testCompileError('Associated function of a conditional impl whose condition is not met', 'struct Box<T> { v: T }; impl<T: Num> Box<T> { new: fn(v: T): Box<T> { Box {v = v} } }; Box.new("a")', `\
+Line 1, col 96:
+> 1 | struct Box<T> { v: T }; impl<T: Num> Box<T> { new: fn(v: T): Box<T> { Box {v = v} } }; Box.new("a")
+                                                                                                     ^~~
+
+Str does not implement Num, the bound of T`)
+
+testCompileError('Second conditional impl of a trait', 'struct Box<T> { v: T }; trait A { a: fn(self): Num }; impl<T: Num> A for Box<T> { a: fn(self) { 1 } }; impl<T: Str> A for Box<T> { a: fn(self) { 2 } }', `\
+Line 1, col 117:
+> 1 | struct Box<T> { v: T }; trait A { a: fn(self): Num }; impl<T: Num> A for Box<T> { a: fn(self) { 1 } }; impl<T: Str> A for Box<T> { a: fn(self) { 2 } }
+                                                                                                                          ^
+
+Struct Box already implements A`)
+
+testCompileError('Struct literal that does not satisfy a bound', 'trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box {v = 1}', `\
+Line 1, col 67:
+> 1 | trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box {v = 1}
+                                                                        ^
+
+Num does not implement A, the bound of T`)
+
+testCompileError('Struct literal whose type argument does not satisfy a bound', 'trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box<Num> {v = 1}', `\
+Line 1, col 58:
+> 1 | trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box<Num> {v = 1}
+                                                               ^~~~~~~~~~~~~~~~
+
+Num does not implement A, the bound of T`)
 
 const shape = 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; '
 const area = 'let area = fn(s: Shape): Num { match s { Shape.Circle { radius } => 3 * radius * radius; Rect { w = width; height } => w * height; Empty => 0 } }; '
