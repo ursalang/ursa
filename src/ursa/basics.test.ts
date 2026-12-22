@@ -207,7 +207,13 @@ testGroup('fn', [
 
 testGroup('Type inference', [
   ['let f = fn(x) {x + 1}; f(1)', 2, ArkNumberTraitType],
-  ['let add = fn(a, b) {a + b}; add(1, 2)', 3, ArkNumberTraitType],
+  ['let sub = fn(a, b) {a - b}; sub(3, 1)', 2, ArkNumberTraitType],
+  // `+' is a method of both Num and Str: the type of an argument or of the
+  // result shows which is meant.
+  ['let f = fn(x) {x + "!"}; f("a")', 'a!', ArkStringTraitType],
+  ['let add = fn(a, b: Num) {a + b}; add(1, 2)', 3, ArkNumberTraitType],
+  ['let add = fn(a, b): Str {a + b}; add("a", "b")', 'ab', ArkStringTraitType],
+  ['let f = fn(a, b) {let c = a + b; c * 2}; f(1, 2)', 6, ArkNumberTraitType],
   ['let id = fn(x) {x}; id(1); id("a")', 'a', ArkStringTraitType],
   ['let fac = fn(n) { if n == 0 {1} else {n * fac(n - 1)} }; fac(4)', 24, ArkNumberTraitType],
   ['let e = fn(n) { if n == 0 {true} else {o(n - 1)} } and let o = fn(n) { if n == 0 {false} else {e(n - 1)} }; o(3)', true, ArkBooleanTraitType],
@@ -488,17 +494,17 @@ Num does not take type arguments`)
 })
 
 test('Inferred function types', (t) => {
-  t.is(typeName(compile('let add = fn(a, b) {a + b}; add').type), 'fn (Num, Num): Num')
+  t.is(typeName(compile('let sub = fn(a, b) {a - b}; sub').type), 'fn (Num, Num): Num')
   t.is(typeName(compile('let f = fn(x) {x(3) + 1}; f').type), 'fn (fn (Num): Num): Num')
   t.is(typeName(compile('fn(x) {if x {"a"} else {"b"}}').type), 'fn (Bool): Str')
 })
 
 test('Type error in unannotated function call', (t) => {
-  const error = t.throws(() => compile('let add = fn(a, b) {a + b}; add(1, "a")'), {instanceOf: ArkCompilerError})
+  const error = t.throws(() => compile('let sub = fn(a, b) {a - b}; sub(1, "a")'), {instanceOf: ArkCompilerError})
   t.not(error, undefined)
   t.is(error.message, `\
 Line 1, col 36:
-> 1 | let add = fn(a, b) {a + b}; add(1, "a")
+> 1 | let sub = fn(a, b) {a - b}; sub(1, "a")
                                          ^~~
 
 Expecting Num found Str`)
@@ -584,6 +590,25 @@ function testCompileError(title: string, source: string, message: string, strict
     }
   })
 }
+
+testGroup('String concatenation', [
+  ['"a" + "b"', 'ab', ArkStringTraitType],
+  ['let s = "a"; s + "" + s', 'aa', ArkStringTraitType],
+])
+
+testCompileError('String plus number', '"a" + 1', `\
+Line 1, col 7:
+> 1 | "a" + 1
+            ^
+
+Expecting Str found Num`)
+
+testCompileError('`+\' whose operands could be Num or Str', 'let f = fn(a, b) {a + b}; f', `\
+Line 1, col 19:
+> 1 | let f = fn(a, b) {a + b}; f
+                        ^~~~~
+
+Cannot infer the type of the object whose method \`add' is called`, true)
 
 testGroup('Anonymous structs', [
   ['Struct {;}', {}, recordType([])],

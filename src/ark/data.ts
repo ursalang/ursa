@@ -174,6 +174,7 @@ export const ArkStringTraitType = new ArkTraitType('Str', new Map(), new Set([Ar
 export const ArkNumberTraitType = new ArkTraitType('Num')
 
 ArkStringTraitType.methods = new Map([
+  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkStringTraitType))],
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
 ])
@@ -244,6 +245,7 @@ export class ArkStringVal extends ArkConcreteVal<string> {
   static {
     ArkStringVal.addMethods(
       [
+        ['add', new NativeFn([new ArkTypedId('right', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, right: ArkStringVal) => ArkString(thisVal.val + right.val))],
         ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkStringVal) => ArkNumber(thisVal.val.length))],
         ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, index: ArkNumberVal) => ArkString(thisVal.val[index.val]))],
         ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkStringVal) => stepsOf([...thisVal.val].map((c) => ArkString(c))))],

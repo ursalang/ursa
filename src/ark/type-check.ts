@@ -17,8 +17,9 @@
 // * Method invocation is resolved using the type of the receiver. When the
 //   receiver's type is not yet known, the invocation is deferred until the
 //   enclosing `let` is generalized. At that point, if the method name
-//   belongs to exactly one trait, the receiver is given that trait's type;
-//   otherwise the result of the invocation is `Any`.
+//   belongs to exactly one trait, or to exactly one whose method fits the
+//   types of the arguments and result, the receiver is given that trait's
+//   type; otherwise the result of the invocation is `Any`.
 // * `return`, `break` and `continue` have type `Nonterminating`, which
 //   unifies with every type without constraining it.
 // * When the value of an `if` is used, its branches must have the same
@@ -837,20 +838,44 @@ class TypeChecker {
     }
   }
 
+  // Whether a method of a type or trait `candidate` could be the one invoked
+  // by a deferred invocation, given what is known about the types of its
+  // arguments and result.
+  fitsInvocation(d: Deferred, candidate: ArkStructType | ArkTraitType, method: ArkMethodType): boolean {
+    let fits = false
+    // Undo the unification whether or not it succeeds.
+    this.tryUnifying(() => {
+      const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
+      const fnType = substSelf(method.type, receiver)
+      const params = fnType.params?.slice(1)
+      fits = (params === undefined || (params.length === d.argTypes.length
+        && params.every((p, i) => this.unify(p.type, d.argTypes[i]))))
+        && this.unify(fnType.returnType, d.result)
+      return false
+    })
+    return fits
+  }
+
   // Infer the type of an eligible deferred invocation's receiver from a
-  // method name belonging to only one trait. Return true if successful.
+  // method name belonging to only one trait or struct, or to only one whose
+  // method fits the types of the arguments and result. Return true if
+  // successful.
   inferReceiverFromMethodName(eligible: (d: Deferred) => boolean): boolean {
     for (const d of this.deferred) {
       if (d.exp instanceof ArkInvoke && eligible(d)) {
         const prop = d.exp.prop
         const traits = [...this.traits, ...d.exp.scope.traits].filter((t) => t.methods.has(prop))
         const structs = d.exp.scope.structs.filter((s) => s.methods.has(prop))
-        if (traits.length + structs.length === 1) {
-          if (structs.length === 1) {
-            const struct = structs[0]
-            this.unify(d.receiver, isGeneric(struct) ? this.freshInstance(struct) : struct)
+        let candidates = [...structs, ...traits]
+        if (candidates.length > 1) {
+          candidates = candidates.filter((c) => this.fitsInvocation(d, c, c.methods.get(prop)!))
+        }
+        if (candidates.length === 1) {
+          const [candidate] = candidates
+          if (candidate instanceof ArkStructType) {
+            this.unify(d.receiver, isGeneric(candidate) ? this.freshInstance(candidate) : candidate)
           } else {
-            this.unifyWithTrait(d.receiver, traits[0])
+            this.unifyWithTrait(d.receiver, candidate)
           }
           return true
         }
