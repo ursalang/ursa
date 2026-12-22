@@ -183,6 +183,7 @@ function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserA
   for (const p of paramList) {
     const name = p.children[0].sourceString
     const typeVar = new ArkTypeVar(undefined, name)
+    typeVar.isRigid = true
     // A bound may refer to earlier type parameters.
     if (p.children[1].children.length > 0) {
       const boundNode = p.children[1].children[0].children[1]
@@ -436,6 +437,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
   const selfVar = new ArkTypeVar(0, 'Self')
   selfVar.bounds = [isGeneric(trait) ? new ArkInstantiatedType(trait, trait.typeParameters) : trait]
   selfVar.isSelf = true
+  selfVar.isRigid = true
   const types = new Map(a.types)
   types.set('Self', selfVar)
   const traitA = {...a, types, typeVars: declTypeVars.get(trait)}

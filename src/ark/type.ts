@@ -46,6 +46,11 @@ export class ArkTypeVar {
   // a method of the trait is used.
   public isSelf = false
 
+  // Whether the variable is a type parameter, as opposed to an instance of
+  // one: it is never bound, as nothing is known about the type it stands
+  // for but its bounds.
+  public isRigid = false
+
   constructor(public level?: number, public name?: string) {
     this.id = ArkTypeVar.nextId
     ArkTypeVar.nextId += 1
@@ -87,9 +92,11 @@ export class ImplScope {
       || (use.startIdx >= this.impl.startIdx && use.endIdx <= this.block.endIdx)
   }
 
-  // Whether code at `use`, in the same source, comes after the impl.
-  isBefore(use: Interval): boolean {
-    return use.startIdx >= this.impl.startIdx
+  // Whether code at `use` comes after the start of the impl, in its scope or
+  // not.
+  isBefore(use: Interval | undefined): boolean {
+    return use === undefined || use.sourceString !== this.impl.sourceString
+      || use.startIdx >= this.impl.startIdx
   }
 }
 

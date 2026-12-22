@@ -52,6 +52,10 @@
 //   bounds' traits, and methods of those traits may be invoked on values of
 //   its type. When two type variables are unified, their bounds are
 //   combined.
+// * In the body of the declaration that it belongs to, a type parameter is
+//   rigid: it is an unknown type, equal only to itself, that has only the
+//   methods of its bounds. Where a generic function is used, its type
+//   parameters are replaced by ordinary type variables.
 
 import {type Interval} from 'ohm-js'
 
@@ -350,10 +354,30 @@ function boundTrait(bound: ArkType): ArkTraitType | undefined {
 
 // Whether a type is a type variable about which nothing is known yet.
 function isUnknown(ty: ArkType): ty is ArkTypeVar {
-  return ty instanceof ArkTypeVar && ty.bounds.length === 0
+  return ty instanceof ArkTypeVar && ty.bounds.length === 0 && !ty.isRigid
+}
+
+// Whether a type is a type parameter, in the body of its declaration.
+function isRigid(ty: ArkType): ty is ArkTypeVar {
+  return ty instanceof ArkTypeVar && ty.isRigid
 }
 
 const globalTypeSet = new Set(globalTypes.values())
+
+// If a type is a type parameter bounded by a built-in type, such as `Num`,
+// that type, which is the only one that the parameter can stand for;
+// otherwise, the type itself.
+function onlyInstance(ty: ArkType): ArkType {
+  if (isRigid(ty)) {
+    for (const bound of ty.bounds) {
+      const trait = boundTrait(bound)!
+      if (globalTypeSet.has(trait) && trait !== ArkStructTraitType && trait !== ArkEqTraitType) {
+        return prune(bound)
+      }
+    }
+  }
+  return ty
+}
 
 // All the traits we know about, other than Struct and Eq, whose methods
 // every type has.
@@ -428,6 +452,10 @@ class TypeChecker {
   // Type variables of polymorphic functions: the generalized variables. (An
   // instance of one that remains unbound is an uninferred type.)
   polymorphic = new Set<ArkTypeVar>()
+
+  // Functions bound by `let`s, whose types keep their type parameters until
+  // they are generalized.
+  rigidFns = new Set<ArkFn>()
 
   // Expressions whose value is discarded.
   unused = new Set<ArkExp>()
@@ -543,13 +571,14 @@ class TypeChecker {
   }
 
   // Check that `ty` satisfies the bounds of `v`, which it is about to
-  // instantiate. If `ty` is a type variable, it acquires the bounds.
+  // instantiate. If `ty` is a type variable, it acquires the bounds, unless
+  // it is a type parameter, whose own bounds must imply them.
   satisfiesBounds(v: ArkTypeVar, ty_: ArkType): boolean {
     const ty = prune(ty_)
     if (v.bounds.length === 0 || isDynamic(ty)) {
       return true
     }
-    if (ty instanceof ArkTypeVar) {
+    if (ty instanceof ArkTypeVar && !ty.isRigid) {
       this.save(ty)
       ty.bounds = [...new Set([...ty.bounds, ...v.bounds])]
       return true
@@ -558,7 +587,7 @@ class TypeChecker {
       const bound = prune(bound_)
       const ok = bound instanceof ArkInstantiatedType
         ? this.satisfiesGenericBound(ty, bound)
-        : implementsTrait(ty, boundTrait(bound)!)
+        : [ty, ...(isRigid(ty) ? ty.bounds : [])].some((t) => implementsTrait(t, boundTrait(bound)!))
       if (!ok) {
         this.boundFailure = `${typeName(ty)} does not implement ${typeName(bound)}, the bound of ${typeName(v)}`
         return false
@@ -594,6 +623,9 @@ class TypeChecker {
     if (ty instanceof ArkInstantiatedType && ty.baseType === bound.baseType) {
       return this.unify(ty, bound)
     }
+    if (isRigid(ty)) {
+      return ty.bounds.some((b) => this.satisfiesGenericBound(prune(b), bound))
+    }
     const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
     if (!(structType instanceof ArkStructType) || !(bound.baseType instanceof ArkTraitType)) {
       return false
@@ -612,17 +644,22 @@ class TypeChecker {
     if (t1 === t2) {
       return true
     }
-    // Bind an ordinary type variable rather than a polymorphic one, such
-    // as a type parameter of a generic struct.
-    if (t1 instanceof ArkTypeVar && !(this.polymorphic.has(t1) && t2 instanceof ArkTypeVar)) {
+    // Bind an ordinary type variable rather than a polymorphic one.
+    if (t1 instanceof ArkTypeVar && !t1.isRigid
+      && !(this.polymorphic.has(t1) && t2 instanceof ArkTypeVar && !t2.isRigid)) {
       return this.bindVar(t1, t2)
     }
-    if (t2 instanceof ArkTypeVar) {
+    if (t2 instanceof ArkTypeVar && !t2.isRigid) {
       return this.bindVar(t2, t1)
     }
     if (isDynamic(t1) || isDynamic(t2)
       || t1 === ArkNonterminatingType || t2 === ArkNonterminatingType) {
       return true
+    }
+    if (isRigid(t1) || isRigid(t2)) {
+      const only1 = onlyInstance(t1)
+      const only2 = onlyInstance(t2)
+      return (only1 !== t1 || only2 !== t2) && this.unify(only1, only2)
     }
     if (t1 instanceof ArkFnType && t2 instanceof ArkFnType) {
       let ok = this.unify(t1.returnType, t2.returnType)
@@ -765,8 +802,9 @@ class TypeChecker {
       if (baseType instanceof ArkStructType) {
         const found = structMethod(baseType, exp.prop)
         // Values may be compared outside the block of an impl of Eq.
-        if (found?.impl !== undefined && !found.impl.contains(exp.sourceLoc)
-          && !(exp.prop === 'equals' && found.impl.isBefore(exp.sourceLoc!))) {
+        const impl = found?.impl
+        const mayEscape = exp.prop === 'equals'
+        if (impl !== undefined && !(mayEscape ? impl.isBefore(exp.sourceLoc) : impl.contains(exp.sourceLoc))) {
           this.error(`Method \`${exp.prop}' of ${typeName(receiver)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
         }
         method = found?.method ?? universalMethod
@@ -787,13 +825,17 @@ class TypeChecker {
           return this.applyMethod(method, exp, receiver, argTypes, bound)
         }
       }
-      if (universalMethod === undefined) {
+      if (universalMethod === undefined && !receiver.isRigid) {
         this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
         return ArkAnyType
       }
     }
     if (universalMethod !== undefined) {
       return this.applyMethod(universalMethod, exp, receiver, argTypes)
+    }
+    if (isRigid(receiver)) {
+      this.error(`Invalid method \`${exp.prop}': ${this.noMethod(receiver)}`, exp.sourceLoc)
+      return ArkAnyType
     }
     if (receiver instanceof ArkTypeVar) {
       const result = this.newVar()
@@ -804,6 +846,14 @@ class TypeChecker {
     }
     this.error('Invalid method invocation', exp.sourceLoc)
     return ArkAnyType
+  }
+
+  // Why a type parameter does not have a method.
+  noMethod(param: ArkTypeVar): string {
+    const bounds = param.bounds.map(typeName).join(' and ')
+    return param.bounds.length === 0
+      ? `nothing is known about type parameter ${typeName(param)}, which has no bound`
+      : `type parameter ${typeName(param)} has only the methods of ${bounds}`
   }
 
   // Find the type of a property access, given the type of the object.
@@ -820,6 +870,10 @@ class TypeChecker {
         return ArkAnyType
       }
       return substSelf(member.type, objType)
+    }
+    if (isRigid(objType)) {
+      this.error(`Invalid property \`${exp.prop}': type parameter ${typeName(objType)} has no members`, exp.sourceLoc)
+      return ArkAnyType
     }
     if (objType instanceof ArkTypeVar) {
       const result = this.newVar()
@@ -1316,6 +1370,7 @@ class TypeChecker {
       return ArkNonterminatingType
     } else if (exp instanceof ArkFn) {
       this.adopt(exp.type, this.level)
+      exp.type.typeParameters.forEach((p) => this.adopt(p, this.level))
       if (exp instanceof ArkGenerator) {
         this.adopt(exp.yieldType, this.level)
         this.adopt(exp.sendType, this.level)
@@ -1334,7 +1389,10 @@ class TypeChecker {
         && !this.unify(exp.returnType, bodyType)) {
         this.error('Type of function body does not match function return type', exp.sourceLoc)
       }
-      return exp.type
+      // A generic function that is not generalized by a `let' is used once.
+      return this.rigidFns.has(exp)
+        ? exp.type
+        : this.instantiate(exp.type, new Set(exp.type.typeParameters))
     } else if (exp instanceof ArkCall) {
       const fnType = prune(this.infer(exp.fn))
       const argTypes = exp.args.map((a) => this.infer(a))
@@ -1349,7 +1407,7 @@ class TypeChecker {
         }
         this.checkArgs(fnType.params, argTypes, exp.args, exp.sourceLoc)
         return fnType.returnType
-      } else if (fnType instanceof ArkTypeVar) {
+      } else if (isUnknown(fnType)) {
         const returnType = this.newVar()
         this.unify(fnType, new ArkFnType(
           argTypes.map((ty, i) => new ArkTypedId(`arg${i}`, ty)),
@@ -1507,6 +1565,9 @@ class TypeChecker {
         this.adopt(bv.location.type, this.level)
       }
       for (const bv of exp.boundVars) {
+        if (!bv.location.isVar && bv.init instanceof ArkFn) {
+          this.rigidFns.add(bv.init)
+        }
         const ty = this.infer(bv.init)
         if (!this.unify(bv.location.type, ty)) {
           this.error(`Type of \`${bv.location.name}' does not match its uses`, bv.init.sourceLoc)
@@ -1596,7 +1657,7 @@ class TypeChecker {
       return 'any'
     }
     if (ty instanceof ArkTypeVar) {
-      return this.polymorphic.has(ty) ? undefined : 'unknown'
+      return this.polymorphic.has(ty) || ty.isRigid ? undefined : 'unknown'
     }
     // A function's type is not checked: its result will be. Nor is a
     // generator's Step: the values taken from it will be.

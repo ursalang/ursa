@@ -311,7 +311,7 @@ Line 1, col 19:
 > 1 | fn<T: Num>(x: T) {x.len()}
                         ^~~~~~~
 
-Invalid method \`len'`)
+Invalid method \`len': type parameter T has only the methods of Num`)
 })
 
 test('Trait bound that is not a trait', (t) => {
@@ -992,6 +992,75 @@ Num does not implement Shape, the bound of T`)
 
 const eqStruct = 'struct P { x: Num }; impl Eq for P { equals: fn(self, other) { self.x == other.x } }; let a = P {x = 1}; let b = P {x = 1}; let c = P {x = 2}; '
 const boolList = new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])
+
+testGroup('Type parameters in the bodies of generic functions', [
+  // A type parameter bounded by a built-in type can only be that type.
+  ['let f = fn<T: Num>(x: T): T {x + 1}; f(2)', 3, ArkNumberTraitType],
+  ['let f = fn<T: List<Num>>(x: T): Num {x.get(0) + x.len()}; f([1])', 2, ArkNumberTraitType],
+  // Recursion, and functions within generic functions.
+  ['let rec = fn<T>(x: T, n: Num): T { if n == 0 {x} else {rec(x, n - 1)} }; rec(1, 2); rec("a", 3)', 'a', ArkStringTraitType],
+  ['let f = fn<T>(x: T): Num { let g = fn<U>(u: U, t: T): U {u}; g(1, x) + g("a", x).len() }; f(true)', 2, ArkNumberTraitType],
+  // A generic function used without a `let'.
+  ['(fn<T>(x: T): T {x})(4)', 4, ArkNumberTraitType],
+  // A generator, whose values are of the type parameter's type.
+  ['let g = gen<T>(x: T): Step<T, T> { var y = x; loop { y := yield y } }; match g("a") { Yielded { next } => match next("b") { Yielded { value } => value; Done => "" }; Done => "" }', 'b', ArkStringTraitType],
+])
+
+testCompileError('Method of an unbounded type parameter', 'fn<T>(x: T): Num { x + 1 }', `\
+Line 1, col 20:
+> 1 | fn<T>(x: T): Num { x + 1 }
+                         ^~~~~
+
+Invalid method \`add': nothing is known about type parameter T, which has no bound`)
+
+testCompileError('Method of an unbounded type parameter of a struct', 'struct Box<T> { v: T }; impl<T> Box<T> { inc: fn(self): Num { self.v + 1 } }', `\
+Line 1, col 63:
+> 1 | struct Box<T> { v: T }; impl<T> Box<T> { inc: fn(self): Num { self.v + 1 } }
+                                                                    ^~~~~~~~~~
+
+Invalid method \`add': nothing is known about type parameter T, which has no bound`)
+
+testCompileError('Method that is not in a trait, in a default method', 'trait A { f: fn(self): Num; g: fn(self): Num { self + 1 } }', `\
+Line 1, col 48:
+> 1 | trait A { f: fn(self): Num; g: fn(self): Num { self + 1 } }
+                                                     ^~~~~~~~
+
+Invalid method \`add': type parameter Self has only the methods of A`)
+
+testCompileError('Property of a type parameter', 'fn<T>(x: T) { x.a }', `\
+Line 1, col 15:
+> 1 | fn<T>(x: T) { x.a }
+                    ^~~
+
+Invalid property \`a': type parameter T has no members`)
+
+testCompileError('Yielding a value that is not of a type parameter\'s type', 'gen<T>(x: T): T { yield 1 }', `\
+Line 1, col 19:
+> 1 | gen<T>(x: T): T { yield 1 }
+                        ^~~~~~~
+
+Type of \`yield' expression Num does not match generator's yield type T`)
+
+testCompileError('Returning a value that is not of a type parameter\'s type', 'fn<T, U>(x: T): U { x }', `\
+Line 1, col 1:
+> 1 | fn<T, U>(x: T): U { x }
+      ^~~~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Default that is not of a type parameter\'s type', 'struct Box<T> { v: T = 1 }', `\
+Line 1, col 24:
+> 1 | struct Box<T> { v: T = 1 }
+                             ^
+
+Default of member \`v' does not match its type`)
+
+testCompileError('Type parameter passed where its bound is not enough', 'trait A { a: fn(self): Num }; trait B { b: fn(self): Num }; let f = fn<T: A>(x: T) { x.a() }; fn<T: B>(x: T) { f(x) }', `\
+Line 1, col 114:
+> 1 | trait A { a: fn(self): Num }; trait B { b: fn(self): Num }; let f = fn<T: A>(x: T) { x.a() }; fn<T: B>(x: T) { f(x) }
+                                                                                                                       ^
+
+T does not implement A, the bound of T`)
 
 testGroup('User-defined equality', [
   [`${eqStruct}[a == b, a != b, a == c, a != c]`, [true, false, false, true], boolList],
