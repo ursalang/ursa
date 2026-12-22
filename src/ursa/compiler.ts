@@ -12,7 +12,7 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
+  ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
@@ -23,6 +23,7 @@ import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
   ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
   ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
+  ArkAssociatedFn,
   type ArkTypeScope, emptyTypeScope,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
@@ -327,6 +328,8 @@ type MethodInfo = {
   node: ParserNode
   name: string
   fn: ArkFn
+  // Whether it has a `self` parameter; if not, it is an associated function.
+  hasSelf: boolean
 }
 
 // An impl or trait, declared before the block containing it is compiled.
@@ -386,7 +389,8 @@ function makeInvoke(
 
 // Compile the signature of a method, given the type of `self`. The body
 // is compiled later; the method's closure is returned with an empty body.
-function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): MethodInfo {
+// `mayOmitSelf' says whether it may instead be an associated function.
+function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType, mayOmitSelf = false): MethodInfo {
   const [_pub, ident, _colon, fnTypeNode] = method.children
   const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = fnTypeNode.children
   const name = ident.sourceString
@@ -395,15 +399,18 @@ function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): Me
   }
   const fnType = compileFnType(withTypeParams(a, typeParams), fnKeyword, typeParams, params, typeAnnotation)
   const paramNodes = params.asIteration().children
-  if (paramNodes.length === 0 || paramNodes[0].children[0].sourceString !== 'self') {
+  const hasSelf = paramNodes.length > 0 && paramNodes[0].children[0].sourceString === 'self'
+  if (!hasSelf && !mayOmitSelf) {
     a.errors.push(new ArkCompilerError(`The first parameter of method \`${name}' must be \`self'`, params.source))
-  } else if (paramNodes[0].children[1].children.length === 0) {
+  } else if (hasSelf && paramNodes[0].children[1].children.length === 0) {
     // An unannotated `self` has type Self.
     fnType.type.params![0].type = selfType
   }
   const fn = makeFn(fnType, method.source)
   makeMonomorphic(fn.type)
-  return {node: method, name, fn}
+  return {
+    node: method, name, fn, hasSelf,
+  }
 }
 
 // Whether a method's declaration has a body.
@@ -541,7 +548,7 @@ function declareImpl(
       traitArgs = [...traitType.typeArguments.values()]
     }
   }
-  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType))
+  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType, trait === undefined))
   const names = new Set<string>()
   for (const info of infos) {
     const source = info.node.children[1].source
@@ -552,8 +559,15 @@ function declareImpl(
     names.add(info.name)
     if (trait === undefined) {
       checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structName(structType)}`)
-      if (structType.methods.has(info.name)) {
+      if (structType.methods.has(info.name) || structType.functions.has(info.name)) {
         a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structName(structType)}`, source))
+      }
+      if (!info.hasSelf) {
+        if (structType instanceof ArkEnumType && structType.variants.has(info.name)) {
+          a.errors.push(new ArkCompilerError(`Enum ${structName(structType)} already has a variant \`${info.name}'`, source))
+        }
+        structType.functions.set(info.name, {type: info.fn.type, impl: new ImplScope(impl.source, block)})
+        continue
       }
       checkMethodClash(a, structType, info.name, source)
       structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
@@ -619,7 +633,7 @@ function traitDefaults(trait: ArkTraitType): Set<string> {
 // Compile the bodies of the methods of an impl or trait.
 function compileMethods(a: ParserArgs, info: DeclInfo): Map<string, ArkExp> {
   const methods = new Map<string, ArkExp>()
-  for (const {node, name, fn} of info.methods) {
+  for (const {node, name, fn, hasSelf} of info.methods) {
     const innerEnv = a.env.pushFrame(
       new Frame(fn.params.map((p) => new Location(p.name, p.type, false)), [], name),
     )
@@ -635,7 +649,7 @@ function compileMethods(a: ParserArgs, info: DeclInfo): Map<string, ArkExp> {
     fn.capturedVars = innerEnv.top().captures.map(
       (c) => symRef(a.env, c.name) as ArkNamedLoc,
     )
-    methods.set(name, fn)
+    methods.set(hasSelf ? name : associatedFnName(name), fn)
   }
   return methods
 }
@@ -1074,6 +1088,46 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
   )
 }
 
+// If `object.property` names an associated function of a struct or enum,
+// compile a reference to it.
+function associatedFnRef(
+  a: ParserArgs,
+  source: Interval,
+  object: ParserNode,
+  property: ParserNode,
+): ArkExp | undefined {
+  const typeName = object.sourceString
+  if (a.typeVars?.has(typeName)) {
+    return undefined
+  }
+  const ty = a.types?.get(typeName)
+  const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  if (!(structType instanceof ArkStructType)) {
+    return undefined
+  }
+  const name = property.sourceString
+  if (structType.functions.has(name)) {
+    return new ArkAssociatedFn(descriptorRef(a, structType, object.source), name, structType, source)
+  }
+  // The name of an enum may be used for one of its variants, and a variable
+  // may have the same name as a type.
+  if (structType instanceof ArkEnumType || isVariable(a, typeName)) {
+    return undefined
+  }
+  a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
+  return new ArkLiteral(ArkNull())
+}
+
+// Whether a name is that of a variable in scope.
+function isVariable(a: ParserArgs, name: string): boolean {
+  try {
+    symRef(a.env, name)
+    return true
+  } catch {
+    return false
+  }
+}
+
 // If `object.property` names a variant of an enum, compile a reference to
 // it: the value of a unit variant. A variant with members must be given
 // them.
@@ -1094,13 +1148,11 @@ function unitVariantRef(
   const variantType = enumType.variants.get(variantName)
   if (variantType === undefined) {
     // A variable may have the same name as the enum.
-    try {
-      symRef(a.env, object.sourceString)
-    } catch {
-      a.errors.push(new ArkCompilerError(`Enum ${enumType.name} has no variant \`${variantName}'`, property.source))
-      return new ArkLiteral(ArkNull())
+    if (isVariable(a, object.sourceString)) {
+      return undefined
     }
-    return undefined
+    a.errors.push(new ArkCompilerError(`Enum ${enumType.name} has no variant \`${variantName}'`, property.source))
+    return new ArkLiteral(ArkNull())
   }
   if (!enumType.unitVariants.has(variantName)) {
     a.errors.push(new ArkCompilerError(`Variant ${variantType.name} has members: write ${variantType.name} {…}`, exp.source))
@@ -1319,7 +1371,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   PostfixExp_property(exp, _dot, property) {
-    const variant = unitVariantRef(this.args.a, this, exp, property)
+    const variant = associatedFnRef(this.args.a, this.source, exp, property)
+      ?? unitVariantRef(this.args.a, this, exp, property)
     if (variant !== undefined) {
       return variant
     }
@@ -1332,6 +1385,10 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkProperty(obj, property.sourceString, this.source, typeScope(this.args.a))
   },
   PostfixExp_invoke(exp, _dot, property, _spaces, _open, args, _maybeComma, _close) {
+    const fn = associatedFnRef(this.args.a, exp.source.coverageWith(property.source), exp, property)
+    if (fn !== undefined) {
+      return new ArkCall(fn, makeArguments(this.args.a, args).args, this.source)
+    }
     return makeInvoke(
       exp.toExp(this.args.a),
       property.sourceString,

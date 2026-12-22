@@ -63,7 +63,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
-  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
+  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -352,9 +352,14 @@ function boundTrait(bound: ArkType): ArkTraitType | undefined {
   return base instanceof ArkTraitType ? base : undefined
 }
 
+// Whether a type is a type variable that may be bound.
+function isBindable(ty: ArkType): ty is ArkTypeVar {
+  return ty instanceof ArkTypeVar && !ty.isRigid
+}
+
 // Whether a type is a type variable about which nothing is known yet.
 function isUnknown(ty: ArkType): ty is ArkTypeVar {
-  return ty instanceof ArkTypeVar && ty.bounds.length === 0 && !ty.isRigid
+  return isBindable(ty) && ty.bounds.length === 0
 }
 
 // Whether a type is a type parameter, in the body of its declaration.
@@ -578,7 +583,7 @@ class TypeChecker {
     if (v.bounds.length === 0 || isDynamic(ty)) {
       return true
     }
-    if (ty instanceof ArkTypeVar && !ty.isRigid) {
+    if (isBindable(ty)) {
       this.save(ty)
       ty.bounds = [...new Set([...ty.bounds, ...v.bounds])]
       return true
@@ -645,11 +650,10 @@ class TypeChecker {
       return true
     }
     // Bind an ordinary type variable rather than a polymorphic one.
-    if (t1 instanceof ArkTypeVar && !t1.isRigid
-      && !(this.polymorphic.has(t1) && t2 instanceof ArkTypeVar && !t2.isRigid)) {
+    if (isBindable(t1) && !(this.polymorphic.has(t1) && isBindable(t2))) {
       return this.bindVar(t1, t2)
     }
-    if (t2 instanceof ArkTypeVar && !t2.isRigid) {
+    if (isBindable(t2)) {
       return this.bindVar(t2, t1)
     }
     if (isDynamic(t1) || isDynamic(t2)
@@ -812,7 +816,10 @@ class TypeChecker {
         method = baseType.getMethod(exp.prop)
       }
       if (method === undefined) {
-        this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
+        const hint = baseType instanceof ArkStructType && baseType.functions.has(exp.prop)
+          ? `: it is a function without \`self', so write ${typeName(baseType)}.${exp.prop}(…)`
+          : ''
+        this.error(`Invalid method \`${exp.prop}'${hint}`, exp.sourceLoc)
         return ArkAnyType
       }
       return this.applyMethod(method, exp, receiver, argTypes)
@@ -904,9 +911,9 @@ class TypeChecker {
       const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
       const fnType = substSelf(method.type, receiver)
       const params = fnType.params?.slice(1)
-      fits = (params === undefined || (params.length === d.argTypes.length
-        && params.every((p, i) => this.unify(p.type, d.argTypes[i]))))
-        && this.unify(fnType.returnType, d.result)
+      const argsFit = params === undefined || (params.length === d.argTypes.length
+        && params.every((p, i) => this.unify(p.type, d.argTypes[i])))
+      fits = argsFit && this.unify(fnType.returnType, d.result)
       return false
     })
     return fits
@@ -1421,6 +1428,14 @@ class TypeChecker {
       const objType = this.infer(exp.obj)
       const argTypes = exp.args.map((a) => this.infer(a))
       return this.invoke(exp, objType, argTypes)
+    } else if (exp instanceof ArkAssociatedFn) {
+      this.infer(exp.obj)
+      const {type, impl} = exp.structType.functions.get(exp.name)!
+      if (!impl.contains(exp.sourceLoc)) {
+        this.error(`Function \`${exp.name}' of ${typeName(exp.structType)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
+      }
+      // The type parameters of a generic struct are inferred.
+      return this.instantiate(type, new Set([...exp.structType.typeParameters, ...type.typeParameters]))
     } else if (exp instanceof ArkVariantRef) {
       // The value of a unit variant, or the descriptor of a variant with
       // members.

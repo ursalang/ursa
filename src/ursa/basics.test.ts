@@ -1062,6 +1062,78 @@ Line 1, col 114:
 
 T does not implement A, the bound of T`)
 
+const newP = 'struct P { x: Num }; impl P { new: fn(x: Num): Self { P {x = x} }; x: fn(): Num { 42 }; next: fn(self): Self { Self.new(self.x + Self.x()) } }; '
+
+testGroup('Associated functions', [
+  [`${newP}P.new(1).x`, 1, ArkNumberTraitType],
+  [`${newP}P.new(1).next().x`, 43, ArkNumberTraitType],
+  // An associated function is a value.
+  [`${newP}let f = P.new; f(2).x`, 2, ArkNumberTraitType],
+  // A variable may have the same name as a struct.
+  [`${newP}let P = Struct {y = 1}; P.x() + P.y`, 43, ArkNumberTraitType],
+  // The type arguments of a generic struct are inferred.
+  ['struct S<T> { l: List<T> = [] }; impl<T> S<T> { new: fn(): Self { S {} }; of: fn(x: T): S<T> { let s = S.new(); s.l.push(x); s } }; let s = S.new(); s.l.push(1); s.l.get(0) + S.of("a").l.get(0).len()', 2, ArkNumberTraitType],
+  // Enums and generators.
+  ['enum E { A { n: Num }; B }; impl E { of: fn(n: Num): E { if n == 0 {E.B} else {E.A {n = n}} } }; [E.of(0) is B, E.of(1) is A]', [true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['struct P { x: Num }; impl P { upTo: gen(n: Num): Num { for i in range(n) {yield i} } }; var t = 0; for i in P.upTo(4) { t := t + i }; t', 6, ArkNumberTraitType],
+])
+
+testCompileError('Associated function called as a method', 'struct P { x: Num }; impl P { new: fn(x: Num): Self { P {x = x} } }; P.new(1).new(2)', `\
+Line 1, col 70:
+> 1 | struct P { x: Num }; impl P { new: fn(x: Num): Self { P {x = x} } }; P.new(1).new(2)
+                                                                           ^~~~~~~~~~~~~~~
+
+Invalid method \`new': it is a function without \`self', so write P.new(…)`)
+
+testCompileError('Missing associated function', 'struct P { x: Num }; P.new(1)', `\
+Line 1, col 24:
+> 1 | struct P { x: Num }; P.new(1)
+                             ^~~
+
+Struct P has no function \`new'`)
+
+testCompileError('Associated function used before its impl', 'struct P { x: Num }; P.new(1); impl P { new: fn(x: Num): Self { P {x = x} } }', `\
+Line 1, col 22:
+> 1 | struct P { x: Num }; P.new(1); impl P { new: fn(x: Num): Self { P {x = x} } }
+                           ^~~~~
+
+Function \`new' of P is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Associated function with the name of a variant', 'enum E { A; B }; impl E { A: fn(): E { E.B } }', `\
+Line 1, col 27:
+> 1 | enum E { A; B }; impl E { A: fn(): E { E.B } }
+                                ^
+
+Enum E already has a variant \`A'`)
+
+testCompileError('Associated function and method with the same name', 'struct P { x: Num }; impl P { f: fn() { 1 }; f: fn(self) { 1 } }', `\
+Line 1, col 46:
+> 1 | struct P { x: Num }; impl P { f: fn() { 1 }; f: fn(self) { 1 } }
+                                                   ^
+
+Duplicate method \`f' in impl`)
+
+testCompileError('Associated function and method in two impls', 'struct P { x: Num }; impl P { f: fn() { 1 } }; impl P { f: fn(self) { 1 } }', `\
+Line 1, col 57:
+> 1 | struct P { x: Num }; impl P { f: fn() { 1 } }; impl P { f: fn(self) { 1 } }
+                                                              ^
+
+Duplicate method \`f' for struct P`)
+
+testCompileError('Wrong argument of an associated function', 'struct P { x: Num }; impl P { new: fn(x: Num): Self { P {x = x} } }; P.new("a")', `\
+Line 1, col 76:
+> 1 | struct P { x: Num }; impl P { new: fn(x: Num): Self { P {x = x} } }; P.new("a")
+                                                                                 ^~~
+
+Expecting Num found Str`)
+
+testCompileError('Trait method without self', 'trait T { new: fn(): Self }', `\
+Line 1, col 19:
+> 1 | trait T { new: fn(): Self }
+                        ^
+
+The first parameter of method \`new' must be \`self'`)
+
 testGroup('User-defined equality', [
   [`${eqStruct}[a == b, a != b, a == c, a != c]`, [true, false, false, true], boolList],
   [`${eqStruct}[a.equals(b), a.notEquals(b)]`, [true, false], boolList],
@@ -1664,13 +1736,6 @@ Line 1, col 36:
                                          ^~~
 
 Generic methods are not supported yet`)
-
-testCompileError('Method without self', 'struct P { x: Num }; impl P { f: fn(x: Num) { x } }', `\
-Line 1, col 37:
-> 1 | struct P { x: Num }; impl P { f: fn(x: Num) { x } }
-                                          ^~~~~~
-
-The first parameter of method \`f' must be \`self'`)
 
 testCompileError('Variant literal of a type parameter', 'fn<T>(x: T) { T.A {} }', `\
 Line 1, col 15:

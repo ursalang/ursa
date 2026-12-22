@@ -8,7 +8,7 @@ import {type Location} from './compiler-utils.js'
 import {
   ArkNull, type ArkVal, type ArkTypedId,
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkNullTraitType,
-  stepType,
+  stepType, associatedFnName,
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
@@ -342,6 +342,19 @@ export class ArkProperty extends ArkLvalue {
     public scope: ArkTypeScope = emptyTypeScope,
   ) {
     super(sourceLoc)
+  }
+}
+
+// A reference to an associated function of a struct or enum, such as
+// `Point.new`: a property of its descriptor.
+export class ArkAssociatedFn extends ArkProperty {
+  constructor(
+    descriptor: ArkExp,
+    public name: string,
+    public structType: ArkStructType,
+    sourceLoc?: Interval,
+  ) {
+    super(descriptor, associatedFnName(name), sourceLoc)
   }
 }
 

@@ -118,6 +118,10 @@ export class ArkStructType {
   // terms of its type parameters.
   public traitArgs = new Map<ArkTraitType, ArkType[]>()
 
+  // The struct's associated functions: the functions in its impls that do
+  // not have a `self` parameter.
+  public functions = new Map<string, {type: ArkFnType, impl: ImplScope}>()
+
   // The scopes of the impls that give the struct's methods and traits.
   public methodImpls = new Map<string, ImplScope>()
   public traitImpls = new Map<ArkTraitType, ImplScope>()

@@ -7,6 +7,8 @@ struct Point {
 }
 
 impl Point {
+    // A function without `self' is called on the struct.
+    diagonal: fn(n: Num): Self { Point {x = n; y = n} }
     norm2: fn(self) { self.x * self.x + self.y * self.y }
     plus: fn(self, other: Self): Self {
         Point {x = self.x + other.x; y = self.y + other.y}
@@ -32,6 +34,8 @@ p.label := "p"
 print(p.label)
 print(p.y)
 print(n)
+
+print(Point.diagonal(5).norm2())
 
 let s = Stack {}
 s.push("a")
