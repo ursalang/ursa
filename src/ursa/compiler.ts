@@ -12,7 +12,7 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  ArkStructTraitType, ArkNullTraitType, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
+  ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
@@ -357,6 +357,32 @@ function isUserTrait(ty: ArkType): ty is ArkTraitType {
   return ty instanceof ArkTraitType && !builtinTypes.has(ty)
 }
 
+// Whether a type is a trait that may be implemented by an impl.
+function isImplementable(ty: ArkType): ty is ArkTraitType {
+  return ty === ArkEqTraitType || isUserTrait(ty)
+}
+
+// Report a method that would override `==' or `!=' without implementing Eq.
+function checkNotEquality(a: ParserArgs, ident: ParserNode, hint: string) {
+  if (['equals', 'notEquals'].includes(ident.sourceString)) {
+    a.errors.push(new ArkCompilerError(`Method \`${ident.sourceString}' is reserved for \`==' and \`!=': ${hint}`, ident.source))
+  }
+}
+
+// Compile an invocation of a method. `!=' is always the negation of `==',
+// so that a type need only define the latter.
+function makeInvoke(
+  obj: ArkExp,
+  prop: string,
+  args: ArkExp[],
+  sourceLoc: Interval,
+  scope?: ArkTypeScope,
+): ArkInvoke {
+  return prop === 'notEquals'
+    ? new ArkInvoke(new ArkInvoke(obj, 'equals', args, sourceLoc, scope), 'not', [], sourceLoc)
+    : new ArkInvoke(obj, prop, args, sourceLoc, scope)
+}
+
 // Compile the signature of a method, given the type of `self`. The body
 // is compiled later; the method's closure is returned with an empty body.
 function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): MethodInfo {
@@ -400,7 +426,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
   if (superTraits.children.length > 0) {
     for (const node of superTraits.children[0].children[1].asIteration().children) {
       const superTrait = node.toType({...a, inBound: true})
-      if (isUserTrait(superTrait)) {
+      if (isImplementable(superTrait)) {
         trait.superTraits.add(superTrait)
       } else if (superTrait !== ArkUnknownType) {
         a.errors.push(new ArkCompilerError(`${node.sourceString} is not a user-defined trait`, node.source))
@@ -416,6 +442,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
   const infos: MethodInfo[] = []
   for (const method of methods.asIteration().children) {
     const info = declareMethod(traitA, method, selfVar)
+    checkNotEquality(a, method.children[1], 'use the trait Eq')
     if (trait.methods.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' in trait ${trait.name}`, method.children[1].source))
     }
@@ -501,7 +528,7 @@ function declareImpl(
   if (forClause.children.length > 0) {
     const traitType = target.toType({...implA, inBound: true})
     const base = traitType instanceof ArkInstantiatedType ? traitType.baseType : traitType
-    if (!isUserTrait(base)) {
+    if (!isImplementable(base)) {
       if (traitType !== ArkUnknownType) {
         a.errors.push(new ArkCompilerError(`${target.sourceString} is not a user-defined trait`, target.source))
       }
@@ -522,6 +549,7 @@ function declareImpl(
     }
     names.add(info.name)
     if (trait === undefined) {
+      checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structName(structType)}`)
       if (structType.methods.has(info.name)) {
         a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structName(structType)}`, source))
       }
@@ -568,7 +596,7 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
       a.errors.push(new ArkCompilerError(`Missing method${missing.length > 1 ? 's' : ''} of trait ${trait.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, impl.source))
     }
     for (const superTrait of trait.superTraits) {
-      if (isUserTrait(superTrait) && !structType.traits.has(superTrait)) {
+      if (isImplementable(superTrait) && !structType.traits.has(superTrait)) {
         a.errors.push(new ArkCompilerError(`Implementing ${trait.name} for ${structName(structType)} requires an impl of ${superTrait.name}`, impl.source))
       }
     }
@@ -1302,7 +1330,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkProperty(obj, property.sourceString, this.source, typeScope(this.args.a))
   },
   PostfixExp_invoke(exp, _dot, property, _spaces, _open, args, _maybeComma, _close) {
-    return new ArkInvoke(
+    return makeInvoke(
       exp.toExp(this.args.a),
       property.sourceString,
       makeArguments(this.args.a, args).args,
@@ -1482,7 +1510,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkInvoke(left.toExp(this.args.a), 'equals', [right.toExp(this.args.a)], this.source)
   },
   CompareExp_neq(left, _neq, right) {
-    return new ArkInvoke(left.toExp(this.args.a), 'notEquals', [right.toExp(this.args.a)], this.source)
+    return makeInvoke(left.toExp(this.args.a), 'notEquals', [right.toExp(this.args.a)], this.source)
   },
   CompareExp_lt(left, _lt, right) {
     return new ArkInvoke(left.toExp(this.args.a), 'lt', [right.toExp(this.args.a)], this.source)
@@ -1639,7 +1667,7 @@ semantics.addOperation<ArkType>('toType(a)', {
       ))
       return ArkUnknownType
     }
-    if (isUserTrait(basicTy) && !this.args.a.inBound) {
+    if (isImplementable(basicTy) && !this.args.a.inBound) {
       this.args.a.errors.push(new ArkCompilerError(
         `Trait ${basicTy.name} cannot be used as a type; use a type parameter bounded by it, as in fn<T: ${basicTy.name}>(x: T)`,
         ident.source,

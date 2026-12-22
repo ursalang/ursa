@@ -65,7 +65,7 @@ import {
 import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType,
-  ArkStructTraitType, ArkTypedId, ArkStepType, globalTypes,
+  ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes,
 } from './data.js'
 import {
   typeName, prune, isGeneric,
@@ -355,12 +355,12 @@ function isUnknown(ty: ArkType): ty is ArkTypeVar {
 
 const globalTypeSet = new Set(globalTypes.values())
 
-// All the traits we know about, other than Struct, whose methods every
-// type has.
+// All the traits we know about, other than Struct and Eq, whose methods
+// every type has.
 function knownTraits(): Set<ArkTraitType> {
   const traits = new Set<ArkTraitType>()
   function addTrait(t: ArkTraitType) {
-    if (t !== ArkStructTraitType && !traits.has(t)) {
+    if (t !== ArkStructTraitType && t !== ArkEqTraitType && !traits.has(t)) {
       traits.add(t)
       t.superTraits.forEach(addTrait)
     }
@@ -764,7 +764,9 @@ class TypeChecker {
       let method: ArkMethodType | undefined
       if (baseType instanceof ArkStructType) {
         const found = structMethod(baseType, exp.prop)
-        if (found?.impl !== undefined && !found.impl.contains(exp.sourceLoc)) {
+        // Values may be compared outside the block of an impl of Eq.
+        if (found?.impl !== undefined && !found.impl.contains(exp.sourceLoc)
+          && !(exp.prop === 'equals' && found.impl.isBefore(exp.sourceLoc!))) {
           this.error(`Method \`${exp.prop}' of ${typeName(receiver)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
         }
         method = found?.method ?? universalMethod

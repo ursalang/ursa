@@ -21,7 +21,7 @@ import {
   ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
   ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
-  ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded,
+  ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded, mayEqual,
 } from './data.js'
 import {type ArkType, ArkFnType} from './type.js'
 import {
@@ -352,8 +352,13 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       if (method === undefined) {
         throw new ArkRuntimeError(ark, 'Invalid method', inst.sourceLoc)
       }
-      const args = inst.argIds.map((id) => mem.get(id)!);
-      [ark, inst] = yield* call(ark, inst, method, [obj, ...args])
+      const args = inst.argIds.map((id) => mem.get(id)!)
+      if (inst.prop === 'equals' && !mayEqual(obj, args[0])) {
+        mem.set(inst.id, ArkBoolean(false))
+        inst = inst.next
+      } else {
+        [ark, inst] = yield* call(ark, inst, method, [obj, ...args])
+      }
     } else if (inst instanceof ArkSetNamedLocInst) {
       const result = mem.get(inst.valId)!
       let ref: ArkRef

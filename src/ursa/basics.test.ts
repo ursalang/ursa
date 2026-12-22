@@ -990,6 +990,69 @@ Line 1, col 81:
 
 Num does not implement Shape, the bound of T`)
 
+const eqStruct = 'struct P { x: Num }; impl Eq for P { equals: fn(self, other) { self.x == other.x } }; let a = P {x = 1}; let b = P {x = 1}; let c = P {x = 2}; '
+const boolList = new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])
+
+testGroup('User-defined equality', [
+  [`${eqStruct}[a == b, a != b, a == c, a != c]`, [true, false, false, true], boolList],
+  [`${eqStruct}[a.equals(b), a.notEquals(b)]`, [true, false], boolList],
+  // A value of another type is not passed to the method.
+  [`${eqStruct}[a == null, a != null, null == a]`, [false, true, false], boolList],
+  // Every type can be compared, whether or not it is bounded by Eq.
+  [`${eqStruct}let same = fn<T>(x: T, y: T): Bool { x == y }; [same(a, b), same(1, 2), same("a", "a")]`, [true, false, true], boolList],
+  [`${eqStruct}let same = fn<T: Eq>(x: T, y: T): Bool { x == y }; [same(a, b), same(1, 2), same("a", "a")]`, [true, false, true], boolList],
+  // Enums, whose variants may be compared.
+  ['enum E { A { n: Num }; B }; impl Eq for E { equals: fn(self, o) { match self { A { n } => match o { A { m = n } => n == m; B => false }; B => o is B } } }; [E.A {n = 1} == E.A {n = 1}, E.A {n = 1} == E.B, E.B == E.B, E.B != E.A {n = 2}]', [true, false, true, true], boolList],
+  // Eq as a super-trait.
+  [`${eqStruct}trait Ord: Eq { lt: fn(self, o: Self): Bool; le: fn(self, o: Self): Bool { self < o or self == o } }; impl Ord for P { lt: fn(self, o) { self.x < o.x } }; [a.le(b), c.le(a)]`, [true, false], boolList],
+  // In a generator.
+  [`${eqStruct}let g = gen(): Bool { yield a == b; yield a != b; yield a == null }; var l = [true]; for v in g() { l.push(v) }; l`, [true, true, false, false], boolList],
+  // Values may be compared outside the block of the impl.
+  ['let l = { struct Q { x: Num }; impl Eq for Q { equals: fn(self, o) { self.x == o.x } }; [Q {x = 1}, Q {x = 1}] }; l.get(0) == l.get(1)', true, ArkBooleanTraitType],
+])
+
+testCompileError('Comparison before an impl of Eq', 'struct P { x: Num }; P {x = 1} == P {x = 1}; impl Eq for P { equals: fn(self, o) { self.x == o.x } }', `\
+Line 1, col 22:
+> 1 | struct P { x: Num }; P {x = 1} == P {x = 1}; impl Eq for P { equals: fn(self, o) { self.x == o.x } }
+                           ^~~~~~~~~~~~~~~~~~~~~~
+
+Method \`equals' of P is not available here: it can only be used after its impl, in the same block`)
+
+testCompileError('Inherent equals method', 'struct P { x: Num }; impl P { equals: fn(self, o: Self) { self.x == o.x } }', `\
+Line 1, col 31:
+> 1 | struct P { x: Num }; impl P { equals: fn(self, o: Self) { self.x == o.x } }
+                                    ^~~~~~
+
+Method \`equals' is reserved for \`==' and \`!=': implement Eq instead, as in impl Eq for P`)
+
+testCompileError('Trait with a method called notEquals', 'trait T { notEquals: fn(self, o: Self): Bool }', `\
+Line 1, col 11:
+> 1 | trait T { notEquals: fn(self, o: Self): Bool }
+                ^~~~~~~~~
+
+Method \`notEquals' is reserved for \`==' and \`!=': use the trait Eq`)
+
+testCompileError('Eq used as a type', 'fn(x: Eq) { x == x }', `\
+Line 1, col 7:
+> 1 | fn(x: Eq) { x == x }
+            ^~
+
+Trait Eq cannot be used as a type; use a type parameter bounded by it, as in fn<T: Eq>(x: T)`)
+
+testCompileError('Unsatisfied Eq bound', 'struct P { x: Num }; let f = fn<T: Eq>(x: T) { x == x }; f(P {x = 1})', `\
+Line 1, col 60:
+> 1 | struct P { x: Num }; let f = fn<T: Eq>(x: T) { x == x }; f(P {x = 1})
+                                                                 ^~~~~~~~~
+
+P does not implement Eq, the bound of T`)
+
+testCompileError('Comparison of different structs', 'struct P { x: Num }; struct Q { x: Num }; P {x = 1} == Q {x = 1}', `\
+Line 1, col 56:
+> 1 | struct P { x: Num }; struct Q { x: Num }; P {x = 1} == Q {x = 1}
+                                                             ^~~~~~~~~
+
+Expecting P found Q`)
+
 testGroup('Generic structs and traits', [
   ['struct Box<T> { v: T }; let b = Box {v = 1}; b.v + 1', 2, ArkNumberTraitType],
   ['struct Box<T> { v: T }; Box<Num> {v = 1}.v', 1, ArkNumberTraitType],

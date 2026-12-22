@@ -86,6 +86,11 @@ export class ImplScope {
     return use === undefined || use.sourceString !== this.impl.sourceString
       || (use.startIdx >= this.impl.startIdx && use.endIdx <= this.block.endIdx)
   }
+
+  // Whether code at `use`, in the same source, comes after the impl.
+  isBefore(use: Interval): boolean {
+    return use.startIdx >= this.impl.startIdx
+  }
 }
 
 export class ArkStructType {

@@ -137,6 +137,16 @@ ArkStructTraitType.methods = new Map([
   ['notEquals', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
 ])
 
+// The trait of types that define `==`. Every type has `equals`, which by
+// default compares values of built-in types by value, and others by
+// identity; a struct or enum may implement Eq to replace it.
+export const ArkEqTraitType = new ArkTraitType('Eq', new Map([
+  ['equals', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('other', ArkSelfType)], ArkBooleanTraitType))],
+]))
+for (const ty of [ArkNullTraitType, ArkBooleanTraitType]) {
+  ty.superTraits.add(ArkEqTraitType)
+}
+
 // Avoid forward reference to ArkBooleanTrait
 ArkStructBase.methods = new Map(
   [
@@ -169,7 +179,7 @@ export class ArkUndefinedVal extends ArkConcreteVal<undefined> {
   }
 }
 
-export const ArkStringTraitType = new ArkTraitType('Str', new Map(), new Set([ArkStructTraitType]))
+export const ArkStringTraitType = new ArkTraitType('Str', new Map(), new Set([ArkStructTraitType, ArkEqTraitType]))
 
 export const ArkNumberTraitType = new ArkTraitType('Num')
 
@@ -202,7 +212,7 @@ ArkNumberTraitType.methods = new Map([
   ['shiftRight', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
   ['shiftRightArith', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
 ])
-ArkNumberTraitType.superTraits = new Set([ArkStructTraitType])
+ArkNumberTraitType.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
 
 export class ArkNumberVal extends ArkConcreteVal<number> {
   type = ArkNumberTraitType
@@ -411,6 +421,15 @@ export class ArkStruct extends ArkStructBase {
   getMethod(prop: string): ArkCallable | undefined {
     return this.descriptor.methods.get(prop) ?? super.getMethod(prop)
   }
+}
+
+// Whether `obj.equals(other)` should be called to compare two values. A
+// struct or enum's own `equals`, from its impl of Eq, can only compare values
+// of its type; a value of another type, such as null, is not equal.
+export function mayEqual(obj: ArkVal, other: ArkVal): boolean {
+  return !(obj instanceof ArkStruct && obj.descriptor.methods.has('equals'))
+    // The variants of an enum share its methods.
+    || (other instanceof ArkStruct && other.descriptor.methods === obj.descriptor.methods)
 }
 
 export class NativeStruct extends ArkAbstractStructBase {
@@ -994,6 +1013,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Str', ArkStringTraitType],
 
   ['Struct', ArkStructTraitType],
+  ['Eq', ArkEqTraitType],
   ['List', ArkListTraitType],
   ['Map', ArkMapTraitType],
   ['Dir', ArkDirTraitType],

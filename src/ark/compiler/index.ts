@@ -36,7 +36,7 @@ import {
   ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
-  genRun,
+  genRun, mayEqual,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
@@ -146,6 +146,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkVal,
   NativeFn,
   genRun,
+  mayEqual,
   jsGlobals,
 }
 
@@ -392,7 +393,10 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkCallInst) {
         return sourceNode(def(inst.id, `yield* ${ref(inst.fnId)}.body(${inst.argIds.map(ref).join(', ')})`))
       } else if (inst instanceof ArkInvokeInst) {
-        return sourceNode(def(inst.id, `yield* ${ref(inst.objId)}.getMethod('${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`))
+        const call = `yield* ${ref(inst.objId)}.getMethod('${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`
+        return sourceNode(def(inst.id, inst.prop === 'equals'
+          ? `mayEqual(${ref(inst.objId)}, ${inst.argIds.map(ref).join(', ')}) ? ${call} : ArkBoolean(false)`
+          : call))
       } else if (inst instanceof ArkSetLocalInst && inGen()) {
         return sourceNode([`$l[${inst.lexpIndex}] = ${ref(inst.valId)}\n`, def(inst.id, ref(inst.valId))])
       } else if (inst instanceof ArkSetCaptureInst) {
