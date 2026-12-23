@@ -1911,6 +1911,17 @@ testGroup('if without else', [
   ['let f = fn(b: Bool) { if b { return 1 }; 2 }; f(false)', 2, ArkNumberTraitType],
 ])
 
+testGroup('Evaluation order', [
+  // Operands, receivers, functions and arguments are evaluated left to right.
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; f(1) + f(2) * f(3); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; f(1) < f(2); f(3) == f(4); l', [0, 1, 2, 3, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): List<Num> { f(n); [n] }; g(1).push(f(2)).push(f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): fn(a: Num, b: Num): Num { f(n); fn(a: Num, b: Num): Num { a } }; g(1)(f(2), f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [1, 2, 3]; l.pop() - l.pop()', 1, ArkNumberTraitType],
+  ['var x = 1; x + { x := 5; x }', 6, ArkNumberTraitType],
+  ['var x = 1; let f = fn() { x := 5; x }; x + f()', 6, ArkNumberTraitType],
+])
+
 testGroup('Built-in methods', [
   ['"abc".get(1)', 'b', ArkStringTraitType],
   ['"abc".len()', 3, ArkNumberTraitType],

@@ -473,21 +473,21 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
         new ArkFnBlockCloseInst(exp.sourceLoc, bodyInsts.id),
       )
     } else if (exp instanceof ArkCall) {
+      const fnInsts = doExpToInsts(exp.fn, innerLoop, innerFn)
       const argInsts = exp.args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
       const argIds = argInsts.map((insts) => insts.id)
-      const fnInsts = doExpToInsts(exp.fn, innerLoop, innerFn)
       return ArkInsts.chain(
-        ...argInsts,
         fnInsts,
+        ...argInsts,
         new ArkCallInst(exp.fn.sourceLoc, fnInsts.id, argIds, exp.fn.debug.name),
       )
     } else if (exp instanceof ArkInvoke) {
+      const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
       const argInsts = exp.args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
       const argIds = argInsts.map((insts) => insts.id)
-      const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
       return ArkInsts.chain(
-        ...argInsts,
         objInsts,
+        ...argInsts,
         new ArkInvokeInst(exp.sourceLoc, impls, objInsts.id, exp.prop, argIds, `${exp.obj.debug.name}.${exp.prop}`),
       )
     } else if (exp instanceof ArkSet) {
