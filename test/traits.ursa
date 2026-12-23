@@ -74,6 +74,7 @@ impl<T: Show> Show for List<T> {
         "[" + s + "]"
     }
 }
+print(3.show())
 print([[1, 2], [3]].show())
 
 struct Box<T> { value: T }
