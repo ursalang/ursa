@@ -505,11 +505,13 @@ export class NativeStruct extends ArkAbstractStructBase {
 const ListElemType = new ArkTypeVar(undefined, 'T')
 export const ArkListTraitType = new ArkTraitType('List', new Map(), new Set(), [ListElemType])
 ArkListTraitType.methods = new Map([
+  // FIXME: `get' returns null for an invalid index, and `pop' for an empty
+  // list, so their types should be Union<T, Null>.
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
   ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
   ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
-  ['pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
+  ['pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ListElemType))],
   ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
   ['sorted', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
@@ -523,7 +525,7 @@ export class ArkList extends ArkStructBase {
   static {
     ArkList.addMethods([
       ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkList) => ArkNumber(thisVal.list.length))],
-      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkList, index: ArkNumberVal) => (thisVal.list[index.val]))],
+      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkList, index: ArkNumberVal) => thisVal.list[index.val] ?? ArkNull())],
       ['set', new NativeFn(
         [new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ArkAnyType)],
         ArkListTraitType,
@@ -536,10 +538,7 @@ export class ArkList extends ArkStructBase {
         thisVal.list.push(item)
         return thisVal
       })],
-      ['pop', new NativeFn([], ArkListTraitType, (thisVal: ArkList) => {
-        thisVal.list.pop()
-        return thisVal
-      })],
+      ['pop', new NativeFn([], ArkAnyType, (thisVal: ArkList) => thisVal.list.pop() ?? ArkNull())],
       ['slice', new NativeFn([new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkListTraitType, (thisVal: ArkList, from: ArkNumberVal, to: ArkNumberVal) => new ArkList(
         // FIXME: type of from and to is Maybe<Num>
         thisVal.list.slice(
