@@ -955,13 +955,6 @@ Line 1, col 114:
 
 Implementing Ord2 for N requires an impl of Eq2`)
 
-testCompileError('Trait used as a type', 'trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }', `\
-Line 1, col 52:
-> 1 | trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }
-                                                         ^~~~~
-
-Trait Shape cannot be used as a type; use a type parameter bounded by it, as in fn<T: Shape>(x: T)`)
-
 testCompileError('Clashing methods', 'trait A { f: fn(self): Num }; trait B { f: fn(self): Num }; struct S { }; impl A for S { f: fn(self) { 1 } }; impl B for S { f: fn(self) { 2 } }', `\
 Line 1, col 116:
 > 1 | trait A { f: fn(self): Num }; trait B { f: fn(self): Num }; struct S { }; impl A for S { f: fn(self) { 1 } }; impl B for S { f: fn(self) { 2 } }
@@ -1165,13 +1158,6 @@ Line 1, col 11:
                 ^~~~~~~~~
 
 Method \`notEquals' is reserved for \`==' and \`!=': use the trait Eq`)
-
-testCompileError('Eq used as a type', 'fn(x: Eq) { x == x }', `\
-Line 1, col 7:
-> 1 | fn(x: Eq) { x == x }
-            ^~
-
-Trait Eq cannot be used as a type; use a type parameter bounded by it, as in fn<T: Eq>(x: T)`)
 
 testCompileError('Unsatisfied Eq bound', 'struct P { x: Num }; let f = fn<T: Eq>(x: T) { x == x }; f(P {x = 1})', `\
 Line 1, col 60:
@@ -1462,6 +1448,112 @@ Line 1, col 74:
                                                                                ^
 
 Type Num already implements A`)
+
+const shapes = 'trait Shape { area: fn(self): Num; name: fn(self): Str { "shape" } }; struct Square { side: Num }; struct Rect { w: Num; h: Num }; impl Shape for Square { area: fn(self) { self.side * self.side }; name: fn(self) { "square" } }; impl Shape for Rect { area: fn(self) { self.w * self.h } }; impl Shape for Num { area: fn(self) { self } }; let total = fn(l: List<Shape>): Num { var t = 0; for s in l.iter() { t := t + s.area() }; t }; '
+
+testGroup('Trait-typed values', [
+  [`${shapes}total([Square {side = 2}, Rect {w = 2; h = 3}, 5]) + total([])`, 15, ArkNumberTraitType],
+  [`${shapes}let f = fn(s: Shape) { s.name() }; f(Square {side = 1}) + f(1)`, 'squareshape', ArkStringTraitType],
+  // Conversion in the branches of `if` and `match`, and by `return`.
+  [`${shapes}let f = fn(b: Bool): Shape { if b { Square {side = 2} } else { 1 } }; f(true).area() + f(false).area()`, 5, ArkNumberTraitType],
+  [`${shapes}let f = fn(o: Option<Num>): Shape { match o { Some { value } => value; None => Square {side = 3} } }; f(Option.Some {value = 1}).area() + f(Option.None).area()`, 10, ArkNumberTraitType],
+  [`${shapes}let f = fn(n: Num): Shape { if n == 0 { return Square {side = 3} }; n }; f(0).area() + f(1).area()`, 10, ArkNumberTraitType],
+  // A generator may yield values of different types.
+  [`${shapes}let g = gen(): Shape { yield Square {side = 2}; yield Rect {w = 1; h = 2} }; var s = ""; for x in g() { s := s + x.name() }; s`, 'squareshape', ArkStringTraitType],
+  // Members, defaults and assignments.
+  [`${shapes}struct Scene { var main: Shape; all: List<Shape> = [Square {side = 1}] }; let s = Scene {main = 1}; s.main := Square {side = 3}; s.all.push(Rect {w = 2; h = 2}); s.main.area() + total(s.all)`, 14, ArkNumberTraitType],
+  [`${shapes}let f = fn(o: Option<Shape>) { match o { Some { value } => value.area(); None => 0 } }; f(Option.Some {value = Square {side = 2}}) + f(None)`, 4, ArkNumberTraitType],
+  [`${shapes}let f = fn(m: Map<Str, Shape>) { m.get("a").area() }; f({"a": Square {side = 4}, "b": 3})`, 16, ArkNumberTraitType],
+  // A trait-typed value satisfies a bound, and may be compared.
+  [`${shapes}let f = fn<T: Shape>(x: T) { x.area() }; let g = fn(s: Shape) { f(s) }; g(3)`, 3, ArkNumberTraitType],
+  [`${shapes}let f = fn(a: Shape, b: Shape) { a == b }; let s = Square {side = 1}; [f(s, s), f(s, Square {side = 1}), f(1, 1)]`, [true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // A value of an instance of a generic trait.
+  ['trait Seq<T> { first: fn(self): T }; struct L<T> { l: List<T> }; impl<T> Seq<T> for L<T> { first: fn(self) { self.l.get(0) } }; let f = fn(q: Seq<Num>) { q.first() + 1 }; f(L {l = [1]})', 2, ArkNumberTraitType],
+])
+
+testCompileError('Value that does not implement the trait wanted', 'trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }; f("a")', `\
+Line 1, col 75:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.area() }; f("a")
+                                                                                ^~~
+
+Expecting Shape found Str`)
+
+testCompileError('Element that does not implement the trait wanted', 'trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(l: List<Shape>) { l.len() }; f([S {}, 1])', `\
+Line 1, col 144:
+> 1 | trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(l: List<Shape>) { l.len() }; f([S {}, 1])
+                                                                                                                                                     ^
+
+Expecting Shape found Num`)
+
+testCompileError('List of a struct used as a list of a trait', 'trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(l: List<Shape>) { l.len() }; let l = [S {}]; f(l)', `\
+Line 1, col 153:
+> 1 | trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(l: List<Shape>) { l.len() }; let l = [S {}]; f(l)
+                                                                                                                                                              ^
+
+Expecting List<Shape> found List<S>`)
+
+testCompileError('Member of a trait-typed value', 'trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.side }', `\
+Line 1, col 61:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn(s: Shape) { s.side }
+                                                                  ^~~~~~
+
+Invalid property \`side': a value of trait Shape has only the trait's methods`)
+
+testCompileError('Method not in the trait of a trait-typed value', 'trait Shape { area: fn(self): Num }; struct S { }; impl S { g: fn(self) { 1 } }; let f = fn(s: Shape) { s.g() }', `\
+Line 1, col 105:
+> 1 | trait Shape { area: fn(self): Num }; struct S { }; impl S { g: fn(self) { 1 } }; let f = fn(s: Shape) { s.g() }
+                                                                                                              ^~~~~
+
+Invalid method \`g'`)
+
+testCompileError('Trait whose method uses Self as a type', 'trait A { f: fn(self, o: Self): Num }; let f = fn(x: A) { 1 }', `\
+Line 1, col 54:
+> 1 | trait A { f: fn(self, o: Self): Num }; let f = fn(x: A) { 1 }
+                                                           ^
+
+Trait A cannot be used as a type, as its method \`f' uses Self; use a type parameter bounded by it, as in fn<T: A>(x: T)`)
+
+testCompileError('Trait with a generic method as a type', 'trait A { f: fn<T>(self, o: T): Num }; let f = fn(x: A) { 1 }', `\
+Line 1, col 54:
+> 1 | trait A { f: fn<T>(self, o: T): Num }; let f = fn(x: A) { 1 }
+                                                           ^
+
+Trait A cannot be used as a type, as its method \`f' has type parameters; use a type parameter bounded by it, as in fn<T: A>(x: T)`)
+
+testCompileError('Trait whose super-trait uses Self as a type', 'trait A { f: fn(self): Self }; trait B: A { g: fn(self): Num }; let f = fn(x: List<B>) { 1 }', `\
+Line 1, col 84:
+> 1 | trait A { f: fn(self): Self }; trait B: A { g: fn(self): Num }; let f = fn(x: List<B>) { 1 }
+                                                                                         ^
+
+Trait B cannot be used as a type, as its method \`f' uses Self; use a type parameter bounded by it, as in fn<T: B>(x: T)`)
+
+testCompileError('Eq used as a type', 'fn(x: Eq) { 1 }', `\
+Line 1, col 7:
+> 1 | fn(x: Eq) { 1 }
+            ^~
+
+Trait Eq cannot be used as a type, as its method \`equals' uses Self; use a type parameter bounded by it, as in fn<T: Eq>(x: T)`)
+
+testCompileError('Value used as a trait before its impl', 'trait Shape { area: fn(self): Num }; struct S { }; let f = fn(s: Shape) { s.area() }; f(S {}); impl Shape for S { area: fn(self) { 1 } }', `\
+Line 1, col 89:
+> 1 | trait Shape { area: fn(self): Num }; struct S { }; let f = fn(s: Shape) { s.area() }; f(S {}); impl Shape for S { area: fn(self) { 1 } }
+                                                                                              ^~~~
+
+S does not implement Shape here: its impl can only be used after it, in the same block`)
+
+testCompileError('Trait-typed value used as a struct', 'trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(s: Shape): S { s }', `\
+Line 1, col 103:
+> 1 | trait Shape { area: fn(self): Num }; struct S { }; impl Shape for S { area: fn(self) { 1 } }; let f = fn(s: Shape): S { s }
+                                                                                                            ^~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Returned value that does not implement the trait wanted', 'trait Shape { area: fn(self): Num }; let f = fn(): Shape { return 1 }', `\
+Line 1, col 60:
+> 1 | trait Shape { area: fn(self): Num }; let f = fn(): Shape { return 1 }
+                                                                 ^~~~~~~~
+
+Type of \`return' expression does not match function return type`)
 
 const shape = 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; '
 const area = 'let area = fn(s: Shape): Num { match s { Shape.Circle { radius } => 3 * radius * radius; Rect { w = width; height } => w * height; Empty => 0 } }; '

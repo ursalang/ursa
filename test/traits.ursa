@@ -51,3 +51,42 @@ print(Rect {width = 3; height = 4}.isBig())
 print(Square {side = 11}.describe(), Square {side = 11}.name())
 print(Square {side = 2}.describe(), Square {side = 2}.name())
 print(firstOf(Bag {items = ["x", "y"]}))
+
+// A list of values of different types that implement a trait.
+let totalArea = fn(shapes: List<Shape>): Num {
+    var total = 0
+    for s in shapes.iter() { total := total + s.area() }
+    total
+}
+print(totalArea([Square {side = 2}, Rect {width = 3; height = 4}]))
+
+// Impls for built-in types, a conditional impl, and equality.
+trait Show {
+    show: fn(self): Str
+}
+impl Show for Num {
+    show: fn(self) { self.toString() }
+}
+impl<T: Show> Show for List<T> {
+    show: fn(self) {
+        var s = ""
+        for x in self.iter() { s := s + x.show() + ";" }
+        "[" + s + "]"
+    }
+}
+print([[1, 2], [3]].show())
+
+struct Box<T> { value: T }
+impl<T> Box<T> {
+    // A generic method.
+    map: fn<U>(self, f: fn(x: T): U): Box<U> { Box {value = f(self.value)} }
+}
+impl<T: Show> Show for Box<T> {
+    show: fn(self) { "Box " + self.value.show() }
+}
+impl<T: Eq> Eq for Box<T> {
+    equals: fn(self, other) { self.value == other.value }
+}
+let b = Box {value = 3}
+print(b.map(fn(x) { [x, x + 1] }).show())
+print(b == Box {value = 3}, b != Box {value = 4})

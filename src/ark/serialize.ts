@@ -10,7 +10,7 @@ import {
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
-  ArkInstantiatedType, ArkTypeVar,
+  ArkInstantiatedType, ArkTraitType, ArkTypeVar,
 } from './type.js'
 import {
   ArkExp, ArkSequence,
@@ -57,7 +57,8 @@ function typeToStr(ty: ArkType): string {
     return 'Fn'
   } else if (ty instanceof ArkUnionType) {
     return 'Union'
-  } else if (ty instanceof ArkStructType) {
+  } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
+    // The type of a struct or a user-defined trait is lost.
     return 'Struct'
   }
   debug(ty)

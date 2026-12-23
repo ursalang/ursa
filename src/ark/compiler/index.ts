@@ -40,7 +40,7 @@ import {
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
-  ArkStructType,
+  ArkStructType, ArkTraitType,
 } from '../type.js'
 import {type ArkExp, ArkLocal, ArkCapture} from '../code.js'
 import {ArkNativeError} from '../error.js'
@@ -92,6 +92,9 @@ function typeToJs(ty: ArkType): string {
   } else if (ty instanceof ArkStructType) {
     // FIXME: the struct type is lost.
     return 'ArkStructTraitType'
+  }
+  if (ty instanceof ArkTraitType) {
+    return 'ArkStructTraitType' // A user-defined trait.
   }
   throw new Error('unknown type (typeToJs)')
 }

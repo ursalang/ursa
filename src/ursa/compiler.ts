@@ -34,7 +34,7 @@ import {
 import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
-import {substitute, typecheck} from '../ark/type-check.js'
+import {mentionsSelf, substitute, typecheck} from '../ark/type-check.js'
 
 type ParserOperations = {
   toExp(a: ParserArgs): ArkExp
@@ -59,8 +59,11 @@ type ParserArgs = {
   // The impls and traits declared in enclosing blocks, by the start of
   // their source.
   decls?: Map<number, DeclInfo>
-  // Whether a user-defined trait may be used as a type: only as a bound.
+  // Whether the type being compiled is a bound, or the trait of an impl.
   inBound?: boolean
+  // Where user-defined traits are used as the types of values, which is
+  // checked once their methods are declared.
+  traitUses: [ArkTraitType, Interval][]
   // The program's impls for built-in types.
   builtinImpls: BuiltinImpls
   // Whether this is the top level of the program.
@@ -642,6 +645,41 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
 // the enclosing functions, and the declaration's type parameters.
 const declTypeVars = new WeakMap<ArkStructType | ArkTraitType, Map<string, ArkTypeVar> | undefined>()
 
+// Why a trait cannot be the type of a value, if it cannot. The type that
+// implements the trait is not known from the value's type, so methods may use
+// Self only as the type of `self'; and a method with type parameters could
+// not be given with its type.
+function whyNotValueType(trait: ArkTraitType): string | undefined {
+  for (const [name, {type}] of trait.methods) {
+    if (type.typeParameters.length > 0) {
+      return `its method \`${name}' has type parameters`
+    }
+    if ([...type.params!.slice(1).map((p) => p.type), type.returnType].some(mentionsSelf)) {
+      return `its method \`${name}' uses Self`
+    }
+  }
+  for (const superTrait of trait.superTraits) {
+    const reason = whyNotValueType(superTrait)
+    if (reason !== undefined) {
+      return reason
+    }
+  }
+  return undefined
+}
+
+// Check that the traits used as types of values may be.
+function checkTraitUses(a: ParserArgs) {
+  for (const [trait, source] of a.traitUses) {
+    const reason = whyNotValueType(trait)
+    if (reason !== undefined) {
+      a.errors.push(new ArkCompilerError(
+        `Trait ${trait.name} cannot be used as a type, as ${reason}; use a type parameter bounded by it, as in fn<T: ${trait.name}>(x: T)`,
+        source,
+      ))
+    }
+  }
+}
+
 // The names of the default methods of a trait.
 const traitDefaultNames = new WeakMap<ArkTraitType, Set<string>>()
 
@@ -921,6 +959,7 @@ function compileDefaults(
         typeVars: declTypeVars.get(declType) ?? a.typeVars,
         types: a.types,
         builtinImpls: a.builtinImpls,
+        traitUses: a.traitUses,
         relaxed: a.relaxed,
         decls: a.decls,
         laterLets: a.laterLets,
@@ -1453,6 +1492,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       typeVars: a.typeVars,
       types: this.args.a.types,
       builtinImpls: this.args.a.builtinImpls,
+      traitUses: this.args.a.traitUses,
       decls: this.args.a.decls,
       relaxed: this.args.a.relaxed,
       narrowed: this.args.a.narrowed,
@@ -1748,10 +1788,7 @@ semantics.addOperation<ArkType>('toType(a)', {
       return ArkUnknownType
     }
     if (isImplementable(basicTy) && !this.args.a.inBound) {
-      this.args.a.errors.push(new ArkCompilerError(
-        `Trait ${basicTy.name} cannot be used as a type; use a type parameter bounded by it, as in fn<T: ${basicTy.name}>(x: T)`,
-        ident.source,
-      ))
+      this.args.a.traitUses.push([basicTy, ident.source])
     }
     if (basicTy === ArkAnyType && !this.args.a.relaxed) {
       this.args.a.errors.push(new ArkCompilerError('Any is only allowed in relaxed mode', ident.source))
@@ -1856,11 +1893,13 @@ export function compile(
     outerLoop: undefined,
     outerFn: undefined,
     atTop: true,
+    traitUses: [] as [ArkTraitType, Interval][],
     builtinImpls: new Map<ArkType, Map<ArkTraitType, Impl>>(),
     relaxed: options.relaxed,
     errors: [] as ArkCompilerError[],
   }
   const exp = ast.toExp(args)
+  checkTraitUses(args)
   if (args.errors.length > 0) {
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))
   }
