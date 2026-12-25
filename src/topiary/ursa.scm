@@ -179,7 +179,10 @@
 
 ; Struct literals.
 (object
-  (named_type) @append_space
+  [
+    (named_type)
+    (type_member)
+  ] @append_space
 )
 
 (object

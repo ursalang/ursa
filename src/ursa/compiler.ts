@@ -990,7 +990,7 @@ function compileVariantLiteral(
   nameNode: ParserNode,
   inits: Map<string, ArkExp>,
 ): ArkExp {
-  const [enumIdent, _dot, variantIdent] = nameNode.children
+  const [enumIdent, typeArgs, _dot, variantIdent] = nameNode.children
   const enumType = enumNamed(a, enumIdent.sourceString)
   const variantName = variantIdent.sourceString
   const fail = (message: string, source: Interval) => {
@@ -1020,7 +1020,9 @@ function compileVariantLiteral(
     }
   }
   const literal = new ArkStructLiteral(variantType, inits, descriptor(), literalNode.source)
-  literal.type = enumType
+  literal.type = typeArgs.children.length > 0
+    ? namedType(a, enumIdent, typeArgs.children[0])
+    : enumType
   return literal
 }
 
@@ -1177,6 +1179,37 @@ function associatedFnRef(
   return new ArkLiteral(ArkNull())
 }
 
+// Compile a reference to an associated function or unit variant of a type
+// whose type arguments are given, such as `Stack<Num>.new' or
+// `Option<Num>.None'.
+function compileTypeMember(
+  a: ParserArgs,
+  exp: ParserNode,
+  ident: ParserNode,
+  typeArgs: ParserNode,
+  property: ParserNode,
+): ArkExp {
+  const errors = a.errors.length
+  const ty = namedType(a, ident, typeArgs)
+  if (a.errors.length > errors) {
+    return new ArkLiteral(ArkNull())
+  }
+  if (!(ty instanceof ArkInstantiatedType && ty.baseType instanceof ArkStructType)) {
+    a.errors.push(new ArkCompilerError(`${ident.sourceString} is not a struct or enum`, ident.source))
+    return new ArkLiteral(ArkNull())
+  }
+  const structType = ty.baseType
+  const name = property.sourceString
+  if (structType.functions.has(name)) {
+    return new ArkAssociatedFn(descriptorRef(a, structType, ident.source), name, structType, exp.source, ty)
+  }
+  if (structType instanceof ArkEnumType) {
+    return enumVariantRef(a, exp, structType, property, ty)
+  }
+  a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
+  return new ArkLiteral(ArkNull())
+}
+
 // Whether a name is that of a variable in scope.
 function isVariable(a: ParserArgs, name: string): boolean {
   try {
@@ -1203,13 +1236,25 @@ function unitVariantRef(
   if (enumType === undefined) {
     return undefined
   }
+  // A variable may have the same name as the enum.
+  if (!enumType.variants.has(property.sourceString) && isVariable(a, object.sourceString)) {
+    return undefined
+  }
+  return enumVariantRef(a, exp, enumType, property)
+}
+
+// Compile a reference to the value of a unit variant of `enumType', whose
+// type is `instance' if its type arguments are given.
+function enumVariantRef(
+  a: ParserArgs,
+  exp: ParserNode,
+  enumType: ArkEnumType,
+  property: ParserNode,
+  instance?: ArkInstantiatedType,
+): ArkExp {
   const variantName = property.sourceString
   const variantType = enumType.variants.get(variantName)
   if (variantType === undefined) {
-    // A variable may have the same name as the enum.
-    if (isVariable(a, object.sourceString)) {
-      return undefined
-    }
     a.errors.push(new ArkCompilerError(`Enum ${enumType.name} has no variant \`${variantName}'`, property.source))
     return new ArkLiteral(ArkNull())
   }
@@ -1217,7 +1262,7 @@ function unitVariantRef(
     a.errors.push(new ArkCompilerError(`Variant ${variantType.name} has members: write ${variantType.name} {…}`, exp.source))
     return new ArkLiteral(ArkNull())
   }
-  return new ArkVariantRef(descriptorRef(a, enumType, exp.source), variantName, enumType, exp.source)
+  return new ArkVariantRef(descriptorRef(a, enumType, exp.source), variantName, enumType, exp.source, instance)
 }
 
 function makeIfChain(ifs: ArkIf[]): ArkIf {
@@ -1423,6 +1468,10 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     // The type of a literal of a generic struct is an instance of it.
     literal.type = compiledType
     return literal
+  },
+
+  TypeMember(ident, typeArgs, _dot, property) {
+    return compileTypeMember(this.args.a, this, ident, typeArgs, property)
   },
 
   Match(_match, subject, _open, arms, _sc, _close) {
@@ -1771,72 +1820,75 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 })
 
-semantics.addOperation<ArkType>('toType(a)', {
-  NamedType(ident, typeArgs) {
-    const typeVar = this.args.a.typeVars?.get(ident.sourceString)
-    if (typeVar !== undefined) {
-      return typeVar
-    }
-    const basicTy = (this.args.a.types ?? globalTypes).get(ident.sourceString)
-    if (basicTy === undefined) {
-      this.args.a.errors.push(new ArkCompilerError(
-        ident.sourceString === 'Self'
-          ? 'Self may only be used in a trait or impl'
-          : `Bad type \`${ident.sourceString}'`,
-        ident.source,
+// The type named by `ident', with the type arguments, if any.
+function namedType(a: ParserArgs, ident: ParserNode, typeArgs?: ParserNode): ArkType {
+  const typeVar = a.typeVars?.get(ident.sourceString)
+  if (typeVar !== undefined) {
+    return typeVar
+  }
+  const basicTy = (a.types ?? globalTypes).get(ident.sourceString)
+  if (basicTy === undefined) {
+    a.errors.push(new ArkCompilerError(
+      ident.sourceString === 'Self'
+        ? 'Self may only be used in a trait or impl'
+        : `Bad type \`${ident.sourceString}'`,
+      ident.source,
+    ))
+    return ArkUnknownType
+  }
+  if (isImplementable(basicTy) && !a.inBound) {
+    a.traitUses.push([basicTy, ident.source])
+  }
+  if (basicTy === ArkAnyType && !a.relaxed) {
+    a.errors.push(new ArkCompilerError('Any is only allowed in relaxed mode', ident.source))
+  }
+  const args = typeArgs?.children[1].asIteration().children.map(
+    (child) => child.toType({...a, inBound: false}),
+  )
+  if (basicTy instanceof ArkUnionType && args !== undefined) {
+    return new ArkUnionType(new Set(args))
+  }
+  if (basicTy === ArkGenAlias) {
+    // Gen<T, R> is fn(T): Step<T, R>.
+    if (args !== undefined && args.length !== 2) {
+      a.errors.push(new ArkCompilerError(
+        `Gen takes 2 type arguments, but was given ${args.length}`,
+        typeArgs!.source,
       ))
       return ArkUnknownType
     }
-    if (isImplementable(basicTy) && !this.args.a.inBound) {
-      this.args.a.traitUses.push([basicTy, ident.source])
-    }
-    if (basicTy === ArkAnyType && !this.args.a.relaxed) {
-      this.args.a.errors.push(new ArkCompilerError('Any is only allowed in relaxed mode', ident.source))
-    }
-    const args = typeArgs.children.length > 0
-      ? typeArgs.children[0].children[1].asIteration().children.map(
-        (child) => child.toType({...this.args.a, inBound: false}),
+    const [sendType, yieldType] = args ?? [new ArkTypeVar(undefined, 'T'), new ArkTypeVar(undefined, 'R')]
+    return genType(sendType, yieldType)
+  }
+  if (isGeneric(basicTy)) {
+    // The type arguments of a generic type that has none are inferred.
+    if (args === undefined) {
+      return new ArkInstantiatedType(
+        basicTy,
+        basicTy.typeParameters.map((param) => new ArkTypeVar(undefined, param.name)),
       )
-      : undefined
-    if (basicTy instanceof ArkUnionType && args !== undefined) {
-      return new ArkUnionType(new Set(args))
     }
-    if (basicTy === ArkGenAlias) {
-      // Gen<T, R> is fn(T): Step<T, R>.
-      if (args !== undefined && args.length !== 2) {
-        this.args.a.errors.push(new ArkCompilerError(
-          `Gen takes 2 type arguments, but was given ${args.length}`,
-          typeArgs.source,
-        ))
-        return ArkUnknownType
-      }
-      const [sendType, yieldType] = args ?? [new ArkTypeVar(undefined, 'T'), new ArkTypeVar(undefined, 'R')]
-      return genType(sendType, yieldType)
-    }
-    if (isGeneric(basicTy)) {
-      // The type arguments of a generic type that has none are inferred.
-      if (args === undefined) {
-        return new ArkInstantiatedType(
-          basicTy,
-          basicTy.typeParameters.map((param) => new ArkTypeVar(undefined, param.name)),
-        )
-      }
-      if (args.length !== basicTy.typeParameters.length) {
-        this.args.a.errors.push(new ArkCompilerError(
-          `${ident.sourceString} takes ${basicTy.typeParameters.length} type argument${basicTy.typeParameters.length === 1 ? '' : 's'}, but was given ${args.length}`,
-          typeArgs.source,
-        ))
-        return ArkUnknownType
-      }
-      return new ArkInstantiatedType(basicTy, args)
-    }
-    if (args !== undefined) {
-      this.args.a.errors.push(new ArkCompilerError(
-        `${ident.sourceString} does not take type arguments`,
-        typeArgs.source,
+    if (args.length !== basicTy.typeParameters.length) {
+      a.errors.push(new ArkCompilerError(
+        `${ident.sourceString} takes ${basicTy.typeParameters.length} type argument${basicTy.typeParameters.length === 1 ? '' : 's'}, but was given ${args.length}`,
+        typeArgs!.source,
       ))
+      return ArkUnknownType
     }
-    return basicTy
+    return new ArkInstantiatedType(basicTy, args)
+  }
+  if (args !== undefined) {
+    a.errors.push(new ArkCompilerError(
+      `${ident.sourceString} does not take type arguments`,
+      typeArgs!.source,
+    ))
+  }
+  return basicTy
+}
+
+semantics.addOperation<ArkType>('toType(a)', {
+  NamedType(ident, typeArgs) {
+    return namedType(this.args.a, ident, typeArgs.children.at(0))
   },
 
   FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {

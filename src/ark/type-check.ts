@@ -1240,6 +1240,23 @@ class TypeChecker {
     return this.unify(memberType, ty)
   }
 
+  // Check that the type arguments given for a generic type satisfy the
+  // bounds of its type parameters. Return whether they do.
+  checkTypeArguments(ty: ArkInstantiatedType, sourceLoc?: Interval): boolean {
+    this.adopt(ty, this.level)
+    this.useLoc = sourceLoc
+    let ok = true
+    const env = ty.typeArguments
+    for (const [param, arg] of env) {
+      if (!this.satisfiesBounds(arg, param.bounds.map((b) => substitute(b, env)), param)) {
+        this.error(this.boundFailure!, sourceLoc)
+        ok = false
+      }
+    }
+    this.useLoc = undefined
+    return ok
+  }
+
   // Check the members of a literal of a declared struct.
   checkStructLiteral(exp: ArkStructLiteral, structType: ArkStructType, expected?: ArkType): ArkType {
     // A literal of a generic struct is an instance of it, whose type
@@ -1252,15 +1269,7 @@ class TypeChecker {
       literalType = this.freshInstance(baseType)
     }
     if (literalType instanceof ArkInstantiatedType) {
-      this.adopt(literalType, this.level)
-      this.useLoc = exp.sourceLoc
-      const env = literalType.typeArguments
-      for (const [param, arg] of env) {
-        if (!this.satisfiesBounds(arg, param.bounds.map((b) => substitute(b, env)), param)) {
-          this.error(this.boundFailure!, exp.sourceLoc)
-        }
-      }
-      this.useLoc = undefined
+      this.checkTypeArguments(literalType, exp.sourceLoc)
       if (expected instanceof ArkInstantiatedType && expected.baseType === baseType) {
         const ty = literalType
         this.tryUnifying(() => this.unify(ty, expected))
@@ -1572,6 +1581,16 @@ class TypeChecker {
       if (!impl.contains(exp.sourceLoc)) {
         this.error(`Function \`${exp.name}' of ${typeName(exp.structType)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
       }
+      if (exp.instance !== undefined) {
+        const ok = this.checkTypeArguments(exp.instance, exp.sourceLoc)
+        const env = implEnvironment(impl, exp.instance)
+        this.useLoc = exp.sourceLoc
+        if (ok && !this.meetsConditions(impl, env)) {
+          this.error(`Function \`${exp.name}' of ${typeName(exp.instance)} is not available, as ${this.boundFailure}`, exp.sourceLoc)
+        }
+        this.useLoc = undefined
+        return this.instantiate(substitute(type, env), new Set(type.typeParameters))
+      }
       // The type parameters of the impl are inferred.
       return this.instantiate(type, new Set([...impl.typeParameters, ...type.typeParameters]))
     } else if (exp instanceof ArkVariantRef) {
@@ -1579,6 +1598,10 @@ class TypeChecker {
       // members.
       this.infer(exp.obj)
       if (exp.enumType.unitVariants.has(exp.prop)) {
+        if (exp.instance !== undefined) {
+          this.checkTypeArguments(exp.instance, exp.sourceLoc)
+          return exp.instance
+        }
         return isGeneric(exp.enumType) ? this.freshInstance(exp.enumType) : exp.enumType
       }
       return ArkStructTraitType
