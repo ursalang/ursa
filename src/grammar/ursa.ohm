@@ -20,6 +20,7 @@ Ursa {
     | number
     | Map
     | Struct
+    | TypeMember
     | ident             -- ident
     | List
     | Block
@@ -33,8 +34,12 @@ Ursa {
 
   Struct (a struct) = StructName "{" ListOf<Definition, #sc> #sc "}"
   StructName
-    = ident "." ident  -- variant
+    = ident TypeArgs? "." ident  -- variant
     | NamedType
+
+  // An associated function or variant of a type given type arguments. This
+  // cannot be a comparison, as no expression starts with `.' and a name.
+  TypeMember = ident TypeArgs "." ident
 
   Map (a map) = "{" ListOf<KeyValue, ","> ","? "}"
   KeyValue = Exp ":" Exp

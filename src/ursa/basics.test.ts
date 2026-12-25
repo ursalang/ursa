@@ -1154,6 +1154,80 @@ Line 1, col 76:
 
 Expecting Num found Str`)
 
+testGroup('Explicit type arguments', [
+  ['struct Stack<T> { items: List<T> }; impl<T> Stack<T> { new: fn(): Self { Stack {items = []} }; push: fn(self, x: T) { self.items.push(x); self } }; let s = Stack<Num>.new(); s.push(3).items.get(0)', 3, ArkNumberTraitType],
+  ['let o = Option<Num>.None; o is None', true, ArkBooleanTraitType],
+  ['var o = Option<Num>.None; o := Some {value = 3}; o.unwrapOr(1)', 3, ArkNumberTraitType],
+  ['Option<List<Num>>.Some {value = []}.unwrapOr([1]).len()', 0, ArkNumberTraitType],
+  // In terms of a type parameter.
+  ['let f = fn<T>(x: T) { let o = Option<T>.None; o.unwrapOr(x) }; f("a") + f("b")', 'ab', ArkStringTraitType],
+  // Comparisons still parse as such.
+  ['let a = 1; let b = 2; let c = 3; let f = fn(x: Bool, y: Bool) { [x, y] }; f(a < b, c > (3))', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+])
+
+testCompileError('Wrong argument of a method of a type whose type arguments are given', 'struct Stack<T> { items: List<T> }; impl<T> Stack<T> { new: fn(): Self { Stack {items = []} }; push: fn(self, x: T) { self.items.push(x); self } }; Stack<Num>.new().push("a")', `\
+Line 1, col 171:
+> 1 | struct Stack<T> { items: List<T> }; impl<T> Stack<T> { new: fn(): Self { Stack {items = []} }; push: fn(self, x: T) { self.items.push(x); self } }; Stack<Num>.new().push("a")
+                                                                                                                                                                                ^~~
+
+Expecting Num found Str`)
+
+testCompileError('Wrong member of a variant whose type arguments are given', 'Option<Num>.Some {value = "a"}', `\
+Line 1, col 27:
+> 1 | Option<Num>.Some {value = "a"}
+                                ^~~
+
+Member \`value' of variant Option.Some should be Num, but is Str`)
+
+testCompileError('Type argument that does not satisfy the bound of a struct', 'trait A { a: fn(self): Num }; struct Box<T: A> { v: List<T> }; impl<T: A> Box<T> { new: fn(): Self { Box {v = []} } }; Box<Str>.new()', `\
+Line 1, col 120:
+> 1 | trait A { a: fn(self): Num }; struct Box<T: A> { v: List<T> }; impl<T: A> Box<T> { new: fn(): Self { Box {v = []} } }; Box<Str>.new()
+                                                                                                                             ^~~~~~~~~~~~
+
+Str does not implement A, the bound of T`)
+
+testCompileError('Type argument that does not satisfy the condition of an impl', 'trait A { a: fn(self): Num }; struct Box<T> { v: List<T> }; impl<T: A> Box<T> { new: fn(): Self { Box {v = []} } }; Box<Str>.new()', `\
+Line 1, col 117:
+> 1 | trait A { a: fn(self): Num }; struct Box<T> { v: List<T> }; impl<T: A> Box<T> { new: fn(): Self { Box {v = []} } }; Box<Str>.new()
+                                                                                                                          ^~~~~~~~~~~~
+
+Function \`new' of Box<Str> is not available, as Str does not implement A, the bound of T`)
+
+testCompileError('Associated function of a type that has none', 'List<Num>.new()', `\
+Line 1, col 1:
+> 1 | List<Num>.new()
+      ^~~~
+
+List is not a struct or enum`)
+
+testCompileError('Wrong number of type arguments of an enum', 'Option<Num, Num>.None', `\
+Line 1, col 7:
+> 1 | Option<Num, Num>.None
+            ^~~~~~~~~~
+
+Option takes 1 type argument, but was given 2`)
+
+testCompileError('Missing variant of an enum whose type arguments are given', 'Option<Num>.Many', `\
+Line 1, col 13:
+> 1 | Option<Num>.Many
+                  ^~~~
+
+Enum Option has no variant \`Many'`)
+
+testCompileError('Missing associated function of a struct whose type arguments are given', 'struct Box<T> { v: T }; Box<Num>.new()', `\
+Line 1, col 34:
+> 1 | struct Box<T> { v: T }; Box<Num>.new()
+                                       ^~~
+
+Struct Box has no function \`new'`)
+
+testCompileError('Type arguments of a non-generic struct', 'struct P { x: Num }; impl P { new: fn(): Self { P {x = 1} } }; P<Num>.new()', `\
+Line 1, col 65:
+> 1 | struct P { x: Num }; impl P { new: fn(): Self { P {x = 1} } }; P<Num>.new()
+                                                                      ^~~~~
+
+P does not take type arguments`)
+
 testCompileError('Trait method without self', 'trait T { new: fn(): Self }', `\
 Line 1, col 19:
 > 1 | trait T { new: fn(): Self }

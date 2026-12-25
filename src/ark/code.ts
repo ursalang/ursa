@@ -12,7 +12,7 @@ import {
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
-  type ArkEnumType,
+  type ArkEnumType, type ArkInstantiatedType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -353,6 +353,9 @@ export class ArkAssociatedFn extends ArkProperty {
     public name: string,
     public structType: ArkStructType,
     sourceLoc?: Interval,
+    // The struct type with its type arguments, if they are given, as in
+    // `Stack<Num>.new`.
+    public instance?: ArkInstantiatedType,
   ) {
     super(descriptor, associatedFnName(name), sourceLoc)
   }
@@ -366,6 +369,9 @@ export class ArkVariantRef extends ArkProperty {
     prop: string,
     public enumType: ArkEnumType,
     sourceLoc?: Interval,
+    // The enum type with its type arguments, if they are given, as in
+    // `Option<Num>.None`.
+    public instance?: ArkInstantiatedType,
   ) {
     super(descriptor, prop, sourceLoc)
   }
