@@ -2001,6 +2001,27 @@ Line 1, col 93:
 
 Function with 1 parameters passed 0 arguments`)
 
+testCompileError('Resuming a generator that is not sent values with an argument', 'let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => { next(5); 1 } }', `\
+Line 1, col 83:
+> 1 | let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => { next(5); 1 } }
+                                                                                        ^
+
+Expecting Null found Num`)
+
+testCompileError('Resuming a generator with an argument of the wrong type', 'let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }', `\
+Line 1, col 94:
+> 1 | let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }
+                                                                                                   ^~~
+
+Expecting Num found Str`)
+
+testCompileError('Passing an argument to a generator without parameters', 'let g = gen(): Num { yield 1 }; g(5)', `\
+Line 1, col 33:
+> 1 | let g = gen(): Num { yield 1 }; g(5)
+                                      ^~~~
+
+Function with 0 parameters passed 1 arguments`)
+
 testCompileError('Function body type mismatch', 'fn(): Num { "a" }', `\
 Line 1, col 1:
 > 1 | fn(): Num { "a" }
