@@ -622,6 +622,47 @@ testGroup('Anonymous structs', [
 
 // The type of an object whose property is used is never inferred to be a
 // record type.
+testCompileError('Property of an object of unknown type', 'let f = fn(r) { r.a }; f(3)', `\
+Line 1, col 17:
+> 1 | let f = fn(r) { r.a }; f(3)
+                      ^~~
+
+Cannot infer the type of the object whose property \`a' is used: declare a struct with that member, and give it as the type
+
+Line 1, col 24:
+> 1 | let f = fn(r) { r.a }; f(3)
+                             ^~~~
+
+Expression has type Any, but Any is only allowed in relaxed mode`, true)
+
+testCompileError('Property of an object of unknown type, with a known type', 'let f = fn(r) { r.a + 1 }; f(3)', `\
+Line 1, col 17:
+> 1 | let f = fn(r) { r.a + 1 }; f(3)
+                      ^~~
+
+Cannot infer the type of the object whose property \`a' is used: declare a struct with that member, and give it as the type`, true)
+
+testCompileError('Property of an object of unknown type, whose value is discarded', 'let f = fn(r) { r.a; 1 }; f(3)', `\
+Line 1, col 17:
+> 1 | let f = fn(r) { r.a; 1 }; f(3)
+                      ^~~
+
+Cannot infer the type of the object whose property \`a' is used: declare a struct with that member, and give it as the type`, true)
+
+testCompileError('Assignment to a property of an object of unknown type', 'let f = fn(r) { r.a := 2 }; f(3)', `\
+Line 1, col 17:
+> 1 | let f = fn(r) { r.a := 2 }; f(3)
+                      ^~~
+
+Cannot infer the type of the object whose property \`a' is used: declare a struct with that member, and give it as the type`, true)
+
+testCompileError('Property of two structs', 'struct A { a: Num }; struct B { a: Num }; let f = fn(r) { r.a + 1 }; f(A {a = 1})', `\
+Line 1, col 59:
+> 1 | struct A { a: Num }; struct B { a: Num }; let f = fn(r) { r.a + 1 }; f(A {a = 1})
+                                                                ^~~
+
+Cannot infer the type of the object whose property \`a' is used: give its type, which could be A or B`, true)
+
 testRelaxedGroup('Anonymous structs in relaxed mode', [
   ['let f = fn(r) { r.a }; f(Struct {a = 3})', 3, ArkAnyType],
 ])

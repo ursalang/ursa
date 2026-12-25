@@ -1192,20 +1192,36 @@ class TypeChecker {
     for (const d of [...this.deferred]) {
       if (eligible(d)) {
         this.deferred.splice(this.deferred.indexOf(d), 1)
+        const prop = d.exp.prop
         if (d.exp instanceof ArkInvoke) {
-          const prop = d.exp.prop
           if ([...this.traits, ...d.exp.scope.traits].every((t) => !t.getMethod(prop))
             && d.exp.scope.structs.every((st) => !st.methods.has(prop))) {
             this.error(`Invalid method \`${prop}'`, d.exp.sourceLoc)
             this.anyReasons.set(d.exp, '')
           } else {
-            this.anyReasons.set(d.exp, `Cannot infer the type of the object whose method \`${prop}' is called`)
+            this.unknownReceiver(d.exp, `Cannot infer the type of the object whose method \`${prop}' is called`)
           }
         } else {
-          this.anyReasons.set(d.exp, `Cannot infer the type of the object whose property \`${d.exp.prop}' is used`)
+          const structs = d.exp.scope.structs.filter((s) => s.members.has(prop))
+          const advice = structs.length === 0
+            ? 'declare a struct with that member, and give it as the type'
+            : `give its type, which could be ${structs.map((s) => s.name).join(' or ')}`
+          this.unknownReceiver(d.exp, `Cannot infer the type of the object whose property \`${prop}' is used: ${advice}`)
         }
         this.unify(d.result, ArkAnyType)
       }
+    }
+  }
+
+  // Report a member of an object of unknown type. It is an error in strict
+  // mode even if the type of the member itself is known from its use, as in
+  // `r.a + 1`, because the object may not have the member.
+  unknownReceiver(exp: ArkExp, message: string) {
+    if (this.relaxed) {
+      this.anyReasons.set(exp, message)
+    } else {
+      this.error(message, exp.sourceLoc)
+      this.anyReasons.set(exp, '')
     }
   }
 
