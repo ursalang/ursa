@@ -582,6 +582,17 @@ function testCompileError(title: string, source: string, message: string, strict
   })
 }
 
+// Test that compiling `source` in relaxed mode gives the error `message`.
+function testRelaxedCompileError(title: string, source: string, message: string) {
+  test(title, (t) => {
+    const error = t.throws(
+      () => compile(source, undefined, undefined, {relaxed: true}),
+      {instanceOf: ArkCompilerError},
+    )
+    t.is(error.message, message)
+  })
+}
+
 testGroup('String concatenation', [
   ['"a" + "b"', 'ab', ArkStringTraitType],
   ['let s = "a"; s + "" + s', 'aa', ArkStringTraitType],
@@ -2463,3 +2474,234 @@ test('A step of a generator can be resumed more than once', async (t) => {
   const step = await new ArkState(expToInsts(exp).first).run() as ArkStruct
   t.is((step.get('value') as ArkNumberVal).val, 2)
 })
+
+// Cases that nothing above covers.
+
+testCompileError('Method of a function', 'let f = fn(x: Num) { x }; f.foo()', `\
+Line 1, col 27:
+> 1 | let f = fn(x: Num) { x }; f.foo()
+                                ^~~~~~~
+
+Invalid method invocation`)
+
+testRelaxedCompileError('Bare variant given for Any, with several candidates', 'enum E { A; B }; enum F { A; C }; let f = fn(e: Any): Num { 3 }; f(A)', `\
+Line 1, col 68:
+> 1 | enum E { A; B }; enum F { A; C }; let f = fn(e: Any): Num { 3 }; f(A)
+                                                                         ^
+
+Cannot tell which enum \`A' belongs to; qualify it, as in E.A`)
+
+testCompileError('Bare unit variant given members', 'enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(A {x = 1})', `\
+Line 1, col 58:
+> 1 | enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(A {x = 1})
+                                                               ^~~~~~~~~
+
+Variant E.A has no members: write A`)
+
+testCompileError('Bare variant not given members', 'enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B)', `\
+Line 1, col 58:
+> 1 | enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B)
+                                                               ^
+
+Variant E.B has members: write B {…}`)
+
+testCompileError('Bare variant with a member of the wrong type', 'enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B {x = "a"})', `\
+Line 1, col 65:
+> 1 | enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B {x = "a"})
+                                                                      ^~~
+
+Member \`x' of variant E.B should be Num, but is Str`)
+
+testCompileError('Bare variant with a member that it does not have', 'enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B {q = 1})', `\
+Line 1, col 65:
+> 1 | enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B {q = 1})
+                                                                      ^
+
+Variant E.B has no member \`q'
+
+Line 1, col 58:
+> 1 | enum E { A; B {x: Num} }; let f = fn(e: E): Num { 3 }; f(B {q = 1})
+                                                               ^~~~~~~~~
+
+Missing member of variant E.B: \`x'`)
+
+testCompileError('Argument that is an instance of the wrong generic type', 'let g = fn(o: Option<Num>): Num { 3 }; let h = fn(r: Result<Num, Str>): Num { g(r) }', `\
+Line 1, col 81:
+> 1 | let g = fn(o: Option<Num>): Num { 3 }; let h = fn(r: Result<Num, Str>): Num { g(r) }
+                                                                                      ^
+
+Expecting Option<Num> found Result<Num, Str>`)
+
+testCompileError('Type parameter that cannot be inferred', 'trait T { f: fn(): Num }; let g = fn<U: T>(): Num { U.f() }; g()', `\
+Line 1, col 62:
+> 1 | trait T { f: fn(): Num }; let g = fn<U: T>(): Num { U.f() }; g()
+                                                                   ^
+
+Cannot infer the type parameter U, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+
+testRelaxedCompileError('Type parameter of Any whose functions are used', 'trait T { f: fn(): Num }; let g = fn<U: T>(x: U): Num { U.f() }; let h = fn(a: Any): Num { g(a) }', `\
+Line 1, col 92:
+> 1 | trait T { f: fn(): Num }; let g = fn<U: T>(x: U): Num { U.f() }; let h = fn(a: Any): Num { g(a) }
+                                                                                                 ^
+
+Cannot infer the type parameter U, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+
+testCompileError('Type parameter whose functions are not available', 'trait T { f: fn(): Num }; let g = fn<U: T>(x: U): Num { U.f() }; struct B<V: T> { x: V }; impl<V: T> B<V> { m: fn(self): Num { g(self.x) } }', `\
+Line 1, col 128:
+> 1 | trait T { f: fn(): Num }; let g = fn<U: T>(x: U): Num { U.f() }; struct B<V: T> { x: V }; impl<V: T> B<V> { m: fn(self): Num { g(self.x) } }
+                                                                                                                                     ^
+
+The functions of V are not available here, but are needed for the type parameter U`)
+
+testCompileError('Variable with the name of a struct', 'struct S { a: Num }; let S = {"a": 1}; S.size()', `\
+Line 1, col 40:
+> 1 | struct S { a: Num }; let S = {"a": 1}; S.size()
+                                             ^~~~~~~~
+
+Invalid method \`size'`)
+
+testCompileError('Variable with the name of an enum', 'enum E { A }; let E = {"a": 1}; E.size()', `\
+Line 1, col 33:
+> 1 | enum E { A }; let E = {"a": 1}; E.size()
+                                      ^~~~~~~~
+
+Invalid method \`size'`)
+
+testCompileError('Property of a variable with the name of an enum', 'enum E { A }; let E = {"a": 1}; E.foo', `\
+Line 1, col 33:
+> 1 | enum E { A }; let E = {"a": 1}; E.foo
+                                      ^~~~~
+
+Expression has type Any, but Any is only allowed in relaxed mode`, true)
+
+testCompileError('Property of a variable with the name of a type parameter', 'trait T { f: fn(): Num }; let h = fn<U: T>(x: U): Num { let U = {"a": 1}; U.foo }', `\
+Line 1, col 75:
+> 1 | trait T { f: fn(): Num }; let h = fn<U: T>(x: U): Num { let U = {"a": 1}; U.foo }
+                                                                                ^~~~~
+
+Expression has type Any, but Any is only allowed in relaxed mode`, true)
+
+testCompileError('Property of a built-in type', 'Any.foo', `\
+Line 1, col 1:
+> 1 | Any.foo
+      ^~~
+
+Undefined symbol Any`)
+
+testCompileError('Impl for Any', 'impl Any { foo: fn(self): Num { 3 } }', `\
+Line 1, col 6:
+> 1 | impl Any { foo: fn(self): Num { 3 } }
+           ^~~
+
+Only structs, enums and some built-in types may have impls, not Any`)
+
+testCompileError('Missing methods', 'trait T { a: fn(self): Num; b: fn(self): Num }; struct S { x: Num }; impl T for S {}', `\
+Line 1, col 70:
+> 1 | trait T { a: fn(self): Num; b: fn(self): Num }; struct S { x: Num }; impl T for S {}
+                                                                           ^~~~~~~~~~~~~~~
+
+Missing methods of trait T: \`a', \`b'`)
+
+testCompileError('Missing members', 'struct S { x: Num; y: Num }; S {}', `\
+Line 1, col 30:
+> 1 | struct S { x: Num; y: Num }; S {}
+                                   ^~~~
+
+Missing members of struct S: \`x', \`y'`)
+
+testCompileError('Literal of an enum with no variants', 'enum E { }; E {x = 1}', `\
+Line 1, col 13:
+> 1 | enum E { }; E {x = 1}
+                  ^
+
+E is an enum: use one of its variants, as in E.V {…}`)
+
+testCompileError('Uncovered variants', 'enum E { A; B; C }; let f = fn(e: E): Num { match e { A => 1 } }', `\
+Line 1, col 45:
+> 1 | enum E { A; B; C }; let f = fn(e: E): Num { match e { A => 1 } }
+                                                  ^~~~~~~~~~~~~~~~~~
+
+\`match' does not cover variants E.B, E.C: add arms for them, or an \`else' arm`, true)
+
+testCompileError('Member that several variants have', 'enum E { A {x: Num}; B {x: Num}; C }; let f = fn(e: E): Num { e.x }', `\
+Line 1, col 63:
+> 1 | enum E { A {x: Num}; B {x: Num}; C }; let f = fn(e: E): Num { e.x }
+                                                                    ^~~
+
+Invalid property \`x': only E.A and E.B have it, so use \`match', or test the value with \`is' first`)
+
+testCompileError('Wrong number of type arguments for Map', 'let f = fn(g: Map<Num>) { 3 }', `\
+Line 1, col 18:
+> 1 | let f = fn(g: Map<Num>) { 3 }
+                       ^~~~~
+
+Map takes 2 type arguments, but was given 1`)
+
+testRelaxedCompileError('Function expected', 'let g = fn(h: Fn): Any { h(1) }; g(3)', `\
+Line 1, col 36:
+> 1 | let g = fn(h: Fn): Any { h(1) }; g(3)
+                                         ^
+
+Expecting fn (...): Any found Num`)
+
+testCompileError('Property whose inferred type is wrong', 'struct S { g: Num }; let h = fn(a, b: Str): Str { b }; let f = fn(x) { h(x, x.g) }', `\
+Line 1, col 77:
+> 1 | struct S { g: Num }; let h = fn(a, b: Str): Str { b }; let f = fn(x) { h(x, x.g) }
+                                                                                  ^~~
+
+Expecting Str found Num`)
+
+testCompileError('Name declared by a later use', 'struct S { a: Num }; impl S { f: fn(self): Num { Buffer; 3 } }; use js.Buffer', `\
+Line 1, col 50:
+> 1 | struct S { a: Num }; impl S { f: fn(self): Num { Buffer; 3 } }; use js.Buffer
+                                                       ^~~~~~
+
+\`Buffer' is not available here: it is declared later in the block`)
+
+testCompileError('Function whose hidden argument has an impl that comes later', 'trait B { b: fn(): Num }; trait A: B { a: fn(): Num }; let g = fn<U: A>(x: U): Num { U.a() }; struct S { m: Num }; impl A for S { a: fn() { 3 } }; let r = g(S {m = 1}); impl B for S { b: fn() { 3 } }; r', `\
+Line 1, col 156:
+> 1 | trait B { b: fn(): Num }; trait A: B { a: fn(): Num }; let g = fn<U: A>(x: U): Num { U.a() }; struct S { m: Num }; impl A for S { a: fn() { 3 } }; let r = g(S {m = 1}); impl B for S { b: fn() { 3 } }; r
+                                                                                                                                                                 ^
+
+S does not implement B here: its impl can only be used after it, in the same block`)
+
+testCompileError('Type parameter for an argument that never returns', 'trait A { a: fn(): Num }; let g = fn<U: A>(x: U): Num { U.a() }; impl A for Num { a: fn() { 3 } }; g(loop { })', `\
+Line 1, col 100:
+> 1 | trait A { a: fn(): Num }; let g = fn<U: A>(x: U): Num { U.a() }; impl A for Num { a: fn() { 3 } }; g(loop { })
+                                                                                                         ^
+
+Cannot infer the type parameter U, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+
+testCompileError('Trait used as a value', 'trait A { a: fn(): Num }; A.b', `\
+Line 1, col 27:
+> 1 | trait A { a: fn(): Num }; A.b
+                                ^
+
+Undefined symbol A`)
+
+testCompileError('Built-in type used as a value', 'struct S { a: Num }; Any.foo', `\
+Line 1, col 22:
+> 1 | struct S { a: Num }; Any.foo
+                           ^~~
+
+Undefined symbol Any`)
+
+testGroup('Less common programs', [
+  ['let f = fn(o: Option<Num>): Num { match o { Some {value} => { return value }; None => { return 0 } } }; f(Some {value = 3})', 3, ArkNumberTraitType],
+  ['trait T { f: fn(): Num }; impl T for Num { f: fn() { 3 } }; let g = (fn<U: T>(x: U): Num { U.f() }); g(3)', 3, ArkNumberTraitType],
+  ['let f = fn<U>(): Num { 3 }; f()', 3, ArkNumberTraitType],
+  ['let h = fn(x) { return x; x }; h(3)', 3, ArkNumberTraitType],
+  ['let g = gen(): Num { let y = 3; let k = fn(): Num { let m = fn(): Num { y }; m() }; yield k() }; match g() { Yielded {value} => value; Done => 0 }', 3, ArkNumberTraitType],
+  ['let r = fn(r: Result<Num, Str>): Num { r.unwrapOr(7) }; r(Ok {value = 1}) + r(Err {error = "a"})', 8, ArkNumberTraitType],
+  ['let f = fn(g: Gen, u: Num) { u }; 1', 1, ArkNumberTraitType],
+])
+
+testRelaxedGroup('Less common programs in relaxed mode', [
+  ['let f = fn(x) { x(x) }; 1', 1, ArkNumberTraitType],
+  ['let f = fn(x) { [x, [x]] }; 1', 1, ArkNumberTraitType],
+  ['enum E { A; B {x: Num} }; let f = fn(e: Any): Num { 3 }; f(A) + f(B {x = 2})', 6, ArkNumberTraitType],
+  ['trait T { f: fn(self): Num }; impl T for Num { f: fn(self) { 3 } }; let g = fn<U: T>(x: U): Num { x.f() }; let h = fn(a: Any): Num { g(a) }; h(1)', 3, ArkNumberTraitType],
+  ['let f = fn(a: Any) { [1, 2, 3].slice(a, a) }; f(void)', [1, 2, 3], ArkListTraitType],
+  ['let f = fn(x: Unknown): Num { 3 }; 1', 1, ArkNumberTraitType],
+  ['let f = fn(g: Any): Num { g(1, 2, 3) }; f(fn(a: Num): Num { a })', 1, ArkNumberTraitType],
+])

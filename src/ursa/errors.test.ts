@@ -107,3 +107,10 @@ Line 2, col 37:
   3 | navigator.locks.request("lock", callback)
 
 Invalid property`)
+
+testRuntimeError('Reading something that is neither a file nor a directory', 'fs("/dev").get("null")', `\
+Line 1, col 1:
+> 1 | fs("/dev").get("null")
+      ^~~~~~~~~~~~~~~~~~~~~~
+
+\`/dev/null' is not a file or directory`)

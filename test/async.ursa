@@ -1,0 +1,11 @@
+// Test sleep, and functions called by timers.
+print("Before sleep")
+sleep(10)
+print("After sleep")
+let countDown = fn(n: Num): Void {
+    print(n)
+    if n > 0 {
+        setTimeout(fn() { countDown(n - 1) }, 10)
+    }
+}
+countDown(3)

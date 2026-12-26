@@ -21,9 +21,10 @@ const grammarRev = '39196e31101420a2eb4ddaf3992866c11b792a22'
 // tests run in parallel. So until a process has formatted once, it holds a
 // lock shared by all processes, and the grammar is compiled at most once.
 let grammarReady = false
-const lockDir = path.join(os.tmpdir(), `ursa-topiary-${grammarRev}.lock`)
+export const lockName = `ursa-topiary-${grammarRev}.lock`
+const lockDir = path.join(os.tmpdir(), lockName)
 // A lock older than this is left over from a process that died.
-const staleLockMs = 5 * 60 * 1000
+export const staleLockMs = 5 * 60 * 1000
 
 function sleep(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
@@ -36,6 +37,7 @@ function withGrammarLock<T>(f: () => T): T {
       break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        /* c8 ignore next 2 */
         throw error
       }
       try {
@@ -44,7 +46,7 @@ function withGrammarLock<T>(f: () => T): T {
           continue
         }
       } catch {
-        // The lock was released meanwhile.
+        /* c8 ignore next 2 -- The lock was released meanwhile. */
         continue
       }
       sleep(50)

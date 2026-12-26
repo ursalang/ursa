@@ -9,7 +9,7 @@ import {
 } from './util.js'
 import {
   ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkListTraitType, ArkMapTraitType,
+  ArkListTraitType, ArkMapTraitType, ArkVoidTraitType, ArkTypedId,
 } from './data.js'
 import {ArkState} from './interpreter.js'
 import {compile} from './reader.js'
@@ -17,7 +17,7 @@ import {compile} from './reader.js'
 import {testArkGroup as testGroup} from '../testutil.js'
 import {expToInst} from './flatten.js'
 import {
-  ArkAnyType, ArkFnType, ArkMethodType, ArkTraitType, ArkStructType, ArkMemberType,
+  ArkAnyType, ArkFnType, ArkInstantiatedType, ArkMethodType, ArkSelfType, type ArkType, ArkTypeVar, ArkUnknownType, ArkTraitType, ArkStructType, ArkMemberType,
 } from './type.js'
 import {typeEquals} from './type-check.js'
 
@@ -42,6 +42,46 @@ testErrors('Expressions used in the wrong place', [
   [['return', 1], 'return used outside a function'],
   [['yield', 1], 'yield used outside a function'],
   [['fn', [], 'Num', ['yield', 1]], 'yield may only be used in a generator'],
+])
+
+testErrors('Malformed expressions', [
+  [['str', 1], "Invalid 'str' str,1"],
+  [['let', 1], "Invalid 'let'"],
+  [['let', [['let', 'a', 'Num', 1]], 'a'], 'Invalid let variable binding let,a,Num,1'],
+  [['let', [['const', 'a', 'Nope', 1]], 'a'], 'Unknown type Nope'],
+  [['fn', []], "Invalid 'fn'"],
+  [['gen', [], 'Num', 1, 2], "Invalid 'gen'"],
+  [['fn', [['x']], 'Num', 1], 'Invalid function parameter'],
+  [['prop', 'a'], "Invalid 'prop'"],
+  [['set', 1], "Invalid 'set'"],
+  [['set', 1, 2], 'Invalid lvalue'],
+  [['let', [['const', 'a', 'Num', 1]], ['set', 'a', 2]], "Cannot assign to non-'var'"],
+  [['map', [1]], 'Invalid map element'],
+  [['if', true], "Invalid 'if'"],
+  [['and', true], "Invalid 'and'"],
+  [['or', true], "Invalid 'or'"],
+  [['loop'], "Invalid 'loop'"],
+  [['loop', ['break', 1, 2]], "Invalid 'break'"],
+  [['loop', ['continue', 1]], "Invalid 'continue'"],
+  [['launch'], "Invalid 'launch'"],
+  [['await'], "Invalid 'await'"],
+  [['fn', [], 'Num', ['return', 1, 2]], "Invalid 'return'"],
+  [['gen', [], 'Num', ['yield', 1, 2]], "Invalid 'yield'"],
+  [['struct', 'S'], "Invalid 'struct'"],
+  [['struct', 'S', ['a'], {b: ['fn', [], 'Num', 1]}], "Invalid default for member b in 'struct'"],
+  [['enum', 'E'], "Invalid 'enum'"],
+  [['enum', 'E', {A: 1}], "Invalid variant A in 'enum'"],
+  [['enum', 'E', {A: [['a'], {a: 1}]}], "Invalid default for member a of variant A in 'enum'"],
+  [['isvariant', 1], "Invalid 'isvariant'"],
+  [['error', 1], "Invalid 'error'"],
+  [['new', 1], "Invalid 'new'"],
+  [['impl', 1], "Invalid 'impl'"],
+  [['invoke', 1], "Invalid 'invoke'"],
+  [undefined, 'Invalid value undefined'],
+])
+
+testGroup('Functions with less common types', [
+  ['[["fn",[["s","Struct"],["d","Dir"],["u","Unknown"]],"Num",["return"]],1,2,3]', undefined, ArkNumberTraitType],
 ])
 
 testGroup('Concrete values', [
@@ -85,6 +125,7 @@ test('Bare break', (t) => {
 
 testGroup('loop and break', [
   ['["loop",["break",3]]', 3, ArkNumberTraitType],
+  ['["loop",["break"]]', undefined, ArkVoidTraitType],
 ])
 
 testGroup('let', [
@@ -114,6 +155,54 @@ test('Unequal types of different kinds', (t) => {
   const fnType = new ArkFnType([], ArkNumberTraitType)
   t.false(typeEquals(ArkNumberTraitType, ArkStringTraitType, undefined))
   t.false(typeEquals(ArkNumberTraitType, fnType, undefined))
+})
+
+test('Equality of function types', (t) => {
+  const fnType = (params: ArkType[], returnType: ArkType) => (
+    new ArkFnType(params.map((ty) => new ArkTypedId('x', ty)), returnType)
+  )
+  const numToNum = fnType([ArkNumberTraitType], ArkNumberTraitType)
+  t.true(typeEquals(numToNum, fnType([ArkNumberTraitType], ArkNumberTraitType), undefined))
+  t.true(typeEquals(numToNum, new ArkFnType(undefined, ArkNumberTraitType), undefined))
+  t.false(typeEquals(numToNum, fnType([ArkNumberTraitType], ArkStringTraitType), undefined))
+  t.false(typeEquals(numToNum, fnType([ArkStringTraitType], ArkNumberTraitType), undefined))
+  t.false(typeEquals(numToNum, fnType([], ArkNumberTraitType), undefined))
+})
+
+test('Equality of generic, unknown and Self types', (t) => {
+  const listOf = (ty: ArkType) => new ArkInstantiatedType(ArkListTraitType, [ty])
+  t.true(typeEquals(ArkListTraitType, listOf(ArkNumberTraitType), undefined))
+  t.true(typeEquals(listOf(ArkNumberTraitType), ArkListTraitType, undefined))
+  t.false(typeEquals(listOf(ArkNumberTraitType), new ArkInstantiatedType(new ArkStructType('Box', new Map(), [new ArkTypeVar()]), [ArkNumberTraitType]), undefined))
+  t.false(typeEquals(ArkUnknownType, ArkUnknownType, undefined))
+  t.true(typeEquals(ArkSelfType, ArkNumberTraitType, undefined, ArkNumberTraitType))
+  t.true(typeEquals(ArkNumberTraitType, ArkSelfType, undefined, ArkNumberTraitType))
+  t.throws(
+    () => typeEquals(ArkSelfType, ArkNumberTraitType, undefined),
+    {message: 'Self does not exist in this context'},
+  )
+})
+
+// Where there is no process.stdout, as in a web browser, `write' sends
+// complete lines to console.log.
+test.serial('write without standard output', async (t) => {
+  const stdout = Object.getOwnPropertyDescriptor(process, 'stdout')!
+  const log = console.log
+  const lines: unknown[] = []
+  const write = async (s: string) => new ArkState(expToInst(compile(['write', ['str', s]]))).run()
+  Object.defineProperty(process, 'stdout', {value: undefined, configurable: true})
+  console.log = (line) => {
+    lines.push(line)
+  }
+  try {
+    await write('a')
+    await write('b\nc\nd')
+    await write('\n')
+  } finally {
+    Object.defineProperty(process, 'stdout', stdout)
+    console.log = log
+  }
+  t.deepEqual(lines, ['ab\nc', 'd'])
 })
 
 test('Trait method lookup through several supertraits', (t) => {

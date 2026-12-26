@@ -1,0 +1,28 @@
+// JavaScript can call functions, generators and continuations, and get and
+// set the members of JavaScript objects.
+use js.setTimeout
+use js.Error
+use js.isNaN
+use js.structuredClone
+
+let numbers = gen(): Num {
+    print("first")
+    let x = yield 1
+    print("second")
+}
+let step = numbers()
+
+// The delays are such that these always run in order.
+setTimeout(print, 0, "native function")
+setTimeout(fn(x: Num) { print(x + 1) }, 50, 2)
+setTimeout(numbers, 100)
+if step is Yielded {
+    setTimeout(step.next, 150)
+}
+sleep(300)
+
+let error = Error("old")
+error.message := "new"
+print(error.message)
+print(isNaN(3))
+print(structuredClone({1: "a"}))
