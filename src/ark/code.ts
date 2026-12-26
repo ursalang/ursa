@@ -6,13 +6,13 @@ import {type Interval} from 'ohm-js'
 
 import {type Location} from './compiler-utils.js'
 import {
-  ArkVoid, type ArkVal, type ArkTypedId,
+  ArkVoid, type ArkVal, ArkTypedId,
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkVoidTraitType,
   stepType, associatedFnName,
 } from './data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
-  type ArkEnumType, type ArkInstantiatedType,
+  type ArkEnumType, type ArkInstantiatedType, type ArkTypeVar, ArkAnyType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -96,6 +96,9 @@ export class ArkYield extends ArkReturn {}
 export class ArkFn extends ArkExp {
   declare type: ArkFnType
 
+  // For a method, the variables that hold its type arguments.
+  public hiddenParams: string[] = []
+
   constructor(
     public params: ArkTypedId[],
     public returnType: ArkType,
@@ -140,7 +143,103 @@ export type ArkTypeScope = {
 
 export const emptyTypeScope: ArkTypeScope = {structs: [], traits: []}
 
+// The types passed as hidden arguments where a generic function is used: see
+// ArkTypeFn. The type checker finds them, and sets `args`. `values` gives
+// the values that can be passed, or used to make them: for each type in
+// scope that implements a trait with associated functions, its descriptor;
+// and for each type parameter that is itself passed, its argument.
+export class ArkTypeArgs {
+  // The arguments of each call to be made, for functions nested as
+  // described under ArkTypeFn.
+  public args: ArkExp[][] = []
+
+  constructor(
+    public values: Map<ArkType, ArkExp>,
+    public sourceLoc?: Interval,
+  ) {}
+
+  // The result of passing the arguments to `fn'.
+  apply(fn: ArkExp): ArkExp {
+    let res = fn
+    for (const args of this.args) {
+      if (args.length > 0) {
+        res = new ArkCall(res, args, fn.sourceLoc)
+      }
+    }
+    return res
+  }
+}
+
+// A generic function that uses the associated functions of some of its type
+// parameters, as in `fn<T: Default>(): T { T.default() }'. Such a type
+// parameter is passed, as a hidden argument, to a function that returns the
+// function itself: here, `fn($type_T) { fn() { … } }'. The type checker sees
+// only the inner function.
+//
+// The type parameters of an impl are passed in the same way to its associated
+// functions; if they also have their own, there are two nested functions
+// around the inner one. A method cannot be given the type parameters of its
+// impl, as a value does not record its type arguments; its own type
+// parameters are passed after its other arguments, and are given by
+// `hiddenParams' of ArkFn.
+export class ArkTypeFn extends ArkExp {
+  // The arguments, for a function that is used where it is, rather than
+  // being bound by a `let'.
+  public typeArgs: ArkTypeArgs | undefined = undefined
+
+  constructor(
+    // The names of the variables that hold the type arguments.
+    public params: string[],
+    public capturedVars: ArkNamedLoc[],
+    public fn: ArkExp,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+  }
+
+  desugar(): ArkExp {
+    const fn = new ArkFn(
+      this.params.map((name) => new ArkTypedId(name, ArkAnyType)),
+      ArkAnyType,
+      this.capturedVars,
+      this.fn,
+      this.sourceLoc,
+    )
+    return this.typeArgs === undefined ? fn : this.typeArgs.apply(fn)
+  }
+}
+
+// The function in an expression that is a function, if it is one.
+export function innerFn(exp: ArkExp): ArkFn | undefined {
+  if (exp instanceof ArkTypeFn) {
+    return innerFn(exp.fn)
+  }
+  return exp instanceof ArkFn ? exp : undefined
+}
+
+// A use of a variable bound by a `let' to a function whose type parameters
+// are passed as hidden arguments.
+export class ArkInstantiate extends ArkExp {
+  constructor(
+    public ref: ArkNamedLoc,
+    // The function's type parameters.
+    public typeParameters: ArkTypeVar[],
+    public typeArgs: ArkTypeArgs,
+    sourceLoc?: Interval,
+  ) {
+    super(sourceLoc)
+  }
+
+  desugar(): ArkExp {
+    return this.typeArgs.apply(this.ref)
+  }
+}
+
 export class ArkInvoke extends ArkExp {
+  // If the method may have type parameters that are passed as hidden
+  // arguments, their arguments.
+  public typeArgs: ArkTypeArgs | undefined = undefined
+
   constructor(
     public obj: ArkExp,
     public prop: string,
@@ -347,19 +446,24 @@ export class ArkProperty extends ArkLvalue {
   }
 }
 
-// A reference to an associated function of a struct or enum, such as
-// `Point.new`: a property of its descriptor.
+// A reference to an associated function of a type, such as `Point.new`: a
+// property of its descriptor. The type may be a type parameter.
 export class ArkAssociatedFn extends ArkProperty {
   constructor(
     descriptor: ArkExp,
     public name: string,
-    public structType: ArkStructType,
+    public ownerType: ArkStructType | ArkTraitType | ArkTypeVar,
+    public typeArgs: ArkTypeArgs,
     sourceLoc?: Interval,
-    // The struct type with its type arguments, if they are given, as in
+    // The type with its type arguments, if they are given, as in
     // `Stack<Num>.new`.
     public instance?: ArkInstantiatedType,
   ) {
     super(descriptor, associatedFnName(name), sourceLoc)
+  }
+
+  desugar(): ArkExp {
+    return this.typeArgs.apply(new ArkProperty(this.obj, this.prop, this.sourceLoc))
   }
 }
 

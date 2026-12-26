@@ -451,7 +451,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return sourceNode(def(inst.id, `new ArkMap(new Map([${mapInits.join(', ')}]))`))
       } else if (inst instanceof ArkPropertyInst) {
         return sourceNode([
-          def(inst.id, `${ref(inst.objId)}.get('${inst.prop}')`),
+          def(inst.id, `programImpls.getProperty(${ref(inst.objId)}, '${inst.prop}')`),
           `if (${ref(inst.id)} === ArkUndefined()) throw new JsRuntimeError('Invalid property')\n`,
         ])
       } else if (inst instanceof ArkCaptureInst) {

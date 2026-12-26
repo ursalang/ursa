@@ -500,6 +500,13 @@ export class ProgramImpls {
       ?? obj.getMethod(prop)
   }
 
+  // Get a member of a value. The associated functions of a built-in type
+  // belong to the program.
+  getProperty(obj: ArkAbstractStructBase, prop: string): ArkVal {
+    return (obj instanceof ArkStructDescriptor ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
+      ?? obj.get(prop)
+  }
+
   // Whether `obj.equals(other)` should be called to compare two values. An
   // `equals` from an impl of Eq can only compare values of its type; a value
   // of another type, such as `void', is not equal.

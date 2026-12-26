@@ -1186,13 +1186,6 @@ Line 1, col 65:
 
 P does not take type arguments`)
 
-testCompileError('Trait method without self', 'trait T { new: fn(): Self }', `\
-Line 1, col 19:
-> 1 | trait T { new: fn(): Self }
-                        ^
-
-The first parameter of method \`new' must be \`self'`)
-
 testGroup('User-defined equality', [
   [`${eqStruct}[a == b, a != b, a == c, a != c]`, [true, false, false, true], boolList],
   [`${eqStruct}[a.equals(b), a.notEquals(b)]`, [true, false], boolList],
@@ -1622,6 +1615,140 @@ Type of \`return' expression does not match function return type`)
 
 const shape = 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; '
 const area = 'let area = fn(s: Shape): Num { match s { Shape.Circle { radius } => 3 * radius * radius; Rect { w = width; height } => w * height; Empty => 0 } }; '
+
+const defaults = 'trait Default { default: fn(): Self }; impl Default for Num { default: fn() { 7 } }; impl Default for Str { default: fn() { "s" } }; struct P { x: Num }; impl Default for P { default: fn() { P {x = 3} } }; struct Box<T> { v: T }; impl<T: Default> Default for Box<T> { default: fn() { Box {v = T.default()} } }; '
+
+const make = 'let make = fn<T: Default>(): T { T.default() }; '
+
+const named = 'trait Named { name: fn(): Str; hello: fn(self): Str { "hi " + Self.name() }; twice: fn(): Str { Self.name() + Self.name() } }; struct A {}; impl Named for A { name: fn() { "A" } }; enum E { X }; impl Named for E { name: fn() { "E" } }; '
+
+testGroup('Associated functions in traits', [
+  [`${defaults}P.default().x + Num.default() + Box<Num>.default().v`, 17, ArkNumberTraitType],
+  [`${defaults}Box<Box<Str>>.default().v.v`, 's', ArkStringTraitType],
+  // A default method may use the functions of Self.
+  [`${named}[A {}.hello(), E.X.hello(), A.twice(), E.twice()]`, ['hi A', 'hi E', 'AA', 'EE'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  ['trait C { f: fn(): Num; g: fn(): Num { 4 } }; struct A {}; impl C for A { f: fn() { 2 } }; struct B<T> { v: T }; impl<T: C> C for B<T> { f: fn() { T.f() + T.g() } }; [B<B<A>>.f(), B<A>.g()]', [10, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['trait Super { a: fn(): Num }; trait Sub: Super { b: fn(): Num { Self.a() + 1 } }; struct S {}; impl Super for S { a: fn() { 1 } }; impl Sub for S {}; let f = fn<T: Sub>(x: T): Num { T.a() + T.b() }; [f(S {}), S.b()]', [3, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['trait Conv<T> { from: fn(x: T): Self }; struct A { n: Num }; impl Conv<Num> for A { from: fn(x) { A {n = x} } }; let conv = fn<U, T: Conv<U>>(x: U): T { T.from(x) }; [A.from(3).n, conv(4).n]', [3, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  [`${defaults}impl<T> Default for List<T> { default: fn() { [] } }; let l = List<Num>.default(); l.push(1); l`, [1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  [`${defaults}impl<T: Default> Box<T> { fresh: fn(): Self { Self.default() }; other: fn(): Box<T> { Box {v = T.default()} } }; Box<Num>.fresh().v + Box<Num>.other().v`, 14, ArkNumberTraitType],
+])
+
+testGroup('Associated functions of type parameters', [
+  [`${defaults}${make}let f = fn(p: P) { p.x }; f(make()) + (make() + 1) + (make().v + 2)`, 20, ArkNumberTraitType],
+  [`${defaults}${make}let f = fn(b: Box<Box<P>>) { b.v.v.x }; f(make())`, 3, ArkNumberTraitType],
+  [`${defaults}let orElse = fn<T: Default>(o: Option<T>): T { match o { Some { value } => value; None => T.default() } }; let m = {"a": 1}; [orElse(m.get("a")), orElse(m.get("b"))]`, [1, 7], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  // One generic function may call another, or itself.
+  [`${defaults}${make}let two = fn<U: Default>(): List<U> { [make(), make()] }; two().get(0) + 1`, 8, ArkNumberTraitType],
+  [`${defaults}let rep = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { rep(n - 1).push(T.default()) } }; rep(3).get(2) + 1`, 8, ArkNumberTraitType],
+  // A generic function may be used as a value.
+  [`${defaults}${make}let two = fn(f: fn(): P) { f().x + f().x }; two(make)`, 6, ArkNumberTraitType],
+  [`${defaults}fn<T: Default>(x: T): T { T.default() }(4)`, 7, ArkNumberTraitType],
+  // A method may have such a type parameter of its own.
+  [`${defaults}impl P { conv: fn<U: Default>(self, n: Num): U { U.default() } }; [P {x = 1}.conv(1) + "a", P.default().conv(2) + "b"]`, ['sa', 'sb'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  [`${defaults}impl P { conv: fn<U: Default>(n: Num): U { U.default() } }; P.conv(1) + 1`, 8, ArkNumberTraitType],
+  [`${named}let f = fn<T: Named>(x: T): Str { T.twice() + x.hello() }; [f(A {}), f(E.X)]`, ['AAhi A', 'EEhi E'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  [`${defaults}let gs = gen<T: Default>(n: Num): T { for i in range(n) { yield T.default() } }; var t = 0; for v in gs(3) { t := t + v }; t`, 21, ArkNumberTraitType],
+  [`${defaults}let f = fn(n: Num): Num { struct L { q: Num }; impl Default for L { default: fn() { L {q = n} } }; let make = fn<T: Default>(): T { T.default() }; make().q }; [f(5), f(6)]`, [5, 6], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+])
+
+testCompileError('Trait function implemented with self', 'trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn(self) { 1 } }', `\
+Line 1, col 55:
+> 1 | trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn(self) { 1 } }
+                                                            ^
+
+\`f' must not have a \`self' parameter, as in trait C`)
+
+testCompileError('Trait method implemented without self', 'trait C { f: fn(self): Num }; struct A {}; impl C for A { f: fn() { 1 } }', `\
+Line 1, col 59:
+> 1 | trait C { f: fn(self): Num }; struct A {}; impl C for A { f: fn() { 1 } }
+                                                                ^
+
+The first parameter of method \`f' must be \`self', as in trait C`)
+
+testCompileError('Trait function implemented with the wrong type', 'trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn(): Str { "" } }', `\
+Line 1, col 55:
+> 1 | trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn(): Str { "" } }
+                                                            ^~~~~~~~~~~~~~~~~~~
+
+Method \`f' should have type fn (): Num, as in trait C, but has type fn (): Str`)
+
+testCompileError('Missing trait function', 'trait C { f: fn(): Num }; struct A {}; impl C for A { }', `\
+Line 1, col 40:
+> 1 | trait C { f: fn(): Num }; struct A {}; impl C for A { }
+                                             ^~~~~~~~~~~~~~~~
+
+Missing method of trait C: \`f'`)
+
+testCompileError('Trait function with the name of a function of the struct', 'trait C { f: fn(): Num }; struct A {}; impl A { f: fn() { 2 } }; impl C for A { f: fn() { 1 } }', `\
+Line 1, col 71:
+> 1 | trait C { f: fn(): Num }; struct A {}; impl A { f: fn() { 2 } }; impl C for A { f: fn() { 1 } }
+                                                                            ^
+
+Struct A already has a method \`f'`)
+
+testCompileError('Trait function with the name of a variant', 'trait C { X: fn(): Num }; enum E { X }; impl C for E { X: fn() { 1 } }', `\
+Line 1, col 46:
+> 1 | trait C { X: fn(): Num }; enum E { X }; impl C for E { X: fn() { 1 } }
+                                                   ^
+
+Enum E already has a variant \`X'`)
+
+testCompileError('Default that uses Self in an impl whose functions need type arguments', 'trait C { f: fn(): Num; g: fn(): Num { Self.f() } }; struct B<T> { v: T }; impl<T: C> C for B<T> { f: fn() { T.f() } }', `\
+Line 1, col 87:
+> 1 | trait C { f: fn(): Num; g: fn(): Num { Self.f() } }; struct B<T> { v: T }; impl<T: C> C for B<T> { f: fn() { T.f() } }
+                                                                                            ^
+
+This impl must give \`g', as its default uses functions of Self, which depend on the type parameters of B`)
+
+testCompileError('Trait with a function as a type', 'trait C { f: fn(): Num }; let g = fn(c: C) { 1 }', `\
+Line 1, col 41:
+> 1 | trait C { f: fn(): Num }; let g = fn(c: C) { 1 }
+                                              ^
+
+Trait C cannot be used as a type, as its function \`f' has no \`self'; use a type parameter bounded by it, as in fn<T: C>(x: T)`)
+
+testCompileError('Trait function called as a method', 'trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn() { 1 } }; A {}.f()', `\
+Line 1, col 72:
+> 1 | trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn() { 1 } }; A {}.f()
+                                                                             ^~~~~~~~
+
+Invalid method \`f': it is a function without \`self', so write A.f(…)`)
+
+testCompileError('Type parameter whose type cannot be inferred', 'trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; make(); 1', `\
+Line 1, col 88:
+> 1 | trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; make(); 1
+                                                                                             ^~~~
+
+Cannot infer the type parameter T, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+
+testCompileError('Type parameter of an enclosing function that has none', 'trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; let f = fn() { make() }; 1', `\
+Line 1, col 103:
+> 1 | trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; let f = fn() { make() }; 1
+                                                                                                            ^~~~
+
+Cannot infer the type parameter T, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+
+testCompileError('Type argument that does not implement the trait', 'trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; let f = fn(n: Num) { n }; f(make())', `\
+Line 1, col 116:
+> 1 | trait Default { default: fn(): Self }; let make = fn<T: Default>(): T { T.default() }; let f = fn(n: Num) { n }; f(make())
+                                                                                                                         ^~~~~~
+
+Num does not implement Default, the bound of T`)
+
+testCompileError('Unknown function of a type parameter', 'trait C { f: fn(): Num }; let g = fn<T: C>(x: T): Num { T.h() }', `\
+Line 1, col 59:
+> 1 | trait C { f: fn(): Num }; let g = fn<T: C>(x: T): Num { T.h() }
+                                                                ^
+
+Type T has no function \`h': no trait that bounds it has one`)
+
+testCompileError('Function of the type parameter of an impl in a method', 'trait C { f: fn(): Num }; struct B<T> { v: T }; impl<T: C> B<T> { g: fn(self): Num { T.f() } }', `\
+Line 1, col 86:
+> 1 | trait C { f: fn(): Num }; struct B<T> { v: T }; impl<T: C> B<T> { g: fn(self): Num { T.f() } }
+                                                                                           ^~~
+
+The functions of T cannot be used here: the type it stands for is known only in a function with that type parameter, or a function without \`self' in an impl with it`)
 
 testGroup('Enums', [
   [`${shape}Shape.Circle {radius = 2}`, {radius: 2}, ArkAnyType],

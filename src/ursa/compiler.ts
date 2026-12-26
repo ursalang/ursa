@@ -16,14 +16,14 @@ import {
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar,
-  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, type BuiltinImpls, implsFor, ArkMemberType, ArkMethodType,
+  ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, ArkMemberType, ArkMethodType,
   isGeneric, ArkGenAlias,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
   ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
   ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
-  ArkAssociatedFn,
+  ArkAssociatedFn, ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
   type ArkTypeScope, emptyTypeScope,
   ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
@@ -324,6 +324,91 @@ function makeMonomorphic(ty: ArkType) {
   }
 }
 
+// The name of the variable that holds a type argument.
+function typeArgName(typeParam: string): string {
+  return `$type_${typeParam}`
+}
+
+// The names of those type parameters that are passed as hidden arguments:
+// see ArkTypeFn.
+function reifiedParams(typeParams: ArkTypeVar[]): string[] {
+  return typeParams.filter(isReified).map((p) => p.name!)
+}
+
+// The locations of the hidden arguments for type parameters.
+function typeArgLocations(names: string[]): Location[] {
+  return names.map((name) => new Location(typeArgName(name), ArkStructTraitType, false))
+}
+
+// Compile a function in the scope of the hidden arguments, if there are
+// any, for its type parameters, or those of the impl or trait that it is in.
+function withTypeArgs(
+  env: Environment,
+  names: string[],
+  source: Interval | undefined,
+  compileFn: (env: Environment) => ArkExp,
+): ArkExp {
+  if (names.length === 0) {
+    return compileFn(env)
+  }
+  const innerEnv = env.pushFrame(new Frame(typeArgLocations(names), []))
+  const fn = compileFn(innerEnv)
+  const capturedVars = innerEnv.top().captures.map((c) => symRef(env, c.name) as ArkNamedLoc)
+  return new ArkTypeFn(names.map(typeArgName), capturedVars, fn, source)
+}
+
+// The type arguments for a use of a generic function, which the type checker
+// finds, given the types whose associated functions can be used here.
+function makeTypeArgs(a: ParserArgs, source: Interval): ArkTypeArgs {
+  const values = new Map<ArkType, ArkExp>()
+  const addValue = (ty: ArkType, name: string) => {
+    try {
+      values.set(ty, symRefWithSource(a.env, name, source))
+    } catch {
+      // The type is declared later in its block, or, for a type parameter,
+      // is not known when the program runs.
+    }
+  }
+  for (const [name, ty] of [...a.types ?? [], ...a.typeVars ?? []]) {
+    const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+    if (base instanceof ArkTypeVar) {
+      if (isReified(base)) {
+        addValue(base, typeArgName(name))
+      }
+    } else if (hasTraitFunction(base, a.builtinImpls)) {
+      addValue(base, descriptorName((base as ArkStructType | ArkTraitType).name))
+    }
+  }
+  return new ArkTypeArgs(values, source)
+}
+
+// Whether an expression is a function with type parameters that are passed
+// as hidden arguments.
+function isTypeFn(a: ParserArgs, exp: ParserNode): boolean {
+  let node = exp
+  while (node.ctorName !== 'Fn') {
+    if (node.ctorName === 'PrimaryExp_paren') {
+      node = node.children[1]
+    } else if (node.children.length === 1) {
+      node = node.children[0]
+    } else {
+      return false
+    }
+  }
+  const typeParams = node.children[0].children[1]
+  return typeParams.children.length > 0
+    && typeParams.children[0].children[1].asIteration().children.some((p) => {
+      const bound = /^\w+/.exec(p.children[1].children.at(0)?.children[1].sourceString ?? '')
+      const trait = bound === null ? undefined : a.types?.get(bound[0])
+      return trait instanceof ArkTraitType && trait.allFunctions().size > 0
+    })
+}
+
+// The immutable variables bound to functions with type parameters that are
+// passed as hidden arguments, and the functions' type parameters (which are
+// added once the functions are compiled).
+const typeFnLocations = new WeakMap<Location, ArkTypeVar[]>()
+
 // A method of an impl or trait, whose type is known before its body is
 // compiled.
 type MethodInfo = {
@@ -332,6 +417,8 @@ type MethodInfo = {
   fn: ArkFn
   // Whether it has a `self` parameter; if not, it is an associated function.
   hasSelf: boolean
+  // The type variables in scope in its body.
+  typeVars?: Map<string, ArkTypeVar>
 }
 
 // An impl or trait, declared before the block containing it is compiled.
@@ -340,6 +427,8 @@ type DeclInfo = {
   type: ArkStructType | ArkTraitType
   // For an impl, the type of Self.
   selfType?: ArkType
+  // For an impl, its type parameters, in the order of the struct's.
+  typeParameters: ArkTypeVar[]
   // For an impl of a trait, the trait.
   trait?: ArkTraitType
   // The arguments with which to compile the methods' bodies, in which Self
@@ -373,6 +462,15 @@ function checkNotEquality(a: ParserArgs, ident: ParserNode, hint: string) {
   }
 }
 
+// Whether some type in scope has a method of the given name with type
+// parameters that are passed as hidden arguments.
+function mayPassTypeArgs(a: ParserArgs, name: string): boolean {
+  const {structs, traits} = typeScope(a)
+  return [...structs, ...traits].some(
+    (ty) => ty.methods.get(name)?.type.typeParameters.some(isReified),
+  )
+}
+
 // Compile an invocation of a method. `!=' is always the negation of `==',
 // so that a type need only define the latter.
 function makeInvoke(
@@ -389,17 +487,16 @@ function makeInvoke(
 
 // Compile the signature of a method, given the type of `self`. The body
 // is compiled later; the method's closure is returned with an empty body.
-// `mayOmitSelf' says whether it may instead be an associated function.
-function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType, mayOmitSelf = false): MethodInfo {
+// Without a `self' parameter, it is an associated function.
+function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType): MethodInfo {
   const [_pub, ident, _colon, fnTypeNode] = method.children
   const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = fnTypeNode.children
   const name = ident.sourceString
-  const fnType = compileFnType(withTypeParams(a, typeParams), fnKeyword, typeParams, params, typeAnnotation)
+  const innerA = withTypeParams(a, typeParams)
+  const fnType = compileFnType(innerA, fnKeyword, typeParams, params, typeAnnotation)
   const paramNodes = params.asIteration().children
   const hasSelf = paramNodes.length > 0 && paramNodes[0].children[0].sourceString === 'self'
-  if (!hasSelf && !mayOmitSelf) {
-    a.errors.push(new ArkCompilerError(`The first parameter of method \`${name}' must be \`self'`, params.source))
-  } else if (hasSelf && paramNodes[0].children[1].children.length === 0) {
+  if (hasSelf && paramNodes[0].children[1].children.length === 0) {
     // An unannotated `self` has type Self.
     fnType.type.params![0].type = selfType
   }
@@ -407,7 +504,7 @@ function declareMethod(a: ParserArgs, method: ParserNode, selfType: ArkType, may
   fn.type.typeParameters = fnType.type.typeParameters
   makeMonomorphic(fn.type)
   return {
-    node: method, name, fn, hasSelf,
+    node: method, name, fn, hasSelf, typeVars: innerA.typeVars,
   }
 }
 
@@ -450,22 +547,40 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
   for (const method of methods.asIteration().children) {
     const info = declareMethod(traitA, method, selfVar)
     checkNotEquality(a, method.children[1], 'use the trait Eq')
-    if (trait.methods.has(info.name)) {
+    if (trait.methods.has(info.name) || trait.functions.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' in trait ${trait.name}`, method.children[1].source))
     }
-    trait.methods.set(info.name, new ArkMethodType(info.fn.type, method.children[0].children.length > 0))
+    if (info.hasSelf) {
+      trait.methods.set(info.name, new ArkMethodType(info.fn.type, method.children[0].children.length > 0))
+    } else {
+      trait.functions.set(info.name, info.fn.type)
+    }
     if (hasBody(method)) {
       infos.push(info)
     }
   }
-  a.decls!.set(decl.source.startIdx, {type: trait, a: traitA, methods: infos})
+  a.decls!.set(decl.source.startIdx, {
+    type: trait, typeParameters: [], a: traitA, methods: infos,
+  })
 }
 
-// Report a method name that a type would get from two places.
+// Report a method or associated function name that a type would get from
+// two places.
 function checkMethodClash(a: ParserArgs, structType: ArkStructType | ArkTraitType, name: string, source: Interval, trait?: ArkTraitType) {
-  const traits = [...implsFor(structType, a.builtinImpls).keys()].filter((t) => t !== trait && t.getMethod(name) !== undefined)
-  if ((trait !== undefined && structType.methods.has(name)) || traits.length > 0) {
+  const traits = [...implsFor(structType, a.builtinImpls).keys()].filter(
+    (t) => t !== trait && (t.methods.has(name) || t.functions.has(name)),
+  )
+  const isInherent = structType.methods.has(name)
+    || (structType instanceof ArkStructType && structType.functions.has(name))
+  if ((trait !== undefined && isInherent) || traits.length > 0) {
     a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structType.name} already has a method \`${name}'`, source))
+  }
+}
+
+// Report an associated function with the same name as a variant.
+function checkVariantClash(a: ParserArgs, ty: ArkType, name: string, source: Interval) {
+  if (ty instanceof ArkEnumType && ty.variants.has(name)) {
+    a.errors.push(new ArkCompilerError(`Enum ${ty.name} already has a variant \`${name}'`, source))
   }
 }
 
@@ -556,7 +671,7 @@ function declareImpl(
     }
   }
   const implInfo = new Impl(impl.source, block, implTypeParams, traitArgs)
-  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType, trait === undefined))
+  const infos = methods.asIteration().children.map((m) => declareMethod(implA, m, selfType))
   const names = new Set<string>()
   for (const info of infos) {
     const source = info.node.children[1].source
@@ -574,17 +689,20 @@ function declareImpl(
         a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structType.name}`, source))
       }
       if (!info.hasSelf) {
-        if (structType instanceof ArkEnumType && structType.variants.has(info.name)) {
-          a.errors.push(new ArkCompilerError(`Enum ${structType.name} already has a variant \`${info.name}'`, source))
-        }
+        checkVariantClash(a, structType, info.name, source)
+        checkMethodClash(a, structType, info.name, source)
         structType.functions.set(info.name, {type: info.fn.type, impl: implInfo})
         continue
       }
       checkMethodClash(a, structType, info.name, source)
       structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
       structType.methodImpls.set(info.name, implInfo)
-    } else if (!trait.methods.has(info.name)) {
+    } else if (!trait.methods.has(info.name) && !trait.functions.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Method \`${info.name}' is not in trait ${trait.name}`, source))
+    } else if (info.hasSelf !== trait.methods.has(info.name)) {
+      a.errors.push(new ArkCompilerError(info.hasSelf
+        ? `\`${info.name}' must not have a \`self' parameter, as in trait ${trait.name}`
+        : `The first parameter of method \`${info.name}' must be \`self', as in trait ${trait.name}`, source))
     }
   }
   if (trait !== undefined) {
@@ -592,8 +710,11 @@ function declareImpl(
     if (impls.has(trait) || (structType instanceof ArkTraitType && structType.superTraits.has(trait))) {
       a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structType.name} already implements ${trait.name}`, target.source))
     }
-    for (const name of trait.methods.keys()) {
+    for (const name of [...trait.methods.keys(), ...trait.functions.keys()]) {
       checkMethodClash(a, structType, name, target.source, trait)
+    }
+    for (const name of trait.functions.keys()) {
+      checkVariantClash(a, structType, name, target.source)
     }
     if (isBuiltin) {
       a.builtinImpls.set(structType, new Map([...impls, [trait, implInfo]]))
@@ -602,7 +723,7 @@ function declareImpl(
     }
   }
   a.decls!.set(impl.source.startIdx, {
-    type: structType, selfType, trait, a: implA, methods: infos,
+    type: structType, selfType, typeParameters: implTypeParams, trait, a: implA, methods: infos,
   })
 }
 
@@ -619,7 +740,7 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
     const structType = info.type
     const given = new Set(info.methods.map((m) => m.name))
     const defaults = traitDefaults(trait)
-    const missing = [...trait.methods.keys()].filter((m) => !given.has(m) && !defaults.has(m))
+    const missing = [...trait.methods.keys(), ...trait.functions.keys()].filter((m) => !given.has(m) && !defaults.has(m))
     if (missing.length > 0) {
       a.errors.push(new ArkCompilerError(`Missing method${missing.length > 1 ? 's' : ''} of trait ${trait.name}: ${missing.map((m) => `\`${m}'`).join(', ')}`, impl.source))
     }
@@ -640,6 +761,9 @@ const declTypeVars = new WeakMap<ArkStructType | ArkTraitType, Map<string, ArkTy
 // Self only as the type of `self'; and a method with type parameters could
 // not be given with its type.
 function whyNotValueType(trait: ArkTraitType): string | undefined {
+  if (trait.functions.size > 0) {
+    return `its function \`${trait.functions.keys().next().value!}' has no \`self'`
+  }
   for (const [name, {type}] of trait.methods) {
     if (type.typeParameters.length > 0) {
       return `its method \`${name}' has type parameters`
@@ -677,26 +801,52 @@ function traitDefaults(trait: ArkTraitType): Set<string> {
   return traitDefaultNames.get(trait) ?? new Set()
 }
 
-// Compile the bodies of the methods of an impl or trait.
-function compileMethods(a: ParserArgs, info: DeclInfo): Map<string, ArkExp> {
+// Whether a trait's default methods are passed Self as a hidden argument, by
+// the trait's impls.
+function passesSelf(trait: ArkTraitType): boolean {
+  return trait.allFunctions().size > 0
+}
+
+// The default methods of a trait that use the associated functions of Self.
+const selfDefaults = new WeakMap<ArkTraitType, Set<string>>()
+
+// Compile the bodies of the methods of an impl or trait. `typeArgs' gives the
+// names of the type parameters that are passed as hidden arguments to its
+// associated functions; for a trait, `Self' is passed to all its methods.
+function compileMethods(a: ParserArgs, info: DeclInfo, typeArgs: string[]): Map<string, ArkExp> {
   const methods = new Map<string, ArkExp>()
-  for (const {node, name, fn, hasSelf} of info.methods) {
-    const innerEnv = a.env.pushFrame(
-      new Frame(fn.params.map((p) => new Location(p.name, p.type, false)), [], name),
-    )
-    fn.body = methodBody(node).toExp({
-      ...info.a,
-      env: innerEnv,
-      outerLoop: undefined,
-      outerFn: fn,
-      inGenerator: fn instanceof ArkGenerator,
-      decls: a.decls,
-      laterLets: a.laterLets,
-    })
-    fn.capturedVars = innerEnv.top().captures.map(
-      (c) => symRef(a.env, c.name) as ArkNamedLoc,
-    )
-    methods.set(hasSelf ? name : associatedFnName(name), fn)
+  const isTrait = info.trait === undefined && isUserTrait(info.type)
+  for (const {node, name, fn, hasSelf, typeVars} of info.methods) {
+    const ownTypeArgs = reifiedParams(fn.type.typeParameters)
+    const compileBody = (env: Environment) => {
+      if (hasSelf) {
+        fn.hiddenParams = ownTypeArgs.map(typeArgName)
+      }
+      const params = fn.params.map((p) => new Location(p.name, p.type, false))
+      const innerEnv = env.pushFrame(
+        new Frame([...params, ...(hasSelf ? typeArgLocations(ownTypeArgs) : [])], [], name),
+      )
+      fn.body = methodBody(node).toExp({
+        ...info.a,
+        typeVars,
+        env: innerEnv,
+        outerLoop: undefined,
+        outerFn: fn,
+        inGenerator: fn instanceof ArkGenerator,
+        decls: a.decls,
+        laterLets: a.laterLets,
+      })
+      fn.capturedVars = innerEnv.top().captures.map(
+        (c) => symRef(env, c.name) as ArkNamedLoc,
+      )
+      return fn
+    }
+    methods.set(hasSelf ? name : associatedFnName(name), withTypeArgs(
+      a.env,
+      isTrait || !hasSelf ? typeArgs : [],
+      node.source,
+      (env) => withTypeArgs(env, hasSelf ? [] : ownTypeArgs, node.source, compileBody),
+    ))
   }
   return methods
 }
@@ -711,18 +861,39 @@ function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
     return new ArkLiteral(ArkVoid()) // An error has been reported.
   }
   const structType = info.type
-  const methods = compileMethods(a, info)
-  if (info.trait !== undefined) {
-    for (const name of traitDefaults(info.trait)) {
-      if (!methods.has(name)) {
-        methods.set(name, new ArkProperty(descriptorRef(a, info.trait, impl.children[2].source), name))
-      }
-    }
-  }
+  const {trait} = info
+  const typeArgs = reifiedParams(info.typeParameters)
+  const methods = compileMethods(a, info, typeArgs)
   const forClause = impl.children[3]
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : impl.children[2]
   const descriptor = descriptorRef(a, structType, structNode.source)
-  return new ArkImpl(descriptor, methods, impl.source, info.selfType, info.trait, info.trait && implsFor(structType, a.builtinImpls).get(info.trait)?.traitArgs)
+  const impls = implsFor(structType, a.builtinImpls)
+  if (trait !== undefined) {
+    const traitNode = impl.children[2]
+    for (const name of traitDefaults(trait)) {
+      const isFunction = trait.functions.has(name)
+      const key = isFunction ? associatedFnName(name) : name
+      if (methods.has(key)) {
+        continue
+      }
+      // FIXME: pass a value for Self that has the type arguments.
+      if (selfDefaults.get(trait)?.has(name)
+        && [...impls.values()].flatMap((i) => reifiedParams(i.typeParameters)).length > 0) {
+        a.errors.push(new ArkCompilerError(
+          `This impl must give \`${name}', as its default uses functions of Self, which depend on the type parameters of ${structType.name}`,
+          traitNode.source,
+        ))
+      }
+      methods.set(key, withTypeArgs(a.env, isFunction ? typeArgs : [], undefined, (env) => {
+        const innerA = {...a, env}
+        const method = new ArkProperty(descriptorRef(innerA, trait, traitNode.source), key)
+        return passesSelf(trait)
+          ? new ArkCall(method, [descriptorRef(innerA, structType, structNode.source)])
+          : method
+      }))
+    }
+  }
+  return new ArkImpl(descriptor, methods, impl.source, info.selfType, trait, trait && impls.get(trait)?.traitArgs)
 }
 
 // Compile a trait declaration to a let-binding of its descriptor: a struct
@@ -732,7 +903,16 @@ function compileTraitDecl(a: ParserArgs, decl: ParserNode): LetBinding {
   const name = decl.children[1].sourceString
   const location = new Location(descriptorName(name), new ArkTypeVar(), false)
   const innerA = {...a, env: a.env.push([location])}
-  const defaults = info === undefined ? new Map<string, ArkExp>() : compileMethods(innerA, info)
+  let defaults = new Map<string, ArkExp>()
+  if (info !== undefined) {
+    const trait = info.type as ArkTraitType
+    defaults = compileMethods(innerA, info, passesSelf(trait) ? ['Self'] : [])
+    const usesSelf = (exp: ArkExp) => exp instanceof ArkTypeFn
+      && (exp.fn as ArkFn | ArkTypeFn).capturedVars.some((v) => v.location.name === typeArgName('Self'))
+    selfDefaults.set(trait, new Set(
+      info.methods.map((m) => m.name).filter((m) => usesSelf(defaults.get(m) ?? defaults.get(associatedFnName(m))!)),
+    ))
+  }
   return new LetBinding([new ArkBoundVar(
     location,
     a.env.top().locals.length,
@@ -1109,8 +1289,49 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
   )
 }
 
-// If `object.property` names an associated function of a struct or enum,
-// compile a reference to it.
+// Compile a reference to an associated function of a type, if it has one of
+// the given name.
+function typeFunction(
+  a: ParserArgs,
+  ty: ArkType,
+  name: string,
+  typeNode: ParserNode,
+  source: Interval,
+): ArkExp | undefined {
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  if (base instanceof ArkTypeVar) {
+    if (base.bounds.every((b) => !boundTrait(b)!.allFunctions().has(name))) {
+      return undefined
+    }
+    const typeArg = typeArgName(typeNode.sourceString)
+    if (!isVariable(a, typeArg)) {
+      a.errors.push(new ArkCompilerError(
+        `The functions of ${typeNode.sourceString} cannot be used here: the type it stands for is known only in a function with that type parameter, or a function without \`self' in an impl with it`,
+        source,
+      ))
+      return new ArkLiteral(ArkVoid())
+    }
+    return new ArkAssociatedFn(symRefWithSource(a.env, typeArg, typeNode.source), name, base, makeTypeArgs(a, source), source)
+  }
+  if (!(base instanceof ArkStructType || base instanceof ArkTraitType)) {
+    return undefined
+  }
+  const hasFunction = (base instanceof ArkStructType && base.functions.has(name))
+    || hasTraitFunction(base, a.builtinImpls, name)
+  return hasFunction
+    ? new ArkAssociatedFn(
+      descriptorRef(a, base, typeNode.source),
+      name,
+      base,
+      makeTypeArgs(a, source),
+      source,
+      ty instanceof ArkInstantiatedType ? ty : undefined,
+    )
+    : undefined
+}
+
+// If `object.property` names an associated function of a type, compile a
+// reference to it.
 function associatedFnRef(
   a: ParserArgs,
   source: Interval,
@@ -1118,17 +1339,25 @@ function associatedFnRef(
   property: ParserNode,
 ): ArkExp | undefined {
   const typeName = object.sourceString
-  if (a.typeVars?.has(typeName)) {
-    return undefined
-  }
-  const ty = a.types?.get(typeName)
-  const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
-  if (!(structType instanceof ArkStructType)) {
+  const ty = a.typeVars?.get(typeName) ?? a.types?.get(typeName)
+  if (ty === undefined) {
     return undefined
   }
   const name = property.sourceString
-  if (structType.functions.has(name)) {
-    return new ArkAssociatedFn(descriptorRef(a, structType, object.source), name, structType, source)
+  const fn = typeFunction(a, ty, name, object, source)
+  if (fn !== undefined) {
+    return fn
+  }
+  if (ty instanceof ArkTypeVar) {
+    if (!isVariable(a, typeName)) {
+      a.errors.push(new ArkCompilerError(`Type ${typeName} has no function \`${name}': no trait that bounds it has one`, property.source))
+      return new ArkLiteral(ArkVoid())
+    }
+    return undefined
+  }
+  const structType = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  if (!(structType instanceof ArkStructType)) {
+    return undefined
   }
   // The name of an enum may be used for one of its variants, and a variable
   // may have the same name as a type.
@@ -1154,15 +1383,16 @@ function compileTypeMember(
   if (a.errors.length > errors) {
     return new ArkLiteral(ArkVoid())
   }
+  const name = property.sourceString
+  const fn = typeFunction(a, ty, name, ident, exp.source)
+  if (fn !== undefined) {
+    return fn
+  }
   if (!(ty instanceof ArkInstantiatedType && ty.baseType instanceof ArkStructType)) {
     a.errors.push(new ArkCompilerError(`${ident.sourceString} is not a struct or enum`, ident.source))
     return new ArkLiteral(ArkVoid())
   }
   const structType = ty.baseType
-  const name = property.sourceString
-  if (structType.functions.has(name)) {
-    return new ArkAssociatedFn(descriptorRef(a, structType, ident.source), name, structType, exp.source, ty)
-  }
   if (structType instanceof ArkEnumType) {
     return enumVariantRef(a, exp, structType, property, ty)
   }
@@ -1270,10 +1500,18 @@ semantics.addOperation<LetBinding>('toLet(a)', {
     const locations = letIds.map(
       (id, n) => new Location(id, new ArkTypeVar(), letVars[n]),
     )
+    for (const [n, l] of lets.asIteration().children.entries()) {
+      if (!letVars[n] && isTypeFn(this.args.a, l.children[1].children[1].children[1])) {
+        typeFnLocations.set(locations[n], [])
+      }
+    }
     const innerEnv = this.args.a.env.push(locations)
     const parsedLets = []
     for (const l of lets.asIteration().children) {
       parsedLets.push(l.children[1].toDefinition({...this.args.a, env: innerEnv}))
+    }
+    for (const [n, def] of parsedLets.entries()) {
+      typeFnLocations.get(locations[n])?.push(...innerFn(def.exp)!.type.typeParameters)
     }
     const indexBase = this.args.a.env.top().locals.length
     return new LetBinding(
@@ -1448,13 +1686,17 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     if (fn !== undefined) {
       return new ArkCall(fn, makeArguments(this.args.a, args).args, this.source)
     }
-    return makeInvoke(
+    const invoke = makeInvoke(
       exp.toExp(this.args.a),
       property.sourceString,
       makeArguments(this.args.a, args).args,
       this.source,
       typeScope(this.args.a),
     )
+    if (mayPassTypeArgs(this.args.a, property.sourceString)) {
+      invoke.typeArgs = makeTypeArgs(this.args.a, this.source)
+    }
+    return invoke
   },
   PostfixExp_call(exp, _spaces, _open, args, _maybeComma, _close) {
     return new ArkCall(exp.toExp(this.args.a), makeArguments(this.args.a, args).args, this.source)
@@ -1477,32 +1719,38 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     const [fnKeyword, typeParams, _open, params, _maybeComma, _close, typeAnnotation] = ty.children
     const a = withTypeParams(this.args.a, typeParams)
     const fnType = compileFnType(a, fnKeyword, typeParams, params, typeAnnotation)
-    const innerEnv = this.args.a.env.pushFrame(
-      new Frame(fnType.type.params!.map((p) => new Location(p.name, p.type, false)), []),
-    )
     // TODO: ArkFn should be an ArkStruct which contains one method.
     const fn = makeFn(fnType, this.source)
     fn.type.typeParameters = fnType.type.typeParameters
-    fn.body = body.toExp({
-      env: innerEnv,
-      outerLoop: undefined,
-      outerFn: fn,
-      inGenerator: fn instanceof ArkGenerator,
-      typeVars: a.typeVars,
-      types: this.args.a.types,
-      builtinImpls: this.args.a.builtinImpls,
-      traitUses: this.args.a.traitUses,
-      decls: this.args.a.decls,
-      relaxed: this.args.a.relaxed,
-      errors: this.args.a.errors,
-    })
-    fn.capturedVars = innerEnv.top().captures.map(
-      (c) => symRef(this.args.a.env, c.name) as ArkNamedLoc,
-    )
+    const res = withTypeArgs(this.args.a.env, reifiedParams(fn.type.typeParameters), this.source, (env) => {
+      const innerEnv = env.pushFrame(
+        new Frame(fn.params.map((p) => new Location(p.name, p.type, false)), []),
+      )
+      fn.body = body.toExp({
+        env: innerEnv,
+        outerLoop: undefined,
+        outerFn: fn,
+        inGenerator: fn instanceof ArkGenerator,
+        typeVars: a.typeVars,
+        types: this.args.a.types,
+        builtinImpls: this.args.a.builtinImpls,
+        traitUses: this.args.a.traitUses,
+        decls: this.args.a.decls,
+        relaxed: this.args.a.relaxed,
+        errors: this.args.a.errors,
+      })
+      fn.capturedVars = innerEnv.top().captures.map(
+        (c) => symRef(env, c.name) as ArkNamedLoc,
+      )
+      return fn
+    }) as ArkFn | ArkTypeFn
+    if (res instanceof ArkTypeFn) {
+      res.typeArgs = makeTypeArgs(this.args.a, this.source)
+    }
     // Resuming a generator copies its variables, so a closure that captured
     // one would not see later assignments to it.
     if (this.args.a.outerFn instanceof ArkGenerator && !this.args.a.relaxed) {
-      for (const v of fn.capturedVars) {
+      for (const v of res.capturedVars) {
         if (v instanceof ArkLocal && v.location.isVar) {
           this.args.a.errors.push(new ArkCompilerError(
             `A function in a generator cannot capture the generator's variable \`${v.location.name}'`,
@@ -1511,7 +1759,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
         }
       }
     }
-    return fn
+    return res
   },
 
   Loop(_loop, body) {
@@ -1735,7 +1983,11 @@ semantics.addOperation<ArkExp>('toExp(a)', {
 
   ident(ident) {
     try {
-      return varRef(this.args.a, ident.sourceString, this.source)
+      const ref = varRef(this.args.a, ident.sourceString, this.source)
+      const typeParams = ref instanceof ArkNamedLoc ? typeFnLocations.get(ref.location) : undefined
+      return typeParams === undefined
+        ? ref
+        : new ArkInstantiate(ref as ArkNamedLoc, typeParams, makeTypeArgs(this.args.a, this.source), this.source)
     } catch (error) {
       const variant = bareVariant(this.args.a, ident.sourceString, undefined, this.source)
       if (variant === undefined) {

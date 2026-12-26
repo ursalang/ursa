@@ -435,7 +435,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       if (!(obj instanceof ArkAbstractStructBase)) {
         throw new ArkRuntimeError(ark, 'Invalid object', inst.sourceLoc)
       }
-      const result = obj.get(inst.prop)
+      const result = inst.impls.getProperty(obj, inst.prop)
       if (result === ArkUndefined()) {
         throw new ArkRuntimeError(ark, 'Invalid property', inst.sourceLoc)
       }

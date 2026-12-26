@@ -91,3 +91,33 @@ impl<T: Eq> Eq for Box<T> {
 let b = Box {value = 3}
 print(b.map(fn(x) { [x, x + 1] }).show())
 print(b == Box {value = 3}, b != Box {value = 4})
+
+// Associated functions in traits, and of type parameters.
+trait Default {
+    default: fn(): Self
+    // A default that uses the functions of the implementing type.
+    pair: fn(): List<Self> { [Self.default(), Self.default()] }
+}
+impl Default for Num {
+    default: fn() { 0 }
+}
+impl Default for Str {
+    default: fn() { "-" }
+}
+impl<T: Default> Default for Box<T> {
+    default: fn() { Box {value = T.default()} }
+    pair: fn() { [Box {value = T.default()}, Box {value = T.default()}] }
+}
+print(Num.pair().get(1), Box<Str>.default().value)
+
+// The type wanted decides which function is called.
+let orDefault = fn<T: Default>(o: Option<T>): T {
+    match o {
+        Some { value } => value
+        None => T.default()
+    }
+}
+let counts = {"a": 2}
+print(orDefault(counts.get("a")), orDefault(counts.get("b")))
+let make = fn<T: Default>(): T { T.default() }
+print(make() + 1, make() + "x")

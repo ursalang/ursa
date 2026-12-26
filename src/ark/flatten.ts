@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkInstantiate, ArkTypeFn, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -17,7 +17,7 @@ import {
   ArkBoolean, ArkVoid, ArkTypedId, type ArkVal,
   globals, ProgramImpls,
 } from './data.js'
-import {type ArkType} from './type.js'
+import {type ArkType, ArkAnyType} from './type.js'
 
 export class ArkInst {
   private static nextId = 0
@@ -342,7 +342,12 @@ export class ArkLocalInst extends ArkNamedLocInst {}
 export class ArkCaptureInst extends ArkNamedLocInst {}
 
 export class ArkPropertyInst extends ArkInst {
-  constructor(sourceLoc: Interval | undefined, public objId: symbol, public prop: string) {
+  constructor(
+    sourceLoc: Interval | undefined,
+    public impls: ProgramImpls,
+    public objId: symbol,
+    public prop: string,
+  ) {
     super(sourceLoc)
   }
 }
@@ -452,13 +457,15 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       }
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       return ArkInsts.chain(insts, new ArkReturnInst(exp.sourceLoc, insts.id, innerFn))
+    } else if (exp instanceof ArkTypeFn) {
+      return doExpToInsts(exp.desugar(), innerLoop, innerFn, sym)
     } else if (exp instanceof ArkFn) {
       const Constructor = exp instanceof ArkGenerator
         ? ArkGeneratorBlockOpenInst
         : ArkFnBlockOpenInst
       const fnInst = new Constructor(
         exp.sourceLoc,
-        exp.params.map((p) => new ArkTypedId(p.name, p.type)),
+        [...exp.params, ...exp.hiddenParams.map((name) => new ArkTypedId(name, ArkAnyType))].map((p) => new ArkTypedId(p.name, p.type)),
         exp.returnType,
         exp.capturedVars,
         sym,
@@ -481,11 +488,12 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return ArkInsts.chain(
         fnInsts,
         ...argInsts,
-        new ArkCallInst(exp.fn.sourceLoc, fnInsts.id, argIds, exp.fn.debug.name),
+        new ArkCallInst(exp.fn.sourceLoc, fnInsts.id, argIds, (exp.fn instanceof ArkInstantiate ? exp.fn.ref : exp.fn).debug.name),
       )
     } else if (exp instanceof ArkInvoke) {
       const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
-      const argInsts = exp.args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
+      const args = [...exp.args, ...exp.typeArgs?.args.flat() ?? []]
+      const argInsts = args.map((exp) => doExpToInsts(exp, innerLoop, innerFn))
       const argIds = argInsts.map((insts) => insts.id)
       return ArkInsts.chain(
         objInsts,
@@ -580,7 +588,8 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return ArkInsts.chain(valInsts, new ArkIsVariantInst(exp.sourceLoc, valInsts.id, exp.variant))
     } else if (exp instanceof ArkError) {
       return ArkInsts.chain(new ArkErrorInst(exp.sourceLoc, exp.message))
-    } else if (exp instanceof ArkMatch || exp instanceof ArkIs) {
+    } else if (exp instanceof ArkMatch || exp instanceof ArkIs || exp instanceof ArkInstantiate
+      || exp instanceof ArkAssociatedFn) {
       return doExpToInsts(exp.desugar(), innerLoop, innerFn)
     } else if (exp instanceof ArkBareVariant) {
       return doExpToInsts(exp.resolved!, innerLoop, innerFn)
@@ -651,7 +660,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       return loopBlock(exp.sourceLoc, exp.localsDepth, exp.body, innerFn)
     } else if (exp instanceof ArkProperty) {
       const objInsts = doExpToInsts(exp.obj, innerLoop, innerFn)
-      return ArkInsts.chain(objInsts, new ArkPropertyInst(exp.sourceLoc, objInsts.id, exp.prop))
+      return ArkInsts.chain(objInsts, new ArkPropertyInst(exp.sourceLoc, impls, objInsts.id, exp.prop))
     } else if (exp instanceof ArkLocal) {
       return ArkInsts.chain(new ArkLocalInst(exp.sourceLoc, exp.index, exp.location.name))
     } else if (exp instanceof ArkCapture) {
