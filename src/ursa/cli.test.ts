@@ -175,6 +175,31 @@ for (const target of ['ark', 'js']) {
     t.is(stdout, `Welcome to Ursa ${version}.\n> 4\n> 7\n> > `)
     t.regex(stderr as string, /Expecting Num found Str/)
   })
+
+  test(`Variables and impls of a script are shared, with target ${target}`, async (t) => {
+    const {name} = tmp.fileSync({postfix: '.ursa'})
+    t.teardown(() => fs.removeSync(name))
+    fs.writeFileSync(name, [
+      'trait Show { show: fn(self): Str }',
+      'impl Show for Num { show: fn(self): Str {"n"} }',
+      'var v = 1',
+      'let get = fn(): Num {v} and let inc = fn(): Num {v := v + 1}',
+    ].join('\n'))
+    const input = [
+      '3.show()',
+      'v := 5',
+      'get()',
+      'inc()',
+      'v',
+      'let double = fn(): Num {v := v * 2; get()}',
+      'double()',
+      'impl Show for Num { show: fn(self): Str {"m"} }',
+      '',
+    ].join('\n')
+    const {stdout, stderr} = await run([`--target=${target}`, 'run', '-i', name], {input})
+    t.is(stdout, `Welcome to Ursa ${version}.\n> 'n'\n> 5\n> 5\n> 6\n> 6\n> > 12\n> > `)
+    t.regex(stderr as string, /Type Num already implements Show/)
+  })
 }
 
 test('REPL: A line that is interrupted declares nothing', async (t) => {

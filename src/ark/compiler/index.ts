@@ -36,7 +36,7 @@ import {
   ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
-  checkCallable, genRun, ProgramImpls,
+  checkCallable, genRun, ProgramImpls, ArkJsRef, type ArkRef,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkInstantiatedType, ArkTypeVar,
@@ -149,6 +149,7 @@ export const runtimeContext: Record<string, unknown> = {
   checkCallable,
   genRun,
   ProgramImpls,
+  ArkJsRef,
   jsGlobals,
 }
 
@@ -372,6 +373,10 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
           `let ${inst.matchingClose.id.description!}\n`,
           '{\n',
           ...inst.vars.map((v) => `let ${jsMangle(v.name)} = ArkUndefined()\n`),
+          ...(inst.keepVars ? inst.vars : []).map(({name}) => {
+            const v = jsMangle(name)
+            return `$refs.push(new ArkJsRef(() => ${v}, (val) => { ${v} = val }))\n`
+          }),
         ])
       } else if (inst instanceof ArkAwaitInst) {
         return sourceNode(def(inst.id, `yield* ${ref(inst.argId)}`))
@@ -467,7 +472,9 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
 
   const sourceNode = new SourceNode(1, 1, 'src/ursa/flat-to-js.ts', [
     '"use strict";\n',
-    '(function* () { const programImpls = new ProgramImpls()\n',
+    // In interactive mode, the arguments are the session's impls, and an array to
+    // which to add references to the top-level variables.
+    '(function* (programImpls = new ProgramImpls(), $refs = []) {\n',
     instsToJs(insts),
     `return ${insts.id.description}\n})`,
   ])
@@ -483,7 +490,14 @@ export function arkToJs(exp: ArkExp, file: string | null = null): CodeWithSource
   return flatToJs(insts, file)
 }
 
-export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Compiled Ark)'): Promise<ArkVal> {
+// In interactive mode, `programImpls' holds the session's impls for built-in
+// types, and references to the program's top-level variables are added to `refs'.
+export async function evalArkJs(
+  source: CodeWithSourceMap | string,
+  file = '(Compiled Ark)',
+  programImpls?: ProgramImpls,
+  refs?: ArkRef[],
+): Promise<ArkVal> {
   let jsSource: string
   if (typeof source === 'string') {
     jsSource = source
@@ -496,8 +510,8 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
   }
   try {
     // eslint-disable-next-line no-eval
-    const gen = eval(jsSource) as () => Operation<ArkVal>
-    return await run<ArkVal>(gen)
+    const gen = eval(jsSource) as (programImpls?: ProgramImpls, refs?: ArkRef[]) => Operation<ArkVal>
+    return await run<ArkVal>(() => gen(programImpls, refs))
   } catch (e) {
     assert(e instanceof Error)
     const dirtyStack = new UrsaStackTracey(e).withSources()

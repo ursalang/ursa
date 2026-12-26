@@ -990,6 +990,23 @@ export class ArkRef {
   }
 }
 
+// A reference to a variable of a program compiled to JavaScript, for use in
+// interactive mode.
+export class ArkJsRef extends ArkRef {
+  constructor(private readonly getter: () => ArkVal, private readonly setter: (val: ArkVal) => void) {
+    super()
+  }
+
+  get(): ArkVal {
+    return this.getter()
+  }
+
+  set(val: ArkVal): ArkVal {
+    this.setter(val)
+    return val
+  }
+}
+
 // Write a string to standard output without a trailing newline. Where
 // there is no process.stdout (e.g. in a web browser), buffer output and
 // send complete lines to console.log.

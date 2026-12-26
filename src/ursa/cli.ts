@@ -17,12 +17,9 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, argvList, toJs, ArkVoid, type ArkList, type ArkVal, ArkString, ArkRef,
+  globals, jsGlobals, argvList, toJs, ArkVoid, type ArkVal, ArkString, type ArkRef,
 } from '../ark/data.js'
-import {
-  type ArkExp, ArkLet, ArkListLiteral, ArkLocal, ArkSequence,
-} from '../ark/code.js'
-import {type Environment} from '../ark/compiler-utils.js'
+import {type ArkExp} from '../ark/code.js'
 import {ArkState} from '../ark/interpreter.js'
 import {compile as arkCompile} from '../ark/reader.js'
 import {Session} from '../ark/session.js'
@@ -187,22 +184,6 @@ function compile(
   return compiled
 }
 
-// Make a program that is run as JavaScript return, as well as its value,
-// those of its top-level variables, for use in interactive mode.
-function addReturnValues(exp: ArkExp, env: Environment): ArkExp {
-  if (exp instanceof ArkLet && exp.keepVars) {
-    exp.body = addReturnValues(exp.body, env)
-    return exp
-  }
-  const last = exp instanceof ArkSequence ? exp.exps.at(-1) : undefined
-  if (last instanceof ArkLet && last.keepVars) {
-    addReturnValues(last, env)
-    return exp
-  }
-  const vars = env.top().locals.map((location, i) => new ArkLocal(i, location!))
-  return new ArkListLiteral([exp, new ArkListLiteral(vars)])
-}
-
 async function repl(args: Args, frame = new ArkState().frame, session = new Session()): Promise<ArkVal> {
   console.log(`Welcome to Ursa ${programVersion}.`)
   let history: string[] = []
@@ -301,21 +282,15 @@ async function runCode(source: string, args: Args) {
   let result: ArkVal | undefined
   const session = args.interactive ? new Session() : undefined
   if (source !== undefined) {
-    let exp = compile(args, source, session)
+    const exp = compile(args, source, session)
     if (args.target === 'ark') {
       const flat = expToInst(exp, session?.programImpls)
       ark.inst = flat
       result = await runWithTraceback(ark)
     } else {
-      if (session !== undefined) {
-        exp = addReturnValues(exp, session.env)
-      }
-      result = await evalArkJs(arkToJs(exp, prog), prog)
-      if (session !== undefined) {
-        const [value, vars] = (result as ArkList).list
-        result = value
-        ark.push((vars as ArkList).list.map((val) => new ArkRef(val)))
-      }
+      const refs: ArkRef[] = []
+      result = await evalArkJs(arkToJs(exp, prog), prog, session?.programImpls, refs)
+      ark.push(refs)
     }
   }
   if (source === undefined || args.interactive) {
