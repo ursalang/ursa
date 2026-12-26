@@ -1,5 +1,5 @@
-// A value of any type, which is null.
-let nothing = fn(): Any { null }
+// A value of any type, which is void.
+let nothing = fn(): Any { void }
 
 let sum = fn(m: Map<Str, Num>): Num {
     var tot = 0
@@ -13,7 +13,7 @@ let sum = fn(m: Map<Str, Num>): Num {
             }
         }
         let k = l.get
-        if l == null { return tot }
+        if l == void { return tot }
         print(k)
     }
 }

@@ -23,8 +23,9 @@
 // * `return`, `break` and `continue` have type `Nonterminating`, which
 //   unifies with every type without constraining it.
 // * When the value of an `if` is used, its branches must have the same
-//   type, and an `if` without an `else` has type `Union<T, Null>`. When
-//   the value is discarded, the branches may have different types.
+//   type. When it is discarded, they may have different types, and the
+//   `if' has type `Void`. An `if` without an `else` always has type `Void`:
+//   its branch's value is discarded.
 // * Generic types such as `List<T>` and `Map<K, V>` are instantiated
 //   types: a generic base type with a type environment that maps its type
 //   parameters to type arguments. When a method of an instantiated type is
@@ -68,13 +69,13 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNullTraitType,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkVoidTraitType,
   ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes,
 } from './data.js'
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, type BuiltinImpls, implsFor, type Impl, ArkTraitType, ArkUnionType, ArkTypeVar, type ArkMethodType,
+  ArkSelfType, ArkStructType, type BuiltinImpls, implsFor, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -175,13 +176,6 @@ export function typeEquals(
       ([name, m]) => typeEquals(m.type, t2.members.get(name)!.type, sourceLoc, selfType),
     )
   }
-  if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
-    // Each union's members must all match some member of the other.
-    const subset = (u1: ArkUnionType, u2: ArkUnionType) => [...u1.types].every(
-      (ty1) => [...u2.types].some((ty2) => typeEquals(ty1, ty2, sourceLoc, selfType)),
-    )
-    return subset(t1, t2) && subset(t2, t1)
-  }
   // All remaining cases are pairs of types that are not equal: two
   // different named types (struct, trait or special type, which are
   // compared by identity above), two different type variables, or two
@@ -214,9 +208,6 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
         .filter((p) => p instanceof ArkTypeVar),
     )
   }
-  if (ty instanceof ArkUnionType) {
-    return new ArkUnionType(new Set([...ty.types].map((t) => mapType(t, f))))
-  }
   if (ty instanceof ArkInstantiatedType) {
     return new ArkInstantiatedType(
       ty.baseType,
@@ -248,8 +239,6 @@ function forEachTypeVar(
   } else if (ty instanceof ArkFnType) {
     ty.params?.forEach((p) => forEachTypeVar(p.type, f, seen))
     forEachTypeVar(ty.returnType, f, seen)
-  } else if (ty instanceof ArkUnionType) {
-    ty.types.forEach((t) => forEachTypeVar(t, f, seen))
   } else if (ty instanceof ArkInstantiatedType) {
     ty.typeArguments.forEach((t) => forEachTypeVar(t, f, seen))
   } else if (isRecord(ty)) {
@@ -382,9 +371,6 @@ function isTraitValueType(ty: ArkType): boolean {
 // count, as functions are not converted.
 function mentionsTrait(ty_: ArkType): boolean {
   const ty = prune(ty_)
-  if (ty instanceof ArkUnionType) {
-    return [...ty.types].some(mentionsTrait)
-  }
   const args = ty instanceof ArkInstantiatedType ? [...ty.typeArguments.values()] : []
   return isTraitValueType(ty) || args.some(mentionsTrait)
 }
@@ -667,9 +653,6 @@ class TypeChecker {
     if (isRigid(ty)) {
       return ty.bounds.some((b) => this.satisfiesBound(b, bound))
     }
-    if (ty instanceof ArkUnionType) {
-      return [...ty.types].every((t) => this.satisfiesBound(t, bound))
-    }
     const base = baseType(ty)
     if (base === trait) {
       return this.unify(ty, bound)
@@ -704,12 +687,6 @@ class TypeChecker {
       return ty
     }
     const expected = prune(expected_)
-    if (expected instanceof ArkUnionType) {
-      const types = [...expected.types]
-      return types.some((t) => typeEquals(t, ty, undefined))
-        ? ty
-        : types.find((t) => isTraitValueType(prune(t)) && this.satisfiesBound(ty, t)) ?? ty
-    }
     return isTraitValueType(expected) && this.satisfiesBound(ty, expected) ? expected : ty
   }
 
@@ -789,19 +766,6 @@ class TypeChecker {
       let ok = true
       for (const [name, m] of t1.members) {
         ok = this.unify(m.type, t2.members.get(name)!.type) && ok
-      }
-      return ok
-    }
-    if (t1 instanceof ArkUnionType && t2 instanceof ArkUnionType) {
-      // FIXME: unify unions irrespective of the order of their members.
-      const types1 = [...t1.types]
-      const types2 = [...t2.types]
-      if (types1.length !== types2.length) {
-        return false
-      }
-      let ok = true
-      for (let i = 0; i < types1.length; i += 1) {
-        ok = this.unify(types1[i], types2[i]) && ok
       }
       return ok
     }
@@ -900,14 +864,6 @@ class TypeChecker {
     const receiver = prune(receiver_)
     if (isDynamic(receiver) || receiver === ArkNonterminatingType) {
       return ArkAnyType // Can't assume anything about Any values
-    }
-    // Any value may be compared with null, as values such as the results
-    // of iterators and of Map.get may be null.
-    // FIXME: give such values types of the form Union<T, Null>, and narrow
-    // them.
-    if ((exp.prop === 'equals' || exp.prop === 'notEquals') && argTypes.length === 1
-      && (receiver === ArkNullTraitType || prune(argTypes[0]) === ArkNullTraitType)) {
-      return ArkBooleanTraitType
     }
     const universalMethod = ArkStructTraitType.getMethod(exp.prop)
     if (receiver instanceof ArkStructType || receiver instanceof ArkTraitType
@@ -1262,19 +1218,9 @@ class TypeChecker {
     }
   }
 
-  // Unify the type of a struct member with the type of a value given to
-  // it. A member whose type is a union may be given a value whose type is
-  // one of the union's members, so that, for example, a member of type
-  // `Union<Node, Null>` may be null.
-  // FIXME: union types in general.
-  unifyMember(memberType: ArkType, ty_: ArkType): boolean {
-    const mt = prune(memberType)
-    const ty = this.convert(ty_, mt)
-    if (mt instanceof ArkUnionType
-      && [...mt.types].some((t) => typeEquals(t, ty, undefined))) {
-      return true
-    }
-    return this.unify(memberType, ty)
+  // Unify the type of a struct member with the type of a value given to it.
+  unifyMember(memberType: ArkType, ty: ArkType): boolean {
+    return this.unify(memberType, this.convert(ty, memberType))
   }
 
   // Check that the type arguments given for a generic type satisfy the
@@ -1467,13 +1413,7 @@ class TypeChecker {
       return ArkNonterminatingType
     }
     if (!used) {
-      const distinct: ArkType[] = []
-      for (const ty of types) {
-        if (distinct.every((t) => !typeEquals(t, ty, sourceLoc))) {
-          distinct.push(ty)
-        }
-      }
-      return distinct.length === 1 ? distinct[0] : new ArkUnionType(new Set(distinct))
+      return types.every((ty) => typeEquals(types[0], ty, sourceLoc)) ? types[0] : ArkVoidTraitType
     }
     for (const ty of types.slice(1)) {
       if (!this.unify(types[0], ty)) {
@@ -1665,8 +1605,8 @@ class TypeChecker {
       const ty = this.infer(exp.exp, true, exp.fn instanceof ArkGenerator ? undefined : exp.fn.returnType)
       if (exp.fn instanceof ArkGenerator) {
         // Returning from a generator ends it, giving Step.Done.
-        if (!this.unify(ty, ArkNullTraitType)) {
-          this.error('A generator may only return null', exp.sourceLoc)
+        if (!this.unify(ty, ArkVoidTraitType)) {
+          this.error('A generator may not return a value', exp.sourceLoc)
         }
       } else if (!this.accepts(exp.fn.returnType, ty, exp.exp.sourceLoc)) {
         this.error('Type of `return\' expression does not match function return type', exp.sourceLoc)
@@ -1685,11 +1625,11 @@ class TypeChecker {
         : this.infer(exp.body, true, exp.returnType)))
       if (exp instanceof ArkGenerator) {
         // A generator whose `yield' expressions' values are not used is
-        // sent null.
+        // sent `void'.
         const sendType = prune(exp.sendType)
         if (sendType instanceof ArkTypeVar && !this.polymorphic.has(sendType)
           && sendType.name === undefined) {
-          this.unify(sendType, ArkNullTraitType)
+          this.unify(sendType, ArkVoidTraitType)
         }
       } else if (prune(bodyType) !== ArkNonterminatingType
         && !this.accepts(exp.returnType, bodyType, exp.body.sourceLoc)) {
@@ -1707,9 +1647,9 @@ class TypeChecker {
         return ArkAnyType
       } else if (fnType instanceof ArkFnType) {
         // A generator's `next' may be called without an argument when it is
-        // sent null.
+        // sent `void'.
         if (exp.args.length === 0 && isGenType(fnType)
-          && this.unify(fnType.params![0].type, ArkNullTraitType)) {
+          && this.unify(fnType.params![0].type, ArkVoidTraitType)) {
           return fnType.returnType
         }
         this.checkArgs(fnType.params, argTypes, exp.args, exp.sourceLoc)
@@ -1827,7 +1767,7 @@ class TypeChecker {
         }
         this.infer(method)
       }
-      return ArkNullTraitType
+      return ArkVoidTraitType
     } else if (exp instanceof ArkStructDecl) {
       // A generic struct's type parameters are polymorphic.
       for (const v of exp.structType.typeParameters) {
@@ -1933,31 +1873,21 @@ class TypeChecker {
     } else if (exp instanceof ArkSequence) {
       const last = exp.exps.length - 1
       const types = exp.exps.map((e, i) => (i === last ? this.infer(e, used, expected) : this.infer(e, false)))
-      return types.length === 0 ? ArkNullTraitType : types[types.length - 1]
+      return types.length === 0 ? ArkVoidTraitType : types[types.length - 1]
     } else if (exp instanceof ArkIf) {
       const condType = this.infer(exp.cond)
       if (!this.unify(condType, ArkBooleanTraitType)) {
         this.error('Condition of `if\' must be Bool', exp.sourceLoc)
       }
       const [thenType, elseType] = this.alternatives([
-        [this.assume(this.facts, exp.cond, true), () => this.infer(exp.thenExp, used, expected)],
+        [this.assume(this.facts, exp.cond, true), () => (exp.elseExp === undefined ? this.infer(exp.thenExp, false) : this.infer(exp.thenExp, used, expected))],
         [
           this.assume(this.facts, exp.cond, false),
-          () => (exp.elseExp === undefined ? ArkNullTraitType : this.infer(exp.elseExp, used, expected)),
+          () => (exp.elseExp === undefined ? ArkVoidTraitType : this.infer(exp.elseExp, used, expected)),
         ],
       ])
       if (exp.elseExp === undefined) {
-        if (!used) {
-          return ArkNullTraitType
-        }
-        const ty = prune(thenType)
-        if (ty === ArkNonterminatingType || ty === ArkNullTraitType) {
-          return ArkNullTraitType
-        }
-        if (ty === ArkAnyType) {
-          return ArkAnyType
-        }
-        return new ArkUnionType(new Set([thenType, ArkNullTraitType]))
+        return ArkVoidTraitType
       }
       if (prune(thenType) === ArkNonterminatingType) {
         return elseType
@@ -1970,7 +1900,7 @@ class TypeChecker {
       if (!used) {
         return typeEquals(thenType, elseType, exp.sourceLoc)
           ? thenType
-          : new ArkUnionType(new Set([thenType, elseType]))
+          : ArkVoidTraitType
       }
       if (!this.unify(thenType, elseType)) {
         this.error(`Branches of \`if' have different types: ${typeName(thenType)} and ${typeName(elseType)}`, exp.sourceLoc)
@@ -2069,8 +1999,6 @@ class TypeChecker {
     let types: ArkType[] = []
     if (ty instanceof ArkInstantiatedType) {
       types = [...ty.typeArguments.values()]
-    } else if (ty instanceof ArkUnionType) {
-      types = [...ty.types]
     }
     const kinds = types.map((t) => this.anyIn(t))
     return kinds.includes('any') ? 'any' : kinds.find((k) => k !== undefined)

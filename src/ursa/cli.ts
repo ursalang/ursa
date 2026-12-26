@@ -18,7 +18,7 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, argvList, toJs, ArkNull, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
+  globals, jsGlobals, argvList, toJs, ArkVoid, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
 } from '../ark/data.js'
 import {
   type ArkExp, ArkLet, ArkListLiteral, ArkStructLiteral, ArkSequence,
@@ -244,7 +244,7 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     rlClosed = true
   })
   rl.prompt()
-  let result: ArkVal = ArkNull()
+  let result: ArkVal = ArkVoid()
   const rlSigintHandler = () => {
     process.removeAllListeners('SIGINT')
     process.kill(process.pid, 'SIGINT')
@@ -269,7 +269,9 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
         console.log('interrupted!')
       }
       ({result, env} = extractReturnValues(ark, env, result))
-      debug(toJs(result))
+      if (result !== ArkVoid()) {
+        debug(toJs(result))
+      }
     } catch (error) {
       if (process.env.DEBUG) {
         throw error
@@ -326,7 +328,7 @@ async function runCode(source: string, args: Args) {
     result = await repl(args, ark, env)
   }
   if (outputFile !== undefined) {
-    const output = serializeVal(result ?? ArkNull()) ?? 'null'
+    const output = serializeVal(result ?? ArkVoid()) ?? 'null'
     fs.writeFileSync(outputFile, output)
   }
 }

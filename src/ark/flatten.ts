@@ -14,7 +14,7 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBoolean, ArkNull, ArkTypedId, type ArkVal,
+  ArkBoolean, ArkVoid, ArkTypedId, type ArkVal,
   globals, ProgramImpls,
 } from './data.js'
 import {type ArkType} from './type.js'
@@ -81,7 +81,7 @@ export class ArkInsts {
 }
 
 export class ArkLiteralInst extends ArkInst {
-  constructor(sourceLoc: Interval | undefined, public val: ArkVal = ArkNull()) {
+  constructor(sourceLoc: Interval | undefined, public val: ArkVal = ArkVoid()) {
     super(sourceLoc)
   }
 }
@@ -362,7 +362,9 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
     const thenInsts = doExpToInsts(thenExp, innerLoop, innerFn)
     const ifOpenInst = new ArkIfBlockOpenInst(thenExp.sourceLoc, condInsts.id)
     if (elseExp === undefined) {
-      return ArkInsts.chain(condInsts, block(sourceLoc, thenInsts, ifOpenInst))
+      // The value of an `if' without an `else' is always `void'.
+      const voidInst = new ArkLiteralInst(thenExp.sourceLoc, ArkVoid())
+      return ArkInsts.chain(condInsts, block(sourceLoc, ArkInsts.chain(thenInsts, voidInst), ifOpenInst))
     }
     // The `ArkElseBlockInst' instruction closes the `then' block and opens the
     // `else' block.
@@ -622,7 +624,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       )
     } else if (exp instanceof ArkSequence) {
       if (exp.exps.length === 0) {
-        return ArkInsts.chain(new ArkLiteralInst(exp.sourceLoc, ArkNull()))
+        return ArkInsts.chain(new ArkLiteralInst(exp.sourceLoc, ArkVoid()))
       }
       return ArkInsts.chain(...exp.exps.map((exp) => doExpToInsts(exp, innerLoop, innerFn)))
     } else if (exp instanceof ArkIf) {

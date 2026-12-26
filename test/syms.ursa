@@ -6,7 +6,7 @@ let s = fs.readFileSync(argv.get(1), "utf-8")
 let regex = RegExp("\\p{L}+", "ug")
 
 loop {
-    let m = regex.exec(s)
-    if m == null { break }
-    print(m.get(0))
+    let m = fromNullable(regex.exec(s))
+    if m is None { break }
+    print(m.value.get(0))
 }

@@ -18,7 +18,7 @@ import {
 } from './flatten.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {
-  ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkNull,
+  ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkVoid,
   ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded,
@@ -174,11 +174,11 @@ function* call(
     return [ark, ark.inst]
   } else if (callable instanceof ArkContinuation) {
     // Resume a copy of the generator's state at its `yield', which gets
-    // the value passed (null if none is).
+    // the value passed (`void' if none is).
     ark.inst = inst
     const yieldInst = callable.state.inst!
     ark = callable.state.resumeFrom(ark)
-    ark.frame.memory.set(yieldInst.id, args[0] ?? ArkNull())
+    ark.frame.memory.set(yieldInst.id, args[0] ?? ArkVoid())
     return [ark, yieldInst.next]
   } else if (callable instanceof NativeFn
     || callable instanceof NativeAsyncFn
@@ -244,7 +244,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       mem.set(inst.id, mem.get(inst.blockId)!)
       inst = inst.next
     } else if (inst instanceof ArkIfBlockOpenInst) {
-      mem.set(inst.matchingClose.id, ArkNull())
+      mem.set(inst.matchingClose.id, ArkVoid())
       const result = mem.get(inst.condId)!
       mem.set(inst.id, result)
       if (result !== ArkBoolean(false)) {
@@ -306,7 +306,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       ark.pop(nPops)
       inst = ark.loopStack.shift()!.matchingClose.next
     } else if (inst instanceof ArkContinueInst) {
-      mem.set(inst.id, ArkNull())
+      mem.set(inst.id, ArkVoid())
       const nPops = ark.frame.locals.length - inst.loopInst.localsDepth
       ark.pop(nPops)
       inst = ark.loopStack[0]
@@ -397,7 +397,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
         methods.set(k, mem.get(v)!)
       }
       inst.impls.addMethods(mem.get(inst.descriptorId) as ArkStructDescriptor, methods)
-      mem.set(inst.id, ArkNull())
+      mem.set(inst.id, ArkVoid())
       inst = inst.next
     } else if (inst instanceof ArkStructDeclInst) {
       const defaults = new Map<string, ArkVal>()

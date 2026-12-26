@@ -2,7 +2,7 @@ Error: Line 15, col 17:
   14 |         }
 > 15 |         let k = l.get
                        ^~~~~
-  16 |         if l == null { return tot }
+  16 |         if l == void { return tot }
 
 Invalid property
 
