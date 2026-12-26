@@ -11,6 +11,7 @@ import {
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkGenAlias,
 } from './type.js'
+import {ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
 import {debug} from './util.js'
@@ -247,6 +248,19 @@ export class ArkNumberVal extends ArkConcreteVal<number> {
   }
 }
 
+// Get an element of a string or list, raising an error if there is none.
+function element<T>(items: ArrayLike<T>, index: ArkNumberVal): T {
+  checkIndex(index, items.length, 'get')
+  return items[index.val]
+}
+
+// Check that an index is a whole number less than `end'.
+function checkIndex(index: ArkNumberVal, end: number, method: string) {
+  if (!Number.isSafeInteger(index.val) || index.val < 0 || index.val >= end) {
+    throw new ArkNativeError(`${method}: no element at index ${index.val}`)
+  }
+}
+
 export class ArkStringVal extends ArkConcreteVal<string> {
   type = ArkStringTraitType
 
@@ -257,7 +271,7 @@ export class ArkStringVal extends ArkConcreteVal<string> {
       [
         ['add', new NativeFn([new ArkTypedId('right', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, right: ArkStringVal) => ArkString(thisVal.val + right.val))],
         ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkStringVal) => ArkNumber(thisVal.val.length))],
-        ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, index: ArkNumberVal) => ArkString(thisVal.val[index.val]))],
+        ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, index: ArkNumberVal) => ArkString(element(thisVal.val, index)))],
         ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkStringVal) => stepsOf([...thisVal.val].map((c) => ArkString(c))))],
       ],
     )
@@ -505,13 +519,11 @@ export class NativeStruct extends ArkAbstractStructBase {
 const ListElemType = new ArkTypeVar(undefined, 'T')
 export const ArkListTraitType = new ArkTraitType('List', new Map(), new Set(), [ListElemType])
 ArkListTraitType.methods = new Map([
-  // FIXME: `get' returns null for an invalid index, and `pop' for an empty
-  // list, so their types should be Union<T, Null>.
+  // `pop' is added below, as it needs Option.
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
   ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
   ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
-  ['pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ListElemType))],
   ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
   ['sorted', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
@@ -525,11 +537,13 @@ export class ArkList extends ArkStructBase {
   static {
     ArkList.addMethods([
       ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkList) => ArkNumber(thisVal.list.length))],
-      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkList, index: ArkNumberVal) => thisVal.list[index.val] ?? ArkNull())],
+      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkList, index: ArkNumberVal) => element(thisVal.list, index))],
       ['set', new NativeFn(
         [new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ArkAnyType)],
         ArkListTraitType,
         (thisVal: ArkList, index: ArkNumberVal, val: ArkVal) => {
+          // Setting the element after the last extends the list.
+          checkIndex(index, thisVal.list.length + 1, 'set')
           thisVal.list[index.val] = val
           return thisVal
         },
@@ -538,7 +552,7 @@ export class ArkList extends ArkStructBase {
         thisVal.list.push(item)
         return thisVal
       })],
-      ['pop', new NativeFn([], ArkAnyType, (thisVal: ArkList) => thisVal.list.pop() ?? ArkNull())],
+      ['pop', new NativeFn([], ArkAnyType, (thisVal: ArkList) => toOption(thisVal.list.pop()))],
       ['slice', new NativeFn([new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkListTraitType, (thisVal: ArkList, from: ArkNumberVal, to: ArkNumberVal) => new ArkList(
         // FIXME: type of from and to is Maybe<Num>
         thisVal.list.slice(
@@ -570,9 +584,7 @@ const MapKeyType = new ArkTypeVar(undefined, 'K')
 const MapValueType = new ArkTypeVar(undefined, 'V')
 export const ArkMapTraitType = new ArkTraitType('Map', new Map(), new Set(), [MapKeyType, MapValueType])
 ArkMapTraitType.methods = new Map([
-  // FIXME: `get' returns null for a missing key, so its type should be
-  // Union<V, Null>.
-  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], MapValueType))],
+  // `get' is added below, as it needs Option.
   ['set', new ArkMethodType(new ArkFnType(
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType), new ArkTypedId('val', MapValueType)],
     ArkSelfType,
@@ -587,7 +599,7 @@ export class ArkMap extends ArkStructBase {
 
   static {
     ArkMap.addMethods([
-      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkMap, index: ArkVal) => thisVal.map.get(index) ?? ArkNull())],
+      ['get', new NativeFn([new ArkTypedId('index', ArkAnyType)], ArkAnyType, (thisVal: ArkMap, index: ArkVal) => toOption(thisVal.map.get(index)))],
       ['set', new NativeFn(
         [new ArkTypedId('index', ArkAnyType), new ArkTypedId('val', ArkAnyType)],
         ArkMapTraitType,
@@ -658,6 +670,24 @@ addEnumMethods(ArkOptionType, ArkOptionDescriptor, [
   ['isNone', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.None'))],
   ['unwrapOr', new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Option.Some') ? (self as ArkStruct).get('value') : d)],
 ])
+
+// The type Option<T>.
+function optionType(valueType: ArkType): ArkInstantiatedType {
+  return new ArkInstantiatedType(ArkOptionType, [valueType])
+}
+
+// Make an Option from a value that may be missing.
+function toOption(val: ArkVal | undefined): ArkVal {
+  return val === undefined
+    ? ArkOptionDescriptor.members.get('None')!
+    : new ArkStruct(ArkOptionDescriptor.variantDescriptors.get('Some')!, new Map([['value', val]]))
+}
+
+ArkListTraitType.methods.set('pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], optionType(ListElemType))))
+ArkMapTraitType.methods.set('get', new ArkMethodType(new ArkFnType(
+  [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)],
+  optionType(MapValueType),
+)))
 
 // Result<T, E>: the result of an operation that may fail.
 const ResultValueType = new ArkTypeVar(undefined, 'T')
@@ -762,11 +792,9 @@ export {ArkDirValueDescriptor}
 
 // A directory on disk, as a map from names to file contents (strings) and
 // subdirectories. See FsMap.
-// FIXME: `get' returns null for a missing file, so its type should be
-// Union<Str, Null>.
 export const ArkDirTraitType = new ArkTraitType('Dir', new Map(), new Set([ArkStructTraitType]))
 ArkDirTraitType.methods = new Map([
-  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], optionType(ArkStringTraitType)))],
   ['dir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
@@ -828,9 +856,9 @@ export class ArkDir extends ArkStructBase {
   static {
     const keys = new NativeFn([], ArkAnyType, (thisVal: ArkDir) => stepsOf([...thisVal.dir.keys()].map((k) => ArkString(k))))
     ArkDir.addMethods([
-      ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkDir, name: ArkStringVal) => {
+      ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkStringTraitType), (thisVal: ArkDir, name: ArkStringVal) => {
         const contents = thisVal.dir.getFile(name.val)
-        return contents === undefined ? ArkNull() : ArkString(contents)
+        return toOption(contents === undefined ? undefined : ArkString(contents))
       })],
       ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
       ['set', new NativeFn(

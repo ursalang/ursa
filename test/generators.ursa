@@ -60,7 +60,7 @@ match step1 {
 // Map keys and values, and if/else inside a generator.
 let classify = gen(m: Map<Str, Num>): Str {
     for k in m.keys() {
-        if m.get(k) > 1 { yield "big" } else { yield k }
+        if m.get(k).unwrapOr(0) > 1 { yield "big" } else { yield k }
     }
 }
 for c in classify({"a": 1, "b": 2}) { print(c) }
