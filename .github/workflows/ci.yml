@@ -14,4 +14,4 @@ jobs:
       - run: cargo install topiary-cli --locked
       - run: |
           npm install
-          npm test
+          npm run coverage

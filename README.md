@@ -69,6 +69,14 @@ To run the tests:
 npm test
 ```
 
+To check that the tests cover all the code, as CI does:
+
+```sh
+npm run coverage
+```
+
+Mark code that the tests cannot reach, such as internal errors, with `c8 ignore`.
+
 ### Releasing
 
 With a clean checkout of `main`, run:
