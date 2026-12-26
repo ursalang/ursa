@@ -8,7 +8,7 @@ import {
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkAwaitInst, ArkBlockCloseInst, ArkBlockOpenInst, ArkBreakInst, ArkCallableBlockOpenInst,
+  ArkAwaitInst, ArkBlockCloseInst, type ArkBlockOpenInst, ArkBreakInst, ArkCallableBlockOpenInst,
   ArkCallInst, ArkCaptureInst, ArkContinueInst, ArkElseBlockCloseInst, ArkElseBlockInst,
   ArkFnBlockOpenInst, ArkGeneratorBlockOpenInst, ArkIfBlockOpenInst, type ArkInst, ArkInvokeInst,
   ArkLaunchBlockCloseInst, ArkLaunchBlockOpenInst, ArkLetBlockCloseInst, ArkLetBlockOpenInst,
@@ -135,6 +135,7 @@ function evalRef(frame: ArkFrame, lexp: ArkNamedLoc): ArkRef {
   } else if (lexp instanceof ArkCapture) {
     return frame.captures[lexp.index]
   }
+  /* c8 ignore next 2 */
   throw new Error('invalid ArkNamedLoc')
 }
 
@@ -218,6 +219,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
   let counter = 0
   while (inst !== undefined) {
     if (ark.stop) {
+      /* c8 ignore next 2 -- The REPL was interrupted. */
       return ArkUndefined()
     }
     prevInst = inst
@@ -294,6 +296,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       } else if (inst instanceof ArkGeneratorBlockOpenInst) {
         Constructor = ArkFlatGeneratorClosure
       } else {
+        /* c8 ignore next 2 */
         throw new Error('invalid ArkCallableBlockOpenInst')
       }
       const result = new Constructor(inst.params, inst.returnType, captures, inst.next!)
@@ -301,8 +304,6 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       inst = inst.matchingClose.next
     } else if (inst instanceof ArkLetBlockOpenInst) {
       ark.push(makeLocals(inst.vars.map((v) => new ArkTypedId(v.name, v.type)), []))
-      inst = inst.next
-    } else if (inst instanceof ArkBlockOpenInst) {
       inst = inst.next
     } else if (inst instanceof ArkAwaitInst) {
       const operation = (mem.get(inst.argId)! as ArkOperation).operation
@@ -325,6 +326,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       // Return a Step.Yielded whose `next' resumes the generator from here.
       // The generator's state is not used again, except to copy it.
       if (!ark.inGenerator) {
+        /* c8 ignore next 2 */
         throw new ArkRuntimeError(ark, 'yield outside a generator', inst.sourceLoc)
       }
       ark.inst = inst
@@ -373,6 +375,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       } else if (inst instanceof ArkSetLocalInst) {
         ref = ark.frame.locals[inst.lexpIndex]
       } else {
+        /* c8 ignore next 2 */
         throw new Error('invalid ArkSetNamedLocInst')
       }
       mem.set(inst.id, result)
@@ -443,6 +446,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
     } else if (inst instanceof ArkCaptureInst) {
       const capture = ark.frame.captures[inst.index].get()
       if (capture === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('undefined capture')
       }
       mem.set(inst.id, capture)
@@ -450,11 +454,13 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
     } else if (inst instanceof ArkLocalInst) {
       const local = ark.frame.locals[inst.index].get()
       if (local === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('undefined local')
       }
       mem.set(inst.id, local)
       inst = inst.next
     } else {
+      /* c8 ignore next 2 */
       throw new Error('invalid ArkInst')
     }
   }

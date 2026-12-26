@@ -70,13 +70,13 @@ export class ArkInsts {
   }
 
   * [Symbol.iterator](): Generator<ArkInst> {
-    for (let inst: ArkInst | undefined = this.first; ; inst = inst.next) {
-      assert(inst !== undefined)
+    let inst = this.first
+    while (inst !== this.last) {
       yield inst
-      if (inst === this.last) {
-        return
-      }
+      assert(inst.next !== undefined)
+      inst = inst.next
     }
+    yield inst
   }
 }
 
@@ -166,7 +166,7 @@ export class ArkFnBlockCloseInst extends ArkBlockCloseInst {}
 function block(
   sourceLoc: Interval | undefined,
   bodyInsts: ArkInsts,
-  openInst = new ArkBlockOpenInst(sourceLoc),
+  openInst: ArkBlockOpenInst,
   closeInst = new ArkBlockCloseInst(sourceLoc, bodyInsts.id),
 ): ArkInsts {
   openInst.matchingClose = closeInst
@@ -438,22 +438,26 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
     } else if (exp instanceof ArkBreak) {
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       if (innerLoop === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('break outside loop')
       }
       return ArkInsts.chain(insts, new ArkBreakInst(exp.sourceLoc, insts.id, innerLoop))
     } else if (exp instanceof ArkContinue) {
       if (innerLoop === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('continue outside loop')
       }
       return ArkInsts.chain(new ArkContinueInst(exp.sourceLoc, innerLoop))
     } else if (exp instanceof ArkYield) {
       if (innerFn === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('yield may only be used in a generator')
       }
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
       return ArkInsts.chain(insts, new ArkYieldInst(exp.sourceLoc, insts.id, innerFn))
     } else if (exp instanceof ArkReturn) {
       if (innerFn === undefined) {
+        /* c8 ignore next 2 */
         throw new Error('return outside function')
       }
       const insts = doExpToInsts(exp.exp, innerLoop, innerFn)
@@ -517,6 +521,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       } else if (exp.lexp instanceof ArkCapture) {
         SetInst = ArkSetCaptureInst
       } else {
+        /* c8 ignore next 2 */
         throw new Error('bad ArkLvalue')
       }
       return ArkInsts.chain(
@@ -667,6 +672,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
     } else if (exp instanceof ArkCapture) {
       return ArkInsts.chain(new ArkCaptureInst(exp.sourceLoc, exp.index, exp.location.name))
     } else {
+      /* c8 ignore next 2 */
       throw new Error('invalid ArkExp')
     }
   }

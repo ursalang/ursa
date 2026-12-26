@@ -230,11 +230,13 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     historySize: Infinity,
     removeHistoryDuplicates: true,
   })
+  /* c8 ignore start -- readline has no history unless it is on a terminal. */
   rl.on('history', (history: string[]) => {
     const reversedHistory: string[] = history.toReversed()
     fs.ensureDirSync(path.dirname(historyFile))
     fs.writeFileSync(historyFile, `${reversedHistory.join('\n')}\n`)
   })
+  /* c8 ignore stop */
   rl.on('SIGCONT', () => rl.resume())
   // readline throws if used after it is closed, which happens as soon as
   // input ends, even if lines are still being processed; so keep track of
@@ -245,6 +247,7 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
   })
   rl.prompt()
   let result: ArkVal = ArkVoid()
+  /* c8 ignore start -- Interrupting the REPL. */
   const rlSigintHandler = () => {
     process.removeAllListeners('SIGINT')
     process.kill(process.pid, 'SIGINT')
@@ -253,6 +256,7 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     process.removeListener('SIGINT', interpSigintHandler)
     ark.stop = true
   }
+  /* c8 ignore stop */
   rl.on('SIGINT', rlSigintHandler)
   for await (const line of rl) {
     try {
@@ -260,12 +264,14 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
       const exp = addReturnValues(compile({...args, relaxed: args.relaxed ?? true}, line, env))
       ark.inst = expToInst(exp)
       if (process.stdin.isTTY) {
+        /* c8 ignore next 2 */
         process.stdin.setRawMode(false)
       }
       process.addListener('SIGINT', interpSigintHandler)
       result = await runWithTraceback(ark)
       process.removeListener('SIGINT', interpSigintHandler)
       if (ark.stop) {
+        /* c8 ignore next 2 */
         console.log('interrupted!')
       }
       ({result, env} = extractReturnValues(ark, env, result))
@@ -276,13 +282,10 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
       if (process.env.DEBUG) {
         throw error
       }
-      if (error instanceof Error) {
-        console.error(error.message)
-      } else {
-        console.error(error)
-      }
+      console.error(error instanceof Error ? error.message : error)
     }
     if (process.stdin.isTTY) {
+      /* c8 ignore next 2 */
       process.stdin.setRawMode(true)
     }
     if (rlClosed) {
@@ -302,7 +305,7 @@ async function runCode(source: string, args: Args) {
   // Any otherwise uncaught exception is reported as an error.
   const ark = new ArkState()
   // Add command-line arguments.
-  const ursaArgv = argvList([prog ?? process.argv[1], ...args.argument])
+  const ursaArgv = argvList([prog, ...args.argument])
   globals.set('argv', ursaArgv)
   jsGlobals.set('argv', ursaArgv)
   // Run the program
@@ -350,6 +353,7 @@ async function interactCommand(args: Args) {
 async function buildRuntime(inputFile: string) {
   const bundle = await rollup({
     input: inputFile,
+    /* c8 ignore next */
     onwarn: () => {}, // Discard warnings from rollup
     plugins: [nodeResolve()],
   })
@@ -373,6 +377,7 @@ async function compileCommand(args: Args) {
   if (args.target === 'ark') {
     if (args.executable) {
       if (path.basename(process.argv[1]) === 'cli.ts') {
+        /* c8 ignore next 2 -- Only when run from the source code. */
         throw new Error('Cannot create executable from test-run.sh')
       }
       output += `#!/usr/bin/env -S ${process.argv0} --no-warnings ${process.argv[1]} --syntax=json run\n`

@@ -4,7 +4,7 @@
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkUndefined, ArkVoid, NativeStruct, ArkDir,
+  ArkVoid, NativeStruct, ArkDir,
   ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
 } from './data.js'
@@ -17,7 +17,7 @@ import {
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
   ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkTypeFn, ArkInstantiate, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkYield,
-  ArkGlobal, ArkLaunch, ArkAwait,
+  ArkLaunch, ArkAwait,
 } from './code.js'
 import {debug} from './util.js'
 
@@ -59,6 +59,7 @@ function typeToStr(ty: ArkType): string {
     // The type of a struct or a user-defined trait is lost.
     return 'Struct'
   }
+  /* c8 ignore next 3 */
   debug(ty)
   throw new Error('unknown type')
 }
@@ -88,8 +89,6 @@ export function valToJs(val: ArkVal | ArkExp) {
       return val.val
     } else if (val instanceof ArkLiteral) {
       return doValToJs(val.val)
-    } else if (val instanceof ArkGlobal) {
-      return val.name
     } else if (val instanceof ArkGenerator) {
       // A generator's types are those it yields and, if not Void, that it
       // is sent.
@@ -217,8 +216,6 @@ export function valToJs(val: ArkVal | ArkExp) {
     } else if (val instanceof ArkOperation) {
       // FIXME: Can we properly serialize a promise?
       return ['promise']
-    } else if (val === ArkUndefined()) {
-      return undefined
     }
     return val.toString()
   }

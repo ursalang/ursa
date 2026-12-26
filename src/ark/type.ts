@@ -235,6 +235,7 @@ export class ArkInstantiatedType {
     typeArguments: ArkType[],
   ) {
     if (typeArguments.length !== baseType.typeParameters.length) {
+      /* c8 ignore next 2 */
       throw new Error(`wrong number of type arguments for ${baseType.name}`)
     }
     this.typeArguments = new Map(

@@ -94,6 +94,7 @@ function typeToJs(ty: ArkType): string {
   if (ty instanceof ArkTraitType) {
     return 'ArkStructTraitType' // A user-defined trait.
   }
+  /* c8 ignore next 2 */
   throw new Error('unknown type (typeToJs)')
 }
 
@@ -306,6 +307,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (val instanceof ArkStringVal) {
         return `ArkString(${util.inspect(val.val)})`
       } else {
+        /* c8 ignore next 3 */
         debug(val)
         throw new Error('flat-to-js.valToJs: unknown ArkVal')
       }
@@ -371,11 +373,6 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
           '{\n',
           ...inst.vars.map((v) => `let ${jsMangle(v.name)} = ArkUndefined()\n`),
         ])
-      } else if (inst instanceof ArkBlockOpenInst) {
-        if (inGen()) {
-          return sourceNode(lowered() ? '' : '{\n')
-        }
-        return sourceNode([`let ${inst.matchingClose.id.description!}\n`, '{\n'])
       } else if (inst instanceof ArkAwaitInst) {
         return sourceNode(def(inst.id, `yield* ${ref(inst.argId)}`))
       } else if (inst instanceof ArkBreakInst) {
@@ -457,6 +454,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkLocalInst) {
         return sourceNode(def(inst.id, inGen() ? `$l[${inst.index}]` : jsMangle(inst.name)))
       } else {
+        /* c8 ignore next 4 */
         console.log('Invalid ArkInst:')
         debug(inst)
         throw new Error('invalid ArkInst')
@@ -531,6 +529,7 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
           prefix += '\n'
         }
       } else {
+        /* c8 ignore next 2 */
         prefix = '(unknown location)'
       }
       newError.message = `${prefix}\n${message}`
@@ -562,6 +561,7 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
         if (frame.line !== undefined) {
           trace.push(`line ${frame.line}\n    ${frame.sourceLine}, ${fnLocation}`)
         } else {
+          /* c8 ignore next 2 */
           trace.push('(uninstrumented stack frame)')
         }
       }

@@ -32,7 +32,7 @@ export class ArkVal {
   type: ArkType = ArkAnyType
 }
 
-export abstract class ArkAbstractStructBase extends ArkVal {
+abstract class ArkAbstractStructBase extends ArkVal {
   abstract getMethod(prop: string): ArkCallable | undefined
 
   abstract get(prop: string): ArkVal
@@ -288,34 +288,28 @@ export class ArkStringVal extends ArkConcreteVal<string> {
   }
 }
 
-class ConcreteInterned {
-  constructor() {
-    throw new Error('use ConcreteInterned.value, not constructor')
+// Concrete values are interned.
+const internedVals = new Map<unknown, WeakRef<ArkConcreteVal<unknown>>>()
+const internedRegistry = new FinalizationRegistry(
+  (key) => internedVals.delete(key),
+)
+
+function intern<T extends ArkConcreteVal<U>, U>(TConstructor: new (val: U) => T, rawVal: U): T {
+  let ref = internedVals.get(rawVal)
+  let val: T
+  if (ref === undefined || ref.deref() === undefined) {
+    val = new TConstructor(rawVal)
+    ref = new WeakRef(val)
+    internedVals.set(rawVal, ref)
+    internedRegistry.register(val, rawVal, val)
+  } else {
+    val = ref.deref()! as T
   }
-
-  private static intern: Map<unknown, WeakRef<ArkConcreteVal<unknown>>> = new Map()
-
-  private static registry: FinalizationRegistry<unknown> = new FinalizationRegistry(
-    (key) => this.intern.delete(key),
-  )
-
-  static value<T extends ArkConcreteVal<U>, U>(TConstructor: new (val: U) => T, rawVal: U): T {
-    let ref = ConcreteInterned.intern.get(rawVal)
-    let val: T
-    if (ref === undefined || ref.deref() === undefined) {
-      val = new TConstructor(rawVal)
-      ref = new WeakRef(val)
-      ConcreteInterned.intern.set(rawVal, ref)
-      ConcreteInterned.registry.register(val, rawVal, val)
-    } else {
-      val = ref.deref()! as T
-    }
-    return val
-  }
+  return val
 }
 
 export function ArkUndefined() {
-  return ConcreteInterned.value<ArkUndefinedVal, undefined>(ArkUndefinedVal, undefined)
+  return intern<ArkUndefinedVal, undefined>(ArkUndefinedVal, undefined)
 }
 // `void' has the same JavaScript value as ArkUndefined, so is not interned.
 const voidVal = new ArkVoidVal()
@@ -323,16 +317,16 @@ export function ArkVoid(): ArkVoidVal {
   return voidVal
 }
 function ArkJsNull() {
-  return ConcreteInterned.value<ArkJsNullVal, null>(ArkJsNullVal, null)
+  return intern<ArkJsNullVal, null>(ArkJsNullVal, null)
 }
 export function ArkBoolean(b: boolean) {
-  return ConcreteInterned.value<ArkBooleanVal, boolean>(ArkBooleanVal, b)
+  return intern<ArkBooleanVal, boolean>(ArkBooleanVal, b)
 }
 export function ArkNumber(n: number) {
-  return ConcreteInterned.value<ArkNumberVal, number>(ArkNumberVal, n)
+  return intern<ArkNumberVal, number>(ArkNumberVal, n)
 }
 export function ArkString(s: string) {
-  return ConcreteInterned.value<ArkStringVal, string>(ArkStringVal, s)
+  return intern<ArkStringVal, string>(ArkStringVal, s)
 }
 
 export class ArkOperation extends ArkVal {
@@ -578,7 +572,7 @@ export class NativeStruct extends ArkAbstractStructBase {
   }
 
   get(prop: string): ArkVal {
-    return fromJs((this.obj as {[key: string]: unknown})[prop], this.obj) ?? ArkUndefined()
+    return fromJs((this.obj as {[key: string]: unknown})[prop], this.obj)
   }
 
   set(prop: string, val: ArkVal) {

@@ -158,11 +158,8 @@ function symRefWithSource(env: Environment, name: string, source: Interval): Ark
   try {
     lval = symRef(env, name)
   } catch (error) {
-    // Give the error, such as an undefined symbol, a location.
-    if (error instanceof ArkCompilerError && error.source === undefined) {
-      throw new ArkCompilerError(error.message, source, {cause: error})
-    }
-    throw error
+    // The symbol is undefined; give the error a location.
+    throw new ArkCompilerError((error as Error).message, source, {cause: error})
   }
   lval.sourceLoc = source
   return lval
@@ -681,22 +678,21 @@ function declareImpl(
     }
     names.add(info.name)
     if (trait === undefined) {
-      if (!(structType instanceof ArkStructType)) {
-        continue
-      }
-      checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structType.name}`)
-      if (structType.methods.has(info.name) || structType.functions.has(info.name)) {
-        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structType.name}`, source))
+      // An impl for a built-in type is of a trait, so this one is for a struct.
+      const struct = structType as ArkStructType
+      checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${struct.name}`)
+      if (struct.methods.has(info.name) || struct.functions.has(info.name)) {
+        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(struct).toLowerCase()} ${struct.name}`, source))
       }
       if (!info.hasSelf) {
-        checkVariantClash(a, structType, info.name, source)
-        checkMethodClash(a, structType, info.name, source)
-        structType.functions.set(info.name, {type: info.fn.type, impl: implInfo})
+        checkVariantClash(a, struct, info.name, source)
+        checkMethodClash(a, struct, info.name, source)
+        struct.functions.set(info.name, {type: info.fn.type, impl: implInfo})
         continue
       }
-      checkMethodClash(a, structType, info.name, source)
-      structType.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
-      structType.methodImpls.set(info.name, implInfo)
+      checkMethodClash(a, struct, info.name, source)
+      struct.methods.set(info.name, new ArkMethodType(info.fn.type, info.node.children[0].children.length > 0))
+      struct.methodImpls.set(info.name, implInfo)
     } else if (!trait.methods.has(info.name) && !trait.functions.has(info.name)) {
       a.errors.push(new ArkCompilerError(`Method \`${info.name}' is not in trait ${trait.name}`, source))
     } else if (info.hasSelf !== trait.methods.has(info.name)) {
@@ -2105,10 +2101,6 @@ function badLvalue(node: ParserNode): ArkCompilerError {
 
 // The node passed to toLval is always a PostfixExp or PrimaryExp.
 semantics.addOperation<ArkLvalue>('toLval(a)', {
-  _terminal() {
-    this.args.a.errors.push(badLvalue(this))
-    return new ArkLvalue()
-  },
   _nonterminal() {
     this.args.a.errors.push(badLvalue(this))
     return new ArkLvalue()
@@ -2174,6 +2166,7 @@ export async function runWithTraceback(ark: ArkState): Promise<ArkVal> {
     if (e instanceof ArkRuntimeError) {
       throw new UrsaRuntimeError(e.ark, e.source!, e.message, {cause: e})
     }
+    /* c8 ignore next 2 -- An internal error. */
     throw e
   }
 }

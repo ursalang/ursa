@@ -505,9 +505,8 @@ class TypeChecker {
   }
 
   // Run `f`, which unifies types and returns whether it succeeded; if it
-  // fails, undo its changes to type variables.
+  // fails, undo its changes to type variables. Calls are not nested.
   tryUnifying(f: () => boolean): boolean {
-    const outerTrail = this.trail
     this.trail = []
     const ok = f()
     if (!ok) {
@@ -518,10 +517,8 @@ class TypeChecker {
         v.level = level
         v.bounds = bounds
       }
-    } else if (outerTrail !== undefined) {
-      outerTrail.push(...this.trail)
     }
-    this.trail = outerTrail
+    this.trail = undefined
     return ok
   }
 
@@ -612,11 +609,11 @@ class TypeChecker {
   // whose own bounds must imply it.
   satisfiesBound(ty_: ArkType, bound_: ArkType): boolean {
     const ty = prune(ty_)
+    if (isDynamic(ty)) {
+      return true
+    }
     const bound = prune(bound_)
     const trait = boundTrait(bound)!
-    if (isDynamic(ty) || trait === ArkStructTraitType) {
-      return true // Every type implements Struct.
-    }
     if (isBindable(ty)) {
       this.save(ty)
       ty.bounds = [...new Set([...ty.bounds, bound])]
@@ -2114,6 +2111,7 @@ class TypeChecker {
       this.given(this.facts, () => this.infer(exp.body, false))
       return loop.broken ? loop.type : ArkNonterminatingType
     }
+    /* c8 ignore next 2 -- All kinds of expression are dealt with above. */
     return exp.type
   }
 
@@ -2205,7 +2203,6 @@ class TypeChecker {
     }
     const within = (inner: Interval, outer: Interval) => inner.startIdx >= outer.startIdx
       && inner.endIdx <= outer.endIdx
-    const size = (interval: Interval) => interval.endIdx - interval.startIdx
     const reported = new Set<ArkExp>()
     const errorLocs = this.errors.map((e) => e.source).filter((l) => l !== undefined)
     for (const [i, {exp, kind}] of found.entries()) {
@@ -2214,10 +2211,9 @@ class TypeChecker {
       if (errorLocs.some((l) => within(l, loc))) {
         continue
       }
-      // Expressions are found children first, so an earlier expression
-      // with the same source location is an inner one.
-      const hasInner = found.some((other, j) => j !== i && within(other.exp.sourceLoc!, loc)
-        && (j < i || size(other.exp.sourceLoc!) < size(loc)))
+      // Expressions are found children first, so any inner expression is an
+      // earlier one.
+      const hasInner = found.slice(0, i).some((other) => within(other.exp.sourceLoc!, loc))
       // A variable's type, and the type of a `let` or sequence, which is that
       // of its body or last expression, come from elsewhere.
       const passedOn = exp instanceof ArkNamedLoc || exp instanceof ArkLet
