@@ -1,0 +1,11 @@
+Error: Line 2, col 5:
+  1 | let last = fn(l: List<Num>): Num {
+> 2 |     l.get(l.len())
+          ^~~~~~~~~~~~~~
+  3 | }
+
+get: no element at index 3
+
+Traceback (most recent call last)
+  line 4
+    print(last([1, 2, 3])), at top level

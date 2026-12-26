@@ -22,14 +22,8 @@ let read_graph = fn(filename: Str): Map {
                 break
             }
             let child = children_match.get(0)
-            if adjacency_list.get(node) == null {
-                adjacency_list.set(node, [])
-            }
-            adjacency_list.get(node).push(child)
-            if adjacency_list.get(child) == null {
-                adjacency_list.set(child, [])
-            }
-            adjacency_list.get(child).push(node)
+            adjacency_list.set(node, adjacency_list.get(node).unwrapOr([]).push(child))
+            adjacency_list.set(child, adjacency_list.get(child).unwrapOr([]).push(node))
         }
     }
     return adjacency_list
@@ -38,9 +32,8 @@ let read_graph = fn(filename: Str): Map {
 let clone_graph_without_edges = fn(graph: Map, edges: List): Map {
     let ret = {}
     for key in graph.keys() {
-        ret.set(key, [])
-        var is_empty = true
-        for val in graph.get(key).iter() {
+        let vals = []
+        for val in graph.get(key).unwrapOr([]).iter() {
             var should_add = true
             for edge in edges.iter() {
                 if (key == edge.get(0) and val == edge.get(1)) or (key == edge.get(1) and val == edge.get(0)) {
@@ -49,25 +42,24 @@ let clone_graph_without_edges = fn(graph: Map, edges: List): Map {
                 }
             }
             if should_add == true {
-                ret.get(key).push(val)
-                is_empty := false
+                vals.push(val)
             }
         }
-        if is_empty == true {
-            ret.delete(key)
+        if vals.len() > 0 {
+            ret.set(key, vals)
         }
     }
     return ret
 }
 
 let dfs = fn(node: List, graph: Map, visited: Map): Num {
-    if visited.get(node) == true {
+    if visited.has(node) {
         return 0
     }
     var new_nodes = 1
     visited.set(node, true)
-    for child in graph.get(node).iter() {
-        if visited.get(child) == null {
+    for child in graph.get(node).unwrapOr([]).iter() {
+        if not visited.has(child) {
             new_nodes := new_nodes + dfs(child, graph, visited)
         }
     }

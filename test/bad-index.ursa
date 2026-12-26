@@ -1,0 +1,4 @@
+let last = fn(l: List<Num>): Num {
+    l.get(l.len())
+}
+print(last([1, 2, 3]))

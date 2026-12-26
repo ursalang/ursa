@@ -1,12 +1,10 @@
 let mode = fn(l: List<Any>): Any {
   let m = {}
   for i in l.iter() {
-    let old = m.get(i)
-    let new = if old == null {1} else {old + 1}
-    m.set(i, new)
+    m.set(i, m.get(i).unwrapOr(0) + 1)
   }
   var max = 0
-  var mode = null
+  var mode = l.get(0)
   for i in m.iter() {
     if i.get(1) > max {
       max := i.get(1)

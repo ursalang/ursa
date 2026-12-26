@@ -18,12 +18,12 @@ let count = fn(d: Dir): Num {
   }
   n
 }
-print(count(root), count(sub), sub.get("missing") == null)
+print(count(root), count(sub), sub.get("missing").isNone())
 let tree = root.toMap()
 for name in tree.keys() {
-  match tree.get(name) {
+  match tree.get(name).unwrapOr(DirValue.File {contents = ""}) {
     File { contents } => print(name, "is a file containing", contents)
     Subdir { entries } => print(name, "is a directory containing a:", entries.has("a"))
   }
 }
-root.dir("foo").get("a")
+root.dir("foo").get("a").unwrapOr("")

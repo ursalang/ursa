@@ -245,9 +245,9 @@ testGroup('Generators', [
 
 testGroup('Generic types', [
   ['[1, 2].get(0) + 1', 2, ArkNumberTraitType],
-  ['{"a": 1}.get("a") + 1', 2, ArkNumberTraitType],
+  ['{"a": 1}.get("a").unwrapOr(0) + 1', 2, ArkNumberTraitType],
   ['let l = []; l.push("a"); l.get(0)', 'a', ArkStringTraitType],
-  ['let m = {}; m.set("a", 1); m.get("a") + 1', 2, ArkNumberTraitType],
+  ['let m = {}; m.set("a", 1); m.get("a").unwrapOr(0) + 1', 2, ArkNumberTraitType],
   ['let f = fn(l: List<Num>) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
   ['let first = fn<T>(l: List<T>): T {l.get(0)}; first([1]); first(["a"])', 'a', ArkStringTraitType],
   ['let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth(["a", "b"], 1)', 'b', ArkStringTraitType],
@@ -255,7 +255,7 @@ testGroup('Generic types', [
   ['"a b".split(" ").get(1)', 'b', ArkStringTraitType],
   ['var t = 0; for x in [1, 2].iter() { t := t + x }; t', 3, ArkNumberTraitType],
   ['var t = 0; for v in {"a": 1, "b": 2}.values() { t := t + v }; t', 3, ArkNumberTraitType],
-  ['let m = {"a": [1]}; m.get("a").push(2); m.get("a").len()', 2, ArkNumberTraitType],
+  ['let m = {"a": [1]}; m.get("a").unwrapOr([]).push(2); m.get("a").unwrapOr([]).len()', 2, ArkNumberTraitType],
 ])
 
 testRelaxedGroup('Generic types in relaxed mode', [
@@ -1578,7 +1578,7 @@ testGroup('Trait-typed values', [
   // Members, defaults and assignments.
   [`${shapes}struct Scene { var main: Shape; all: List<Shape> = [Square {side = 1}] }; let s = Scene {main = 1}; s.main := Square {side = 3}; s.all.push(Rect {w = 2; h = 2}); s.main.area() + total(s.all)`, 14, ArkNumberTraitType],
   [`${shapes}let f = fn(o: Option<Shape>) { match o { Some { value } => value.area(); None => 0 } }; f(Option.Some {value = Square {side = 2}}) + f(None)`, 4, ArkNumberTraitType],
-  [`${shapes}let f = fn(m: Map<Str, Shape>) { m.get("a").area() }; f({"a": Square {side = 4}, "b": 3})`, 16, ArkNumberTraitType],
+  [`${shapes}let f = fn(m: Map<Str, Shape>) { m.get("a").unwrapOr(Square {side = 1}).area() }; f({"a": Square {side = 4}, "b": 3})`, 16, ArkNumberTraitType],
   // A trait-typed value satisfies a bound, and may be compared.
   [`${shapes}let f = fn<T: Shape>(x: T) { x.area() }; let g = fn(s: Shape) { f(s) }; g(3)`, 3, ArkNumberTraitType],
   [`${shapes}let f = fn(a: Shape, b: Shape) { a == b }; let s = Square {side = 1}; [f(s, s), f(s, Square {side = 1}), f(1, 1)]`, [true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
@@ -2076,7 +2076,7 @@ testGroup('Evaluation order', [
   ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; f(1) < f(2); f(3) == f(4); l', [0, 1, 2, 3, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): List<Num> { f(n); [n] }; g(1).push(f(2)).push(f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): fn(a: Num, b: Num): Num { f(n); fn(a: Num, b: Num): Num { a } }; g(1)(f(2), f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [1, 2, 3]; l.pop() - l.pop()', 1, ArkNumberTraitType],
+  ['let l = [1, 2, 3]; l.pop().unwrapOr(0) - l.pop().unwrapOr(0)', 1, ArkNumberTraitType],
   ['var x = 1; x + { x := 5; x }', 6, ArkNumberTraitType],
   ['var x = 1; let f = fn() { x := 5; x }; x + f()', 6, ArkNumberTraitType],
 ])
@@ -2085,14 +2085,12 @@ testGroup('Built-in methods', [
   ['"abc".get(1)', 'b', ArkStringTraitType],
   ['"abc".len()', 3, ArkNumberTraitType],
   ['var l = [1, 2, 3]; l.pop(); l', [1, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['[1, 2, 3].pop()', 3, ArkNumberTraitType],
-  ['let l = [1, 2, 3]; let a = l.pop(); let b = l.pop(); [a, b, l.len()]', [3, 2, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [1]; l.pop(); l.pop()', null, ArkNumberTraitType],
-  ['[1, 2, 3].get(3)', null, ArkNumberTraitType],
-  ['[1, 2, 3].get(-1)', null, ArkNumberTraitType],
-  ['[1, 2, 3].get(0.5)', null, ArkNumberTraitType],
-  ['let l = [1]; l.set(2, 3); l.get(1)', null, ArkNumberTraitType],
-  ['[1, 2, 3].get(3) == null', true, ArkBooleanTraitType],
+  ['[1, 2, 3].pop().unwrapOr(0)', 3, ArkNumberTraitType],
+  ['let l = [1, 2, 3]; let a = l.pop().unwrapOr(0); let b = l.pop().unwrapOr(0); [a, b, l.len()]', [3, 2, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [1]; l.pop(); l.pop() is None', true, ArkBooleanTraitType],
+  ['let l = [1]; l.set(1, 3); l', [1, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let m = {"a": 1}; [m.get("a") is Some, m.get("b") is None]', [true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['let m = {"a": 1}; let v = m.get("a"); if v is Some { v.value + 1 } else { 0 }', 2, ArkNumberTraitType],
   ['[1, 2, 3, 4].slice(1, 3)', [2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['[3, 1, 2].sorted()', [1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['["a", "b"].join("-")', 'a-b', ArkStringTraitType],

@@ -11,10 +11,8 @@ let words = text.split("\n")
 let anagrams = {}
 for word in words.iter() {
     let sorted = word.split("").sorted().join("")
-    if anagrams.get(sorted) == null {
-        anagrams.set(sorted, [])
-    }
-    anagrams.get(sorted).push(word)
+    let found = anagrams.get(sorted).unwrapOr([])
+    anagrams.set(sorted, found.push(word))
 }
 
 var most_anagrams = 0

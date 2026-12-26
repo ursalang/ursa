@@ -51,6 +51,7 @@ import {
   ["Test error on duplicate identifiers in 'let'", 'test/duplicate-let'],
   ["Test error on 'yield' outside generator", 'test/bad-yield'],
   ['Test errors on bad argument types', 'test/bad-argument-types'],
+  ['Test error on bad list index', 'test/bad-index'],
 
   // Rosetta code examples
   ['Accumulator factory', 'rosettacode/Accumulator factory'],
