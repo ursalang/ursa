@@ -552,7 +552,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
       ))
       return ArkInsts.chain(...insts, new ArkStructDeclInst(
         exp.sourceLoc,
-        exp.structType.name!,
+        exp.structType.name,
         [...exp.structType.members.keys()],
         defaultIds,
       ))
@@ -574,7 +574,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
           defaultIds,
         ])
       }
-      return ArkInsts.chain(...insts, new ArkEnumDeclInst(exp.sourceLoc, exp.enumType.name!, variants))
+      return ArkInsts.chain(...insts, new ArkEnumDeclInst(exp.sourceLoc, exp.enumType.name, variants))
     } else if (exp instanceof ArkIsVariant) {
       const valInsts = doExpToInsts(exp.exp, innerLoop, innerFn)
       return ArkInsts.chain(valInsts, new ArkIsVariantInst(exp.sourceLoc, valInsts.id, exp.variant))

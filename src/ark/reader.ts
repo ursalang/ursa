@@ -10,7 +10,7 @@ import {
 } from './util.js'
 import {
   globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, type ArkStruct, ArkUndefined,
-  globalTypes,
+  globalTypes, ArkStructTraitType,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {
@@ -38,6 +38,10 @@ export function checkParamList(params: string[], source?: Interval): string[] {
 }
 
 function getType(name: string): ArkType {
+  // The type of values whose static type is not recorded in Ark code.
+  if (name === 'Struct') {
+    return ArkStructTraitType
+  }
   const ty = globalTypes.get(name)
   if (ty === undefined) {
     throw new ArkCompilerError(`Unknown type ${name}`)

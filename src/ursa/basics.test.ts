@@ -266,7 +266,7 @@ testGroup('Trait bounds', [
   ['let f = fn<T: List>(l: T) {l.len()}; f([1]) + f(["a", "b"])', 3, ArkNumberTraitType],
   ['let f = fn<T: List<Num>>(l: T) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
   ['let f = fn<T, L: List<T>>(l: L): T {l.get(0)}; f([1]); f(["a"])', 'a', ArkStringTraitType],
-  ['let f = fn<T: Struct>(x: T, y: T) {x == y}; f(1, 1)', true, ArkBooleanTraitType],
+  ['let f = fn<T>(x: T, y: T) {x == y}; f(1, 1)', true, ArkBooleanTraitType],
 ])
 
 test('Argument does not implement trait bound', (t) => {
@@ -566,14 +566,6 @@ testRelaxedGroup('Lists in relaxed mode', [
   ['let x = []; x == x', true, ArkBooleanTraitType],
 ])
 
-// A record type: the type of an anonymous struct.
-function recordType(members: [string, ArkType][]): ArkStructType {
-  return new ArkStructType(
-    undefined,
-    new Map(members.map(([name, ty]) => [name, new ArkMemberType(ty)])),
-  )
-}
-
 // Test that compiling `source` gives the error `message`, in both strict
 // and relaxed mode, or only in strict mode if `strictOnly` is true.
 function testCompileError(title: string, source: string, message: string, strictOnly = false) {
@@ -609,18 +601,6 @@ Line 1, col 19:
 
 Cannot infer the type of the object whose method \`add' is called`, true)
 
-testGroup('Anonymous structs', [
-  ['Struct {;}', {}, recordType([])],
-  ['let x = {;}; x == x', true, ArkBooleanTraitType],
-  ['Struct {a = 1; b = 2; c=3}', {a: 1, b: 2, c: 3}, recordType([['a', ArkNumberTraitType], ['b', ArkNumberTraitType], ['c', ArkNumberTraitType]])],
-  ['Struct {a = 1; b = "x"}', {a: 1, b: 'x'}, recordType([['a', ArkNumberTraitType], ['b', ArkStringTraitType]])],
-  ['Struct {a = 1; b = "x"}.b', 'x', ArkStringTraitType],
-  ['let s = Struct {a = 1}; s == s', true, ArkBooleanTraitType],
-  ['let r = if true { Struct {a = 1; b = "x"} } else { Struct {b = "y"; a = 2} }; r.a', 1, ArkNumberTraitType],
-])
-
-// The type of an object whose property is used is never inferred to be a
-// record type.
 testCompileError('Property of an object of unknown type', 'let f = fn(r) { r.a }; f(3)', `\
 Line 1, col 17:
 > 1 | let f = fn(r) { r.a }; f(3)
@@ -662,44 +642,23 @@ Line 1, col 59:
 
 Cannot infer the type of the object whose property \`a' is used: give its type, which could be A or B`, true)
 
-testRelaxedGroup('Anonymous structs in relaxed mode', [
-  ['let f = fn(r) { r.a }; f(Struct {a = 3})', 3, ArkAnyType],
+testRelaxedGroup('Property of an object of unknown type in relaxed mode', [
+  ['struct P { a: Num }; struct Q { a: Num }; let f = fn(r) { r.a }; f(P {a = 3})', 3, ArkAnyType],
 ])
 
-testCompileError('Anonymous structs with different members', 'let r = if true { Struct {a = 1} } else { Struct {b = 2} }; r', `\
-Line 1, col 9:
-> 1 | let r = if true { Struct {a = 1} } else { Struct {b = 2} }; r
-              ^~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Branches of \`if' have different types: {a: Num} and {b: Num}`)
-
-testCompileError('Anonymous structs with different member types', 'let r = if true { Struct {a = 1} } else { Struct {a = "x"} }; r', `\
-Line 1, col 9:
-> 1 | let r = if true { Struct {a = 1} } else { Struct {a = "x"} }; r
-              ^~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Branches of \`if' have different types: {a: Num} and {a: Str}`)
-
-testCompileError('Struct assign invalid property', 'let o = Struct {a = 1; b = 2}; o.c := "abc"', `\
-Line 1, col 32:
-> 1 | let o = Struct {a = 1; b = 2}; o.c := "abc"
-                                     ^~~
+testCompileError('Struct assign invalid property', 'struct P { var a: Num }; let o = P {a = 1}; o.c := "abc"', `\
+Line 1, col 45:
+> 1 | struct P { var a: Num }; let o = P {a = 1}; o.c := "abc"
+                                                  ^~~
 
 Invalid property \`c'`)
 
-testCompileError('Anonymous struct members are not var', 'let o = Struct {a = 1; b = 2}; o.b := 3', `\
-Line 1, col 32:
-> 1 | let o = Struct {a = 1; b = 2}; o.b := 3
-                                     ^~~
+testCompileError('There are no anonymous structs', 'let s = Struct {a = 1}; s', `\
+Line 1, col 9:
+> 1 | let s = Struct {a = 1}; s
+              ^~~~~~
 
-Cannot assign to non-'var' member \`b'`)
-
-testCompileError('A declared struct is not an anonymous struct', 'struct P { a: Num }; let f = fn(p: P) { p }; f(Struct {a = 1})', `\
-Line 1, col 48:
-> 1 | struct P { a: Num }; let f = fn(p: P) { p }; f(Struct {a = 1})
-                                                     ^~~~~~~~~~~~~~
-
-Expecting P found {a: Num}`)
+Bad type \`Struct'`)
 
 testGroup('Structs', [
   ['struct Point { x: Num; y: Num }; let p = Point {x = 3; y = 4}; p.x + p.y', 7, ArkNumberTraitType],
@@ -1096,7 +1055,7 @@ testGroup('Associated functions', [
   // An associated function is a value.
   [`${newP}let f = P.new; f(2).x`, 2, ArkNumberTraitType],
   // A variable may have the same name as a struct.
-  [`${newP}let P = Struct {y = 1}; P.x() + P.y`, 43, ArkNumberTraitType],
+  [`${newP}struct Q { y: Num }; let P = Q {y = 1}; P.x() + P.y`, 43, ArkNumberTraitType],
   // The type arguments of a generic struct are inferred.
   ['struct S<T> { l: List<T> = [] }; impl<T> S<T> { new: fn(): Self { S {} }; of: fn(x: T): S<T> { let s = S.new(); s.l.push(x); s } }; let s = S.new(); s.l.push(1); s.l.get(0) + S.of("a").l.get(0).len()', 2, ArkNumberTraitType],
   // Enums and generators.
@@ -1518,7 +1477,7 @@ Line 1, col 42:
 > 1 | trait A { a: fn(self): Num }; impl A for Struct { a: fn(self) { 1 } }
                                                ^~~~~~
 
-Only structs, enums and some built-in types may have impls, not Struct`)
+Bad type \`Struct'`)
 
 testCompileError('Impl for an instance of a built-in type', 'trait A { a: fn(self): Num }; impl A for List<Num> { a: fn(self) { 1 } }', `\
 Line 1, col 42:

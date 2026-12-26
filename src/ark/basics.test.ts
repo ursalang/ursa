@@ -115,13 +115,7 @@ test('Invalid struct forms', (t) => {
   t.throws(() => compile(['impl', 'P']))
 })
 
-test('Declared structs are nominal; anonymous structs are structural', (t) => {
+test('Structs are nominal', (t) => {
   const members = () => new Map([['a', new ArkMemberType(ArkNumberTraitType)]])
   t.false(typeEquals(new ArkStructType('P', members()), new ArkStructType('P', members()), undefined))
-  t.true(typeEquals(new ArkStructType(undefined, members()), new ArkStructType(undefined, members()), undefined))
-  t.false(typeEquals(
-    new ArkStructType(undefined, members()),
-    new ArkStructType(undefined, new Map([['b', new ArkMemberType(ArkNumberTraitType)]])),
-    undefined,
-  ))
 })

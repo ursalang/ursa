@@ -441,7 +441,7 @@ export class ArkEnumDescriptor extends ArkStructDescriptor {
   }
 }
 
-// The descriptor shared by all anonymous `Struct {…}` values.
+// The descriptor shared by struct values that have no declared struct.
 export const ArkAnonymousStruct = new ArkStructDescriptor('Struct', [])
 
 export class ArkStruct extends ArkStructBase {
@@ -1128,7 +1128,6 @@ export const globalTypes = new Map<string, ArkType>([
   ['Num', ArkNumberTraitType],
   ['Str', ArkStringTraitType],
 
-  ['Struct', ArkStructTraitType],
   ['Eq', ArkEqTraitType],
   ['List', ArkListTraitType],
   ['Map', ArkMapTraitType],

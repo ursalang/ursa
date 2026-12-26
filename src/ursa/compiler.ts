@@ -348,11 +348,6 @@ type DeclInfo = {
   methods: MethodInfo[]
 }
 
-// The name of a struct type, for error messages.
-function structName(ty: ArkStructType | ArkTraitType): string {
-  return ty.name ?? 'Struct'
-}
-
 // The kind of a struct type, for error messages.
 function structKind(ty: ArkStructType | ArkTraitType): string {
   if (ty instanceof ArkTraitType) {
@@ -470,7 +465,7 @@ function declareTrait(a: ParserArgs, decl: ParserNode, trait: ArkTraitType) {
 function checkMethodClash(a: ParserArgs, structType: ArkStructType | ArkTraitType, name: string, source: Interval, trait?: ArkTraitType) {
   const traits = [...implsFor(structType, a.builtinImpls).keys()].filter((t) => t !== trait && t.getMethod(name) !== undefined)
   if ((trait !== undefined && structType.methods.has(name)) || traits.length > 0) {
-    a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already has a method \`${name}'`, source))
+    a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structType.name} already has a method \`${name}'`, source))
   }
 }
 
@@ -499,15 +494,15 @@ function declareImpl(
   // An impl for a built-in type is for the whole program.
   if (isBuiltin) {
     if (forClause.children.length === 0) {
-      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structName(structType)} must be of a trait`, structNode.source))
+      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structType.name} must be of a trait`, structNode.source))
       return
     }
     if (!a.atTop) {
-      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structName(structType)} must be at the top level of the program`, structNode.source))
+      a.errors.push(new ArkCompilerError(`An impl for the built-in type ${structType.name} must be at the top level of the program`, structNode.source))
       return
     }
   } else if (!blockStructs.has(structType as ArkStructType)) {
-    a.errors.push(new ArkCompilerError(`An impl for ${structName(structType)} must be in the same block as its declaration`, structNode.source))
+    a.errors.push(new ArkCompilerError(`An impl for ${structType.name} must be in the same block as its declaration`, structNode.source))
     return
   }
   // The impl's type parameters stand for the struct's: `impl<T> Box<T>`.
@@ -525,8 +520,8 @@ function declareImpl(
     const params = structType.typeParameters.map((p) => p.name!).join(', ')
     a.errors.push(new ArkCompilerError(
       structType.typeParameters.length === 0
-        ? `${structKind(structType)} ${structName(structType)} is not generic`
-        : `An impl for ${structName(structType)} must be for all its instances, as in impl<${params}> ${structName(structType)}<${params}>`,
+        ? `${structKind(structType)} ${structType.name} is not generic`
+        : `An impl for ${structType.name} must be for all its instances, as in impl<${params}> ${structType.name}<${params}>`,
       structNode.source,
     ))
     return
@@ -574,13 +569,13 @@ function declareImpl(
       if (!(structType instanceof ArkStructType)) {
         continue
       }
-      checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structName(structType)}`)
+      checkNotEquality(a, info.node.children[1], `implement Eq instead, as in impl Eq for ${structType.name}`)
       if (structType.methods.has(info.name) || structType.functions.has(info.name)) {
-        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structName(structType)}`, source))
+        a.errors.push(new ArkCompilerError(`Duplicate method \`${info.name}' for ${structKind(structType).toLowerCase()} ${structType.name}`, source))
       }
       if (!info.hasSelf) {
         if (structType instanceof ArkEnumType && structType.variants.has(info.name)) {
-          a.errors.push(new ArkCompilerError(`Enum ${structName(structType)} already has a variant \`${info.name}'`, source))
+          a.errors.push(new ArkCompilerError(`Enum ${structType.name} already has a variant \`${info.name}'`, source))
         }
         structType.functions.set(info.name, {type: info.fn.type, impl: implInfo})
         continue
@@ -595,7 +590,7 @@ function declareImpl(
   if (trait !== undefined) {
     const impls = implsFor(structType, a.builtinImpls)
     if (impls.has(trait) || (structType instanceof ArkTraitType && structType.superTraits.has(trait))) {
-      a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structName(structType)} already implements ${trait.name}`, target.source))
+      a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structType.name} already implements ${trait.name}`, target.source))
     }
     for (const name of trait.methods.keys()) {
       checkMethodClash(a, structType, name, target.source, trait)
@@ -630,7 +625,7 @@ function checkTraitImpls(a: ParserArgs, impls: ParserNode[]) {
     }
     for (const superTrait of trait.superTraits) {
       if (isImplementable(superTrait) && !implsFor(structType, a.builtinImpls).has(superTrait)) {
-        a.errors.push(new ArkCompilerError(`Implementing ${trait.name} for ${structName(structType)} requires an impl of ${superTrait.name}`, impl.source))
+        a.errors.push(new ArkCompilerError(`Implementing ${trait.name} for ${structType.name} requires an impl of ${superTrait.name}`, impl.source))
       }
     }
   }
@@ -747,7 +742,7 @@ function compileTraitDecl(a: ParserArgs, decl: ParserNode): LetBinding {
 
 // A reference to the descriptor of a struct or trait.
 function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: Interval): ArkExp {
-  const name = structName(ty)
+  const name = ty.name
   try {
     return symRefWithSource(a.env, descriptorName(name), source)
   } catch {
@@ -1033,7 +1028,7 @@ function bareVariant(
   for (const ty of new Set((a.types ?? globalTypes).values())) {
     if (ty instanceof ArkEnumType && ty.variants.has(name)) {
       try {
-        candidates.set(ty, symRefWithSource(a.env, descriptorName(ty.name!), source))
+        candidates.set(ty, symRefWithSource(a.env, descriptorName(ty.name), source))
       } catch {
         // The enum is declared later in its block.
       }
@@ -1140,7 +1135,7 @@ function associatedFnRef(
   if (structType instanceof ArkEnumType || isVariable(a, typeName)) {
     return undefined
   }
-  a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
+  a.errors.push(new ArkCompilerError(`Struct ${structType.name} has no function \`${name}'`, property.source))
   return new ArkLiteral(ArkVoid())
 }
 
@@ -1171,7 +1166,7 @@ function compileTypeMember(
   if (structType instanceof ArkEnumType) {
     return enumVariantRef(a, exp, structType, property, ty)
   }
-  a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
+  a.errors.push(new ArkCompilerError(`Struct ${structType.name} has no function \`${name}'`, property.source))
   return new ArkLiteral(ArkVoid())
 }
 
@@ -1406,9 +1401,6 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       }
     }
     const compiledType = type.toType(a)
-    if (compiledType === ArkStructTraitType) {
-      return new ArkStructLiteral(undefined, inits, undefined, this.source)
-    }
     const structType = compiledType instanceof ArkInstantiatedType
       ? compiledType.baseType
       : compiledType
