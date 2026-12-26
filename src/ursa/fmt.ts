@@ -13,7 +13,7 @@ import tmp from 'tmp'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 // The commit of tree-sitter-ursa that Topiary uses.
-const grammarRev = '39d3cfdf76148ab1dd2f9776b01f82fc3a77437a'
+const grammarRev = '39196e31101420a2eb4ddaf3992866c11b792a22'
 
 // Topiary compiles the grammar into its cache the first time it is used,
 // writing the compiled grammar in place. Another Topiary process that starts
