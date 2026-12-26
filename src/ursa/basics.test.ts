@@ -331,14 +331,14 @@ test('Inferred generic types', (t) => {
   t.is(typeName(compile('{"a": 1}').type), 'Map<Str, Num>')
   t.is(typeName(compile('[1, "a"]', undefined, undefined, relaxed).type), 'List<Any>')
   t.is(typeName(compile('{"a": 1, 3: 4}', undefined, undefined, relaxed).type), 'Map<Any, Num>')
-  t.is(typeName(compile('let f = fn(l) {l.push(1)}; f').type), 'fn (List<Num>): List<Num>')
-  t.is(typeName(compile('let f = fn(l: List) {l.get(0) + 1}; f').type), 'fn (List<Num>): Num')
-  t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f', undefined, undefined, relaxed).type), 'fn (Any): List<Any>')
+  t.is(typeName(compile('let f = fn(l) {l.push(1)}; f').type), 'fn(l: List<Num>): List<Num>')
+  t.is(typeName(compile('let f = fn(l: List) {l.get(0) + 1}; f').type), 'fn(l: List<Num>): Num')
+  t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f', undefined, undefined, relaxed).type), 'fn(x: Any): List<Any>')
 })
 
 test('Type parameters in function types', (t) => {
-  t.is(typeName(compile('let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth').type), 'fn<T> (List<T>, Num): T')
-  t.is(typeName(compile('fn<T, U>(x: T, y: U): T {x}').type), 'fn<T, U> (T, U): T')
+  t.is(typeName(compile('let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth').type), 'fn<T>(l: List<T>, i: Num): T')
+  t.is(typeName(compile('fn<T, U>(x: T, y: U): T {x}').type), 'fn<T, U>(x: T, y: U): T')
 })
 
 test('Bad type', (t) => {
@@ -493,9 +493,9 @@ Num does not take type arguments`)
 })
 
 test('Inferred function types', (t) => {
-  t.is(typeName(compile('let sub = fn(a, b) {a - b}; sub').type), 'fn (Num, Num): Num')
-  t.is(typeName(compile('let f = fn(x) {x(3) + 1}; f').type), 'fn (fn (Num): Num): Num')
-  t.is(typeName(compile('fn(x) {if x {"a"} else {"b"}}').type), 'fn (Bool): Str')
+  t.is(typeName(compile('let sub = fn(a, b) {a - b}; sub').type), 'fn(a: Num, b: Num): Num')
+  t.is(typeName(compile('let f = fn(x) {x(3) + 1}; f').type), 'fn(x: fn(arg0: Num): Num): Num')
+  t.is(typeName(compile('fn(x) {if x {"a"} else {"b"}}').type), 'fn(x: Bool): Str')
 })
 
 test('Type error in unannotated function call', (t) => {
@@ -970,7 +970,7 @@ Line 1, col 80:
 > 1 | trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self, n: Num) { 1 } }
                                                                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Method \`area' should have type fn (Sq): Num, as in trait Shape, but has type fn (Sq, Num): Num`)
+Method \`area' should have type fn(self: Sq): Num, as in trait Shape, but has type fn(self: Sq, n: Num): Num`)
 
 testCompileError('Impl of a trait without its super-trait', 'trait Eq2 { eq: fn(self, o: Self): Bool }; trait Ord2: Eq2 { lt: fn(self, o: Self): Bool }; struct N { n: Num }; impl Ord2 for N { lt: fn(self, o) { self.n < o.n } }', `\
 Line 1, col 114:
@@ -1377,14 +1377,14 @@ Line 1, col 106:
 > 1 | trait A { a: fn(self): Num }; trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn<T: A>(self, x: T): Num { x.a() } }
                                                                                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Method \`f' should have type fn<T> (P, T): Num, as in trait F, but has type fn<T: A> (P, T): Num`)
+Method \`f' should have type fn<T>(self: P, x: T): Num, as in trait F, but has type fn<T: A>(self: P, x: T): Num`)
 
 testCompileError('Generic method with too few type parameters for its trait', 'trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn(self, x: Num): Num { x } }', `\
 Line 1, col 76:
 > 1 | trait F { f: fn<T>(self, x: T): Num }; struct P { x: Num }; impl F for P { f: fn(self, x: Num): Num { x } }
                                                                                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Method \`f' should have type fn<T> (P, T): Num, as in trait F, but has type fn (P, Num): Num`)
+Method \`f' should have type fn<T>(self: P, x: T): Num, as in trait F, but has type fn(self: P, x: Num): Num`)
 
 testCompileError('Argument that does not satisfy a bound of a generic method', 'trait A { a: fn(self): Num }; struct P { x: Num }; impl P { f: fn<T: A>(self, t: T): Num { t.a() } }; P {x = 1}.f("a")', `\
 Line 1, col 115:
@@ -1753,7 +1753,7 @@ Line 1, col 55:
 > 1 | trait C { f: fn(): Num }; struct A {}; impl C for A { f: fn(): Str { "" } }
                                                             ^~~~~~~~~~~~~~~~~~~
 
-Method \`f' should have type fn (): Num, as in trait C, but has type fn (): Str`)
+Method \`f' should have type fn(): Num, as in trait C, but has type fn(): Str`)
 
 testCompileError('Missing trait function', 'trait C { f: fn(): Num }; struct A {}; impl C for A { }', `\
 Line 1, col 40:
@@ -2649,7 +2649,7 @@ Line 1, col 36:
 > 1 | let g = fn(h: Fn): Any { h(1) }; g(3)
                                          ^
 
-Expecting fn (...): Any found Num`)
+Expecting fn(...): Any found Num`)
 
 testCompileError('Property whose inferred type is wrong', 'struct S { g: Num }; let h = fn(a, b: Str): Str { b }; let f = fn(x) { h(x, x.g) }', `\
 Line 1, col 77:

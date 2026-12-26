@@ -291,7 +291,7 @@ export function typeName(ty_: ArkType): string {
   } else if (ty instanceof ArkFnType) {
     const types = []
     for (const t of ty.params ?? []) {
-      types.push(typeName(t.type))
+      types.push(`${t.name}: ${typeName(t.type)}`)
     }
     const params = ty.params === undefined ? '...' : types.join(', ')
     const typeParams = ty.typeParameters.length === 0
@@ -300,7 +300,7 @@ export function typeName(ty_: ArkType): string {
         const bounds = p.bounds.length === 0 ? '' : `: ${p.bounds.map(typeName).join(' + ')}`
         return `${typeName(p)}${bounds}`
       }).join(', ')}>`
-    return `fn${typeParams} (${params}): ${typeName(ty.returnType)}`
+    return `fn${typeParams}(${params}): ${typeName(ty.returnType)}`
   } else { // ArkInstantiatedType
     const args = [...ty.typeArguments.values()].map(typeName)
     return `${ty.baseType.name}<${args.join(', ')}>`
