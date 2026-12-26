@@ -991,6 +991,55 @@ testGroup('Type parameters in the bodies of generic functions', [
   ['let g = gen<T>(x: T): Step<T, T> { var y = x; loop { y := yield y } }; match g("a") { Yielded { next } => match next("b") { Yielded { value } => value; Done => "" }; Done => "" }', 'b', ArkStringTraitType],
 ])
 
+testGroup('Mutually recursive generic functions', [
+  // Each function uses the other with different type arguments.
+  ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} } and let b = fn<U>(y: U, n: Num): U { if n == 0 {y} else {a(y, n - 1)} }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
+  ['let a = fn<T>(x: T, n: Num): Num { if n == 0 {0} else {b([x], n - 1) + 1} } and let b = fn<T>(x: T, n: Num): Num { if n == 0 {0} else {a("a", n - 1) + a(true, n - 1)} }; a(1, 3)', 3, ArkNumberTraitType],
+  // One is not generic.
+  ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(n - 1); x} } and let b = fn(n: Num): Num { a(n, 0) + a("a", 0).len() }; b(1) + a("a", 1).len()', 3, ArkNumberTraitType],
+  // The result type of one is inferred, whichever comes first.
+  ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} } and let b = fn<T>(x: T, n: Num) { a(x, n) }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
+  ['let b = fn<T>(x: T, n: Num) { a(x, n) } and let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
+  // Neither result type is declared, but they don't involve the type parameters.
+  ['let a = fn<T>(x: T, n: Num) { if n == 0 {0} else {b([x], n - 1) + 1} } and let b = fn<T>(x: T, n: Num) { if n == 0 {0} else {a(x, n - 1) + a("a", n - 1)} }; a(1, 3)', 3, ArkNumberTraitType],
+  // Within a generic function, whose type parameter they use.
+  ['let f = fn<T>(x: T): T { let a = fn<U>(u: U, t: T, n: Num): T { if n == 0 {t} else {b(u, t, n - 1)} } and let b = fn<U>(u: U, t: T, n: Num): T { if n == 0 {t} else {a([u], t, n - 1)} }; a(1, x, 3) }; f("a").len() + f(2)', 3, ArkNumberTraitType],
+])
+
+testCompileError('Mutually recursive generic function used at the wrong type', 'let a = fn<T>(x: T): T { b(x) } and let b = fn<U>(y: U): U { a(1) }', `\
+Line 1, col 45:
+> 1 | let a = fn<T>(x: T): T { b(x) } and let b = fn<U>(y: U): U { a(1) }
+                                                  ^~~~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Mutually recursive generic function whose argument does not satisfy a bound', 'let a = fn<T: Num>(x: T): Num { b(x) } and let b = fn<U>(y: U): Num { a(y) }', `\
+Line 1, col 73:
+> 1 | let a = fn<T: Num>(x: T): Num { b(x) } and let b = fn<U>(y: U): Num { a(y) }
+                                                                              ^
+
+U does not implement Num, the bound of T`)
+
+testCompileError('Mutually recursive generic functions without return types', 'let a = fn<T>(x: T, n: Num) { if n == 0 { x } else {b(x, n - 1)} } and let b = fn<U>(y: U, n: Num) { if n == 0 { y } else {a(y, n - 1)} }', `\
+Line 1, col 53:
+> 1 | let a = fn<T>(x: T, n: Num) { if n == 0 { x } else {b(x, n - 1)} } and let b = fn<U>(y: U, n: Num) { if n == 0 { y } else {a(y, n - 1)} }
+                                                          ^
+
+Cannot infer the type of \`b' for its use here: declare the types of its parameters and its return type
+
+Line 1, col 80:
+> 1 | let a = fn<T>(x: T, n: Num) { if n == 0 { x } else {b(x, n - 1)} } and let b = fn<U>(y: U, n: Num) { if n == 0 { y } else {a(y, n - 1)} }
+                                                                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Mutually recursive generic function used before its return type is known', 'let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { a(y); y }', `\
+Line 1, col 23:
+> 1 | let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { a(y); y }
+                            ^
+
+Cannot infer the type of \`b' for its use here: declare the types of its parameters and its return type`)
+
 testCompileError('Method of an unbounded type parameter', 'fn<T>(x: T): Num { x + 1 }', `\
 Line 1, col 20:
 > 1 | fn<T>(x: T): Num { x + 1 }
@@ -1641,6 +1690,7 @@ testGroup('Associated functions of type parameters', [
   // One generic function may call another, or itself.
   [`${defaults}${make}let two = fn<U: Default>(): List<U> { [make(), make()] }; two().get(0) + 1`, 8, ArkNumberTraitType],
   [`${defaults}let rep = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { rep(n - 1).push(T.default()) } }; rep(3).get(2) + 1`, 8, ArkNumberTraitType],
+  [`${defaults}let a = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { b(n - 1).push(T.default()) } } and let b = fn<U: Default>(n: Num): List<U> { if n == 0 { [] } else { a(n - 1).push(U.default()) } }; [a(3).get(2) + 1, b(2).get(1) + "a".len()]`, [8, 8], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // A generic function may be used as a value.
   [`${defaults}${make}let two = fn(f: fn(): P) { f().x + f().x }; two(make)`, 6, ArkNumberTraitType],
   [`${defaults}fn<T: Default>(x: T): T { T.default() }(4)`, 7, ArkNumberTraitType],

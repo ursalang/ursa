@@ -58,7 +58,7 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
+  ArkAnd, ArkAwait, type ArkBoundVar, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
   ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn, type ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
@@ -423,6 +423,11 @@ class TypeChecker {
   // Generalized variables of let-bound locations.
   schemes = new Map<Location, Set<ArkTypeVar>>()
 
+  // For the generic functions bound by the `let's being checked, the type
+  // variables that were unbound in their types when they were used by other
+  // functions in the same `let', with the location of the first such use.
+  earlyUses = new Map<Location, Map<ArkTypeVar, Interval | undefined>>()
+
   // The result type of each loop, and whether it has any `break`s.
   loops = new Map<ArkLoop, {type: ArkType, broken: boolean}>()
 
@@ -724,6 +729,58 @@ class TypeChecker {
     // it unifies with any instance of the type.
     return (t1 instanceof ArkInstantiatedType && t1.baseType === t2)
       || (t2 instanceof ArkInstantiatedType && t2.baseType === t1)
+  }
+
+  // Whether nothing in a function's type is to be inferred.
+  isDeclared(ty: ArkType): boolean {
+    let declared = true
+    forEachTypeVar(ty, (v) => {
+      declared &&= isRigid(v)
+    })
+    return declared
+  }
+
+  // The type of a use of a variable, given its generalized variables.
+  useLocation(exp: ArkNamedLoc, scheme: Set<ArkTypeVar>, fresh?: Map<ArkTypeVar, ArkType>): ArkType {
+    const uses = this.earlyUses.get(exp.location)
+    if (uses !== undefined) {
+      forEachTypeVar(exp.location.type, (v) => {
+        if (isBindable(v) && !uses.has(v)) {
+          uses.set(v, exp.sourceLoc)
+        }
+      })
+    }
+    return this.instantiate(exp.location.type, scheme, fresh)
+  }
+
+  // Check the uses of generic functions by the others in the same `let' that
+  // were made before the functions' types were fully known. The parts then
+  // unknown are the same in every use, so they cannot involve the function's
+  // type parameters, which differ. If there are errors in the `let', such a
+  // part that involves another function's type parameters may be the cause.
+  checkEarlyUses(boundVars: ArkBoundVar[], typeParams: Set<ArkTypeVar>, outerErrors: number) {
+    const errors: ArkCompilerError[] = []
+    for (const {location, init} of boundVars) {
+      const uses = this.earlyUses.get(location)
+      if (uses === undefined) {
+        continue
+      }
+      this.earlyUses.delete(location)
+      const params = this.errors.length > outerErrors
+        ? typeParams
+        : new Set(innerFn(init)!.type.typeParameters)
+      const use = [...uses].find(([v]) => {
+        let found = false
+        forEachTypeVar(v, (p) => {
+          found ||= params.has(p)
+        })
+        return found
+      })
+      if (use !== undefined) {
+        errors.push(new ArkCompilerError(`Cannot infer the type of \`${location.name}' for its use here: declare the types of its parameters and its return type`, use[1]))
+      }
+    }
+    this.errors.splice(outerErrors, 0, ...errors)
   }
 
   generalize(ty: ArkType, level: number): Set<ArkTypeVar> {
@@ -1663,7 +1720,7 @@ class TypeChecker {
       const location = exp.location
       this.locations.add(location)
       const scheme = this.schemes.get(location)
-      return scheme === undefined ? location.type : this.instantiate(location.type, scheme)
+      return scheme === undefined ? location.type : this.useLocation(exp, scheme)
     } else if (exp instanceof ArkInstantiate) {
       const {location} = exp.ref
       this.locations.add(location)
@@ -1674,7 +1731,7 @@ class TypeChecker {
         // In its own body, a function has its own type arguments.
         return location.type
       }
-      const ty = this.instantiate(location.type, scheme, fresh)
+      const ty = this.useLocation(exp.ref, scheme, fresh)
       for (const p of exp.typeParameters) {
         if (!fresh.has(p)) { // It is not used in the function's type.
           fresh.set(p, this.newVar())
@@ -1947,17 +2004,44 @@ class TypeChecker {
         this.locations.add(bv.location)
         this.adopt(bv.location.type, this.level)
       }
+      // The functions may use each other with any type arguments. First check
+      // those whose types are not fully declared, so that as much as possible
+      // is known about them when they are used by the rest.
+      const declared: ArkBoundVar[] = []
+      const undeclared: ArkBoundVar[] = []
+      const typeParams = new Set<ArkTypeVar>()
+      const outerErrors = this.errors.length
       for (const bv of exp.boundVars) {
-        const fn = innerFn(bv.init)
-        if (!bv.location.isVar && fn !== undefined) {
+        const fn = bv.location.isVar ? undefined : innerFn(bv.init)
+        if (fn !== undefined) {
           this.rigidFns.add(fn)
+          if (fn.type.typeParameters.length > 0) {
+            this.adopt(fn.type, this.level)
+            fn.type.typeParameters.forEach((p) => {
+              this.adopt(p, this.level)
+              typeParams.add(p)
+            })
+            this.unify(bv.location.type, fn.type)
+            this.schemes.set(bv.location, new Set(fn.type.typeParameters))
+            this.earlyUses.set(bv.location, new Map())
+          }
         }
+        (fn !== undefined && this.isDeclared(fn.type) ? declared : undeclared).push(bv)
+      }
+      for (const bv of [...undeclared, ...declared]) {
+        // In its own body, a function has its own type arguments.
+        const scheme = this.schemes.get(bv.location)
+        this.schemes.delete(bv.location)
         const ty = this.infer(bv.init)
         if (!this.unify(bv.location.type, ty)) {
           this.error(`Type of \`${bv.location.name}' does not match its uses`, bv.init.sourceLoc)
         }
+        if (scheme !== undefined) {
+          this.schemes.set(bv.location, scheme)
+        }
       }
       this.resolveAllDeferred(outerLevel)
+      this.checkEarlyUses(exp.boundVars, typeParams, outerErrors)
       for (const bv of exp.boundVars) {
         // Generalize only immutable bindings of functions (the "value
         // restriction"); lower the levels of the type variables of other
