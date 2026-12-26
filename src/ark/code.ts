@@ -548,6 +548,10 @@ export class ArkBoundVar {
 }
 
 export class ArkLet extends ArkExp {
+  // Whether the variables stay on the stack at the end of the `let', for use
+  // by later lines in interactive mode.
+  public keepVars = false
+
   constructor(public boundVars: ArkBoundVar[], public body: ArkExp, sourceLoc?: Interval) {
     super(sourceLoc)
   }

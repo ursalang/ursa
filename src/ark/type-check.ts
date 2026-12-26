@@ -76,6 +76,7 @@ import {
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
+import {type Session} from './session.js'
 
 // Whether a function type is that of a generator's step, fn(T): Step<T, R>.
 function isGenType(ty: ArkFnType): boolean {
@@ -2269,8 +2270,14 @@ export function typecheck(
   relaxed = false,
   // The program's impls for built-in types.
   builtinImpls: BuiltinImpls = new Map(),
+  // In interactive mode, what is known from earlier lines.
+  session?: Session,
 ): ArkCompilerError[] {
   const checker = new TypeChecker(builtinImpls)
+  if (session !== undefined) {
+    checker.schemes = session.schemes
+    checker.polymorphic = session.polymorphic
+  }
   checker.relaxed = relaxed
   checker.infer(exp)
   checker.resolveAllDeferred()

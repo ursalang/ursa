@@ -2,10 +2,10 @@
 // © Reuben Thomas 2023-2024
 // Released under the GPL version 3, or (at your option) any later version.
 
-import fs from 'fs'
+import fs from 'fs-extra'
 import path from 'path'
 import {setTimeout} from 'timers/promises'
-import test from 'ava'
+import test, {type ExecutionContext} from 'ava'
 import tmp from 'tmp'
 import {execa} from 'execa'
 
@@ -20,6 +20,127 @@ ursaTest('REPL: Run a loop', undefined, [], 'test/repl-loop')
 ursaTest('REPL: Compile a generator', undefined, [], 'test/repl-generator')
 ursaTest('REPL: Any is allowed by default', undefined, [], 'test/repl-relaxed')
 ursaTest('REPL: Test values compiled in a script', 'test/yield', [], 'test/script-then-interact')
+
+// Test the lines entered in interactive mode. For each line, the output (or
+// undefined, if there is none) or the error expected is given.
+type Line = [input: string, expected?: string | {error: string}]
+const replTest = test.macro(async (t: ExecutionContext, lines: Line[], args: string[] = ['--strict', 'interact']) => {
+  const {stdout, stderr} = await run(args, {input: `${lines.map(([input]) => input).join('\n')}\n`})
+  const outputs = lines.map(([_input, expected]) => (typeof expected === 'string' ? `${expected}\n` : ''))
+  t.is(stdout, `Welcome to Ursa ${version}.\n${outputs.map((output) => `> ${output}`).join('')}> `)
+  const errors = lines.map(([_input, expected]) => (typeof expected === 'object' ? expected.error : undefined))
+    .filter((error) => error !== undefined)
+  // Ignore the parts of errors that show the source.
+  const actualErrors = (stderr as string).split('\n')
+    .filter((line) => line !== '' && !/^(?:Line \d+, col|> \d+ \||\s)/.test(line))
+  t.deepEqual(actualErrors, errors)
+})
+
+test('REPL: Variables keep their types', replTest, [
+  ['let x = 1'],
+  ['x + 2', '3'],
+  ['x + "a"', {error: 'Expecting Num found Str'}],
+  ['let l = [1]; l.push(2)', '[ 1, 2 ]'],
+  ['match l.pop() { Some {v = value} => v; None => 0 }', '2'],
+  ['l', '[ 1 ]'],
+])
+test('REPL: Assign to a variable', replTest, [
+  ['var x = 1; let y = 1; let f = fn(): Num {x}'],
+  ['x := 2', '2'],
+  ['f()', '2'],
+  ['x := "a"', {error: 'Type error in assignment'}],
+  ['y := 2', {error: "Cannot assign to non-'var'"}],
+  ['let inc = fn(): Num {x := x + 1; x}'],
+  ['inc()', '3'],
+  ['x', '3'],
+])
+test('REPL: Initializers are evaluated once', replTest, [
+  ['let x = {print("hi"); 1}', 'hi'],
+  ['x', '1'],
+])
+test('REPL: Redeclare a variable', replTest, [
+  ['let x = 1; let f = fn(): Num {x}'],
+  ['let x = "a"'],
+  ['x', "'a'"],
+  ['f()', '1'],
+])
+test("REPL: A block's variables are not kept", replTest, [
+  ['let a = 2; {let b = 3; b}', '3'],
+  ['b', {error: 'Undefined symbol b'}],
+  ['a', '2'],
+])
+test('REPL: Polymorphic functions', replTest, [
+  ['let id = fn<T>(x: T): T {x}; let g = fn(x) {x}'],
+  ['id(1) + 1', '2'],
+  ['id("a") + "b"', "'ab'"],
+  ['g(1) + 1', '2'],
+  ['g("a") + "b"', "'ab'"],
+  ['let f = fn<T>(x: T): T {x} and let h = fn<T>(x: T): T {f(x)}'],
+  ['h(1) + 1', '2'],
+  ['h("a") + "b"', "'ab'"],
+])
+test('REPL: Structs and enums', replTest, [
+  ['struct P { x: Num; y: Num = 5 }; impl P { sum: fn(self): Num {self.x + self.y} }'],
+  ['let p = P {x = 1}'],
+  ['p.x + p.sum()', '7'],
+  ['p.z', {error: "Invalid property `z'"}],
+  ['enum E { A; B {n: Num} }'],
+  ['let e = E.B {n = 3}'],
+  ['match e { A => 0; B {n} => n }', '3'],
+  ['e is A', 'false'],
+  ['struct P { x: Str }'],
+  ['P {x = "a"}.x', "'a'"],
+  ['p.x', '1'],
+])
+test('REPL: Type parameters with associated functions', replTest, [
+  ['trait Named { name: fn(): Str }'],
+  ['struct P { x: Num }; impl Named for P { name: fn(): Str {"P"} }'],
+  ['let f = fn<T: Named>(_x: T): Str {T.name()}'],
+  ['f(P {x = 1})', "'P'"],
+  ['f(1)', {error: 'Num does not implement Named, the bound of T'}],
+])
+test('REPL: A line that fails declares nothing', replTest, [
+  ['let k = 5'],
+  ['let a = 10; let b = [1].get(5)', {error: 'get: no element at index 5'}],
+  ['a', {error: 'Undefined symbol a'}],
+  ['let k = 6; struct P {x: Num}; k + "a"', {error: 'Expecting Num found Str'}],
+  ['P {x = 1}', {error: "Bad type `P'"}],
+  ['let z = 1'],
+  ['k + z', '6'],
+  ['loop { [1].get(5) }', {error: 'get: no element at index 5'}],
+  ['for i in [1, 2].iter() { print(i) }', '1\n2'],
+  ['z', '1'],
+])
+test('REPL: JSON syntax', replTest, [
+  ['["let",[["const","a","Num",1],["var","b","Num",2]],"a"]', '1'],
+  ['["set","b",5]', '5'],
+  ['["invoke","a","add","b"]', '6'],
+  ['["seq",["set","b",1],["let",[["const","c","Num",7]],"b"]]', '1'],
+  ['"c"', '7'],
+], ['--syntax=json', 'interact'])
+
+for (const target of ['ark', 'js']) {
+  test(`Types declared in a script are kept, with target ${target}`, async (t) => {
+    const {name} = tmp.fileSync({postfix: '.ursa'})
+    t.teardown(() => fs.removeSync(name))
+    fs.writeFileSync(name, 'struct Q { a: Num }\nlet q = Q {a = 4}\nlet f = fn(x: Q): Num {x.a}\n')
+    const {stdout, stderr} = await run([`--target=${target}`, 'run', '-i', name], {input: 'f(q)\nQ {a = 7}.a\nq.a + "a"\n'})
+    t.is(stdout, `Welcome to Ursa ${version}.\n> 4\n> 7\n> > `)
+    t.regex(stderr as string, /Expecting Num found Str/)
+  })
+}
+
+test('REPL: A line that is interrupted declares nothing', async (t) => {
+  const proc = run(['interact'], {input: 'let x = 1\nlet y = 2; print("start"); loop {}\nx\ny\nlet z = 3; z\n'})
+  proc.stdout!.on('data', (data: Buffer) => {
+    if (data.toString().includes('start')) {
+      proc.kill('SIGINT')
+    }
+  })
+  const {stdout, stderr} = await proc
+  t.is(stdout, `Welcome to Ursa ${version}.\n> > start\ninterrupted!\n> 1\n> > 3\n> `)
+  t.regex(stderr as string, /Undefined symbol y/)
+})
 
 test('eval command', async (t) => {
   const {stdout} = await run(['eval', 'print(3 + 4)'], {})

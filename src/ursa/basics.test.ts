@@ -1525,6 +1525,13 @@ Line 1, col 62:
 
 An impl for the built-in type Num must be at the top level of the program`)
 
+testCompileError('Impl for a built-in type in a method', 'trait A { a: fn(self): Num }; struct P { x: Num }; impl P { f: fn(self): Num { impl A for Num { a: fn(self) { 1 } }; 1.a() } }', `\
+Line 1, col 91:
+> 1 | trait A { a: fn(self): Num }; struct P { x: Num }; impl P { f: fn(self): Num { impl A for Num { a: fn(self) { 1 } }; 1.a() } }
+                                                                                                ^~~
+
+An impl for the built-in type Num must be at the top level of the program`)
+
 testCompileError('Impl for a built-in type of a method that it has', 'trait A { len: fn(self): Num }; impl A for Str { len: fn(self) { 1 } }', `\
 Line 1, col 38:
 > 1 | trait A { len: fn(self): Num }; impl A for Str { len: fn(self) { 1 } }

@@ -2,7 +2,6 @@
 // © Reuben Thomas 2023-2025
 // Released under the GPL version 3, or (at your option) any later version.
 
-import assert from 'assert'
 import path from 'path'
 import * as readline from 'readline'
 import {fileURLToPath} from 'url'
@@ -18,14 +17,15 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, argvList, toJs, ArkVoid, ArkList, type ArkVal, ArkString, ArkStruct, ArkRef,
+  globals, jsGlobals, argvList, toJs, ArkVoid, type ArkList, type ArkVal, ArkString, ArkRef,
 } from '../ark/data.js'
 import {
-  type ArkExp, ArkLet, ArkListLiteral, ArkStructLiteral, ArkSequence,
+  type ArkExp, ArkLet, ArkListLiteral, ArkLocal, ArkSequence,
 } from '../ark/code.js'
-import {Environment, Location} from '../ark/compiler-utils.js'
+import {type Environment} from '../ark/compiler-utils.js'
 import {ArkState} from '../ark/interpreter.js'
 import {compile as arkCompile} from '../ark/reader.js'
+import {Session} from '../ark/session.js'
 import {serializeVal} from '../ark/serialize.js'
 import {runWithTraceback, compile as ursaCompile} from './compiler.js'
 import {format} from './fmt.js'
@@ -33,7 +33,6 @@ import {
   arkToJs, evalArkJs, preludeJs, runtimeContext,
 } from '../ark/compiler/index.js'
 import {expToInst} from '../ark/flatten.js'
-import {ArkAnyType} from '../ark/type.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -173,14 +172,13 @@ function readSourceFile(inputFile: PathOrFileDescriptor) {
 function compile(
   args: Args,
   exp: string,
-  env: Environment = new Environment(),
-  startRule?: string,
+  session?: Session,
 ): ArkExp {
   let compiled: ArkExp
   if (args.syntax === 'json') {
-    compiled = arkCompile(JSON.parse(exp), env)
+    compiled = arkCompile(JSON.parse(exp), session)
   } else {
-    compiled = ursaCompile(exp, env, startRule, {relaxed: args.relaxed})
+    compiled = ursaCompile(exp, undefined, undefined, {relaxed: args.relaxed, session})
   }
   if (process.env.DEBUG) {
     console.log('Compiled Ark')
@@ -189,34 +187,23 @@ function compile(
   return compiled
 }
 
-function addReturnValues(exp: ArkExp, topLevelVars: Map<string, ArkExp> = new Map()) {
-  if (exp instanceof ArkLet) {
-    // FIXME: respect var-ness
-    exp.boundVars.forEach((bv) => topLevelVars.set(bv.location.name, bv.init))
-    exp.body = addReturnValues(exp.body, topLevelVars)
+// Make a program that is run as JavaScript return, as well as its value,
+// those of its top-level variables, for use in interactive mode.
+function addReturnValues(exp: ArkExp, env: Environment): ArkExp {
+  if (exp instanceof ArkLet && exp.keepVars) {
+    exp.body = addReturnValues(exp.body, env)
     return exp
-  } else if (exp instanceof ArkSequence) {
-    exp.exps[exp.exps.length - 1] = addReturnValues(exp.exps[exp.exps.length - 1], topLevelVars)
-    return exp
-  } else {
-    return new ArkListLiteral([exp, new ArkStructLiteral(undefined, topLevelVars)])
   }
+  const last = exp instanceof ArkSequence ? exp.exps.at(-1) : undefined
+  if (last instanceof ArkLet && last.keepVars) {
+    addReturnValues(last, env)
+    return exp
+  }
+  const vars = env.top().locals.map((location, i) => new ArkLocal(i, location!))
+  return new ArkListLiteral([exp, new ArkListLiteral(vars)])
 }
 
-function extractReturnValues(ark: ArkState, env: Environment, result: ArkVal) {
-  assert(result instanceof ArkList)
-  assert(result.list.length === 2)
-  const newVars = result.list[1] as ArkStruct
-  assert(newVars instanceof ArkStruct)
-  for (const [k, v] of newVars.members.entries()) {
-    env = env.push([new Location(k, ArkAnyType, false)])
-    ark.push([new ArkRef(v)])
-  }
-  result = result.list[0]
-  return {result, env}
-}
-
-async function repl(args: Args, ark = new ArkState(), env = new Environment()): Promise<ArkVal> {
+async function repl(args: Args, frame = new ArkState().frame, session = new Session()): Promise<ArkVal> {
   console.log(`Welcome to Ursa ${programVersion}.`)
   let history: string[] = []
   if (fs.existsSync(historyFile)) {
@@ -260,26 +247,26 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
     const interruptHandler = () => {
       interrupt.abort()
     }
-    const nLocals = ark.frame.locals.length
+    const {env, types} = session
+    const undo = () => {
+      session.env = env
+      session.types = types
+      frame.locals.length = env.top().locals.length
+    }
     try {
       // Interactive mode is relaxed unless --strict is given.
-      const exp = addReturnValues(compile({...args, relaxed: args.relaxed ?? true}, line, env))
-      ark.inst = expToInst(exp)
+      const exp = compile({...args, relaxed: args.relaxed ?? true}, line, session)
       if (process.stdin.isTTY) {
         /* c8 ignore next 2 */
         process.stdin.setRawMode(false)
       }
       process.once('SIGINT', interruptHandler)
-      const returned = extractReturnValues(ark, env, await runWithTraceback(ark, interrupt.signal))
-      result = returned.result
-      env = returned.env
+      result = await runWithTraceback(new ArkState(expToInst(exp), frame), interrupt.signal)
       if (result !== ArkVoid()) {
         debug(toJs(result))
       }
     } catch (error) {
-      // Discard the variables and loops of blocks that were not finished.
-      ark.pop(ark.frame.locals.length - nLocals)
-      ark.loopStack = []
+      undo()
       if (interrupt.signal.aborted) {
         console.log('interrupted!')
       } else if (process.env.DEBUG) {
@@ -316,25 +303,27 @@ async function runCode(source: string, args: Args) {
   jsGlobals.set('argv', ursaArgv)
   // Run the program
   let result: ArkVal | undefined
-  let env = new Environment()
+  const session = args.interactive ? new Session() : undefined
   if (source !== undefined) {
-    let exp = compile(args, source)
-    if (args.interactive) {
-      exp = addReturnValues(exp)
-    }
+    let exp = compile(args, source, session)
     if (args.target === 'ark') {
       const flat = expToInst(exp)
       ark.inst = flat
       result = await runWithTraceback(ark)
     } else {
+      if (session !== undefined) {
+        exp = addReturnValues(exp, session.env)
+      }
       result = await evalArkJs(arkToJs(exp, prog), prog)
-    }
-    if (args.interactive) {
-      ({result, env} = extractReturnValues(ark, env, result))
+      if (session !== undefined) {
+        const [value, vars] = (result as ArkList).list
+        result = value
+        ark.push((vars as ArkList).list.map((val) => new ArkRef(val)))
+      }
     }
   }
   if (source === undefined || args.interactive) {
-    result = await repl(args, ark, env)
+    result = await repl(args, ark.frame, session)
   }
   if (outputFile !== undefined) {
     const output = serializeVal(result ?? ArkVoid()) ?? 'null'

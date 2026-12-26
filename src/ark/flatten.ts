@@ -135,6 +135,7 @@ export class ArkLetBlockOpenInst extends ArkBlockOpenInst {
     sourceLoc: Interval | undefined,
     public vars: Location[],
     public valIds: symbol[],
+    public keepVars: boolean,
   ) {
     super(sourceLoc)
   }
@@ -634,6 +635,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
           exp.sourceLoc,
           exp.boundVars.map((bv) => bv.location),
           bvIds,
+          exp.keepVars,
         ),
         new ArkLetBlockCloseInst(exp.sourceLoc, blockInsts.id),
       )

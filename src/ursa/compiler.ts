@@ -34,6 +34,7 @@ import {
 import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
+import {type Session} from '../ark/session.js'
 import {mentionsSelf, substitute, typecheck} from '../ark/type-check.js'
 
 type ParserOperations = {
@@ -68,6 +69,8 @@ type ParserArgs = {
   builtinImpls: BuiltinImpls
   // Whether this is the top level of the program.
   atTop?: boolean
+  // In interactive mode, the scope at the end of the top level.
+  topScope?: TopScope
   // The variables of enclosing blocks that are declared after the
   // block's types and methods are created, when compiling them.
   laterLets?: Set<string>
@@ -76,10 +79,19 @@ type ParserArgs = {
   errors: ArkCompilerError[]
 }
 
+// What is in scope at the end of the top level of a program.
+type TopScope = {
+  env: Environment
+  types?: Map<string, ArkType>
+}
+
 // Options for `compile`.
 type CompileOptions = {
   // Allow types to involve Any.
   relaxed?: boolean
+  // In interactive mode, what was declared by earlier lines, to which this
+  // one's declarations are added.
+  session?: Session
 }
 
 type ParserNode = Node<ParserOperations>
@@ -824,6 +836,8 @@ function compileMethods(a: ParserArgs, info: DeclInfo, typeArgs: string[]): Map<
       )
       fn.body = methodBody(node).toExp({
         ...info.a,
+        atTop: false,
+        topScope: undefined,
         typeVars,
         env: innerEnv,
         outerLoop: undefined,
@@ -1549,7 +1563,9 @@ const declCompilers = new Map<string, (a: ParserArgs, decl: ParserNode) => LetBi
   ['TraitDecl', compileTraitDecl],
 ])
 
-function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkExp {
+// Compile the statements of a block. If `topScope' is given, they are those of
+// the top level in interactive mode, whose variables are kept.
+function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[], topScope?: TopScope): ArkExp {
   const res = []
   for (const [i, exp] of exps.entries()) {
     const ctorName = exp.children[0].ctorName
@@ -1564,13 +1580,18 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkEx
         ? exp.toLet(a)
         : compileDecl(declA, exp.children[0])
       const innerEnv = a.env.push(compiledLet.boundVars.map((bv) => bv.location))
+      if (topScope !== undefined) {
+        topScope.env = innerEnv
+      }
       let letBody: ArkExp
       if (i < exps.length - 1) {
-        letBody = makeSequence({...a, env: innerEnv}, seq, exps.slice(i + 1))
+        letBody = makeSequence({...a, env: innerEnv}, seq, exps.slice(i + 1), topScope)
       } else {
         letBody = new ArkLiteral(ArkVoid())
       }
-      res.push(new ArkLet(compiledLet.boundVars, letBody, exp.source))
+      const letExp = new ArkLet(compiledLet.boundVars, letBody, exp.source)
+      letExp.keepVars = topScope !== undefined
+      res.push(letExp)
       break
     } else {
       res.push(exp.toExp(ctorName === 'Implementation' ? declA : a))
@@ -1591,7 +1612,11 @@ function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
 semantics.addOperation<ArkExp>('toExp(a)', {
   Sequence(exps, _sc) {
     const statements = exps.asIteration().children
-    return makeSequence({...declareTypes(this.args.a, statements, this.source), atTop: false}, this, statements)
+    const a = declareTypes(this.args.a, statements, this.source)
+    if (a.topScope !== undefined) {
+      a.topScope.types = a.types
+    }
+    return makeSequence({...a, atTop: false, topScope: undefined}, this, statements, a.topScope)
   },
 
   Implementation(_impl, _typeParams, _target, _forClause, _open, _methods, _sc, _close) {
@@ -2135,11 +2160,15 @@ export function compile(
     throw new Error(matchResult.message)
   }
   const ast = semantics(matchResult)
+  const {session} = options
+  const topScope: TopScope | undefined = session && {env: session.env, types: session.types}
   const args = {
-    env,
+    env: session?.env ?? env,
     outerLoop: undefined,
     outerFn: undefined,
     atTop: true,
+    topScope,
+    types: session?.types,
     traitUses: [] as [ArkTraitType, Interval][],
     builtinImpls: new Map<ArkType, Map<ArkTraitType, Impl>>(),
     relaxed: options.relaxed,
@@ -2151,10 +2180,14 @@ export function compile(
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))
   }
   if (args.errors.length === 0) {
-    const typeErrors = typecheck(exp, options.relaxed, args.builtinImpls)
+    const typeErrors = typecheck(exp, options.relaxed, args.builtinImpls, session)
     if (typeErrors.length > 0) {
       throw new ArkCompilerErrors(typeErrors.map((e) => e.message))
     }
+  }
+  if (session !== undefined) {
+    session.env = topScope!.env
+    session.types = topScope!.types
   }
   return exp
 }

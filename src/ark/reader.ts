@@ -28,6 +28,7 @@ import {
 } from './compiler-utils.js'
 import {expToInst} from './flatten.js'
 import {ArkState} from './interpreter.js'
+import {type Session, keepTopLevelVars} from './session.js'
 import {typecheck} from './type-check.js'
 
 export function checkParamList(params: string[], source?: Interval): string[] {
@@ -86,7 +87,9 @@ export function symRef(env: Environment, name: string): ArkExp {
     exp = new ArkGlobal(name, extern, extern.type)
   }
   exp.debug.name = name
-  exp.debug.env = JSON.stringify(env)
+  exp.debug.env = JSON.stringify(env.stack.map(({locals, captures}) => ({
+    locals: locals.map((l) => l?.name), captures: captures.map((c) => c.name),
+  })))
   return exp
 }
 
@@ -427,10 +430,14 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
   throw new ArkCompilerError(`Invalid value ${value}`)
 }
 
-export function compile(expr: unknown, env = new Environment()): ArkExp {
+export function compile(expr: unknown, session?: Session): ArkExp {
+  const env = session?.env ?? new Environment()
   const exp = doCompile(env, expr)
   // Ark code is already type-checked, so allow Any.
-  typecheck(exp, true)
+  typecheck(exp, true, undefined, session)
+  if (session !== undefined) {
+    session.env = keepTopLevelVars(exp, env)
+  }
   return exp
 }
 

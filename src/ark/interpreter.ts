@@ -257,7 +257,10 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
     } else if (inst instanceof ArkLetBlockCloseInst) {
       mem.set(inst.id, mem.get(inst.blockId)!)
       // Pop locals introduced in this block.
-      ark.pop((inst.matchingOpen as ArkLetBlockOpenInst).vars.length)
+      const letInst = inst.matchingOpen as ArkLetBlockOpenInst
+      if (!letInst.keepVars) {
+        ark.pop(letInst.vars.length)
+      }
       inst = inst.next
     } else if (inst instanceof ArkBlockCloseInst) {
       mem.set(inst.id, mem.get(inst.blockId)!)
