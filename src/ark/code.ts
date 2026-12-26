@@ -291,11 +291,13 @@ export class ArkIs extends ArkExp {
   }
 }
 
-// A `match`. `subject` is a variable holding the value matched; each arm's
-// body binds the members it names with `let`s of `ArkVariantMember`s.
+// A `match`. `subject` is a variable holding the value matched, that of
+// `matchedExp`; each arm's body binds the members it names with `let`s of
+// `ArkVariantMember`s.
 export class ArkMatch extends ArkExp {
   constructor(
     public subject: ArkExp,
+    public matchedExp: ArkExp,
     public arms: ArkMatchArm[],
     sourceLoc?: Interval,
   ) {
@@ -377,17 +379,13 @@ export class ArkVariantRef extends ArkProperty {
   }
 }
 
-// A member of a value known to match a pattern: bound by an arm of a
-// `match`, or read from a variable narrowed by an `is` test or a `match`.
-// For the latter, `narrowed` is true, and the type checker reports a member
-// that the variant does not have.
+// A member of a value matched by a `match`, bound by the pattern of an arm.
 export class ArkVariantMember extends ArkProperty {
   constructor(
     subject: ArkExp,
     prop: string,
     public arm: ArkPattern,
     sourceLoc?: Interval,
-    public narrowed = false,
   ) {
     super(subject, prop, sourceLoc)
   }
