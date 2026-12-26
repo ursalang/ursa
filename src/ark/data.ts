@@ -3,7 +3,7 @@
 // Released under the MIT license.
 
 import {
-  action, call, type Operation, type Reject, type Resolve, run, sleep,
+  call, type Operation, run, sleep,
 } from 'effection'
 
 import {
@@ -11,7 +11,7 @@ import {
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkGenAlias,
 } from './type.js'
-import {ArkNativeError} from './error.js'
+import {ArkError, ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
 import {debug} from './util.js'
@@ -373,7 +373,24 @@ export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
     innerBody: (...args: [...T]) => Promise<ArkVal>,
   ) {
     super(params, returnType)
-    this.body = (...args: [...T]) => call(() => innerBody(...args))
+    this.body = function* body(...args: [...T]) {
+      try {
+        return yield* call(() => innerBody(...args))
+      } catch (error) {
+        // An error from a function of the program that JavaScript called
+        // already has a location.
+        if (error instanceof ArkError || error instanceof ArkNativeError) {
+          throw error
+        }
+        // Report other errors at the call. The new error is made here, not
+        // where the old one was, as here the program is on the stack, which
+        // is how the JavaScript target finds the location.
+        throw new ArkNativeError(
+          error instanceof ArkFromJsError ? error.message : String(error),
+          {cause: error},
+        )
+      }
+    }
   }
 }
 
@@ -445,8 +462,6 @@ export class ArkEnumDescriptor extends ArkStructDescriptor {
 export const ArkAnonymousStruct = new ArkStructDescriptor('Struct', [])
 
 export class ArkStruct extends ArkStructBase {
-  static members: Map<string, ArkVal> = new Map()
-
   constructor(
     public descriptor: ArkStructDescriptor,
     members: Map<string, ArkVal>,
@@ -481,6 +496,21 @@ function typeKey(val: ArkVal): object {
   return val instanceof ArkStruct ? val.descriptor.methods : val.constructor
 }
 
+// Run-time checks, needed in relaxed mode, where the type checker cannot
+// tell that a value of type Any is misused.
+function checkIsObject(val: ArkVal): asserts val is ArkAbstractStructBase {
+  if (!(val instanceof ArkAbstractStructBase)) {
+    throw new ArkNativeError('Invalid object')
+  }
+}
+
+export function checkCallable(val: ArkVal): ArkCallable {
+  if (!(val instanceof ArkCallable)) {
+    throw new ArkNativeError('Invalid call')
+  }
+  return val
+}
+
 // The methods that a program's impls give to values. Those of built-in types
 // are kept here, not in the types, as they belong only to the program.
 export class ProgramImpls {
@@ -495,16 +525,35 @@ export class ProgramImpls {
     }
   }
 
-  getMethod(obj: ArkAbstractStructBase, prop: string): ArkCallable | undefined {
-    return (this.methods.size > 0 ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
+  getMethod(obj: ArkVal, prop: string): ArkCallable {
+    checkIsObject(obj)
+    const method = (this.methods.size > 0 ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
       ?? obj.getMethod(prop)
+    if (method === undefined) {
+      throw new ArkNativeError('Invalid method')
+    }
+    return method
   }
 
   // Get a member of a value. The associated functions of a built-in type
   // belong to the program.
-  getProperty(obj: ArkAbstractStructBase, prop: string): ArkVal {
-    return (obj instanceof ArkStructDescriptor ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
+  getProperty(obj: ArkVal, prop: string): ArkVal {
+    checkIsObject(obj)
+    const val = (obj instanceof ArkStructDescriptor ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
       ?? obj.get(prop)
+    if (val === ArkUndefined()) {
+      throw new ArkNativeError('Invalid property')
+    }
+    return val
+  }
+
+  // Set a member of a value, which must already have it.
+  setProperty(obj: ArkVal, prop: string, val: ArkVal): ArkVal {
+    checkIsObject(obj)
+    if (obj.get(prop) === ArkUndefined()) {
+      throw new ArkNativeError('Invalid property')
+    }
+    return obj.set(prop, val)
   }
 
   // Whether `obj.equals(other)` should be called to compare two values. An
@@ -523,8 +572,9 @@ export class NativeStruct extends ArkAbstractStructBase {
     super()
   }
 
-  getMethod(prop: string): ArkCallable {
-    return fromJs((this.obj as {[key: string]: unknown})[prop], this.obj, true) as ArkCallable
+  getMethod(prop: string): ArkCallable | undefined {
+    const method = fromJs((this.obj as {[key: string]: unknown})[prop], this.obj, true)
+    return method instanceof ArkCallable ? method : undefined
   }
 
   get(prop: string): ArkVal {
@@ -990,16 +1040,6 @@ export const globals = new Map<string, ArkVal>([
     yield* sleep((ms as ArkNumberVal).val)
     return ArkVoid()
   })],
-  ['action', new NativeFn(
-    [new ArkTypedId('resolve', new ArkFnType(undefined, ArkAnyType)), new ArkTypedId('reject', new ArkFnType(undefined, ArkAnyType))],
-    ArkAnyType,
-    function* gen(fn) {
-      const result = yield* action(
-        toJs(fn) as (resolve: Resolve<unknown>, reject: Reject) => Operation<void>,
-      )
-      return fromJs(result)
-    },
-  )],
 
   // Convert a JavaScript value that may be null or undefined to an Option,
   // and back.
@@ -1083,7 +1123,7 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
   if (typeof x === 'object') {
     return new NativeStruct(x)
   }
-  throw new ArkFromJsError(`Cannot convert JavaScript value ${x}`)
+  throw new ArkFromJsError(`Cannot convert JavaScript value ${String(x)}`)
 }
 
 export function toJs(val: ArkVal): unknown {

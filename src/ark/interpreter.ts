@@ -18,7 +18,7 @@ import {
 } from './flatten.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {
-  ArkAbstractStructBase, ArkBoolean, ArkList, ArkMap, ArkVoid,
+  ArkBoolean, ArkList, ArkMap, ArkVoid,
   ArkStruct, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct, ArkOperation, type ArkVal, NativeAsyncFn, NativeFn,
   NativeOperation, ArkRef, ArkClosure, type ArkCallable,
   ArkContinuation, ArkTypedId, ArkUndefined, ArkDone, ArkYielded,
@@ -152,6 +152,21 @@ async function evalFlat(outerArk: ArkState): Promise<ArkVal> {
   return run(() => doEvalFlat(outerArk))
 }
 
+// If an error comes from native code, report it at the given instruction.
+function locateError(ark: ArkState, inst: ArkInst, error: unknown): unknown {
+  return error instanceof ArkNativeError
+    ? new ArkRuntimeError(ark, error.message, inst.sourceLoc, {cause: error})
+    : error
+}
+
+function atInst<T>(ark: ArkState, inst: ArkInst, f: () => T): T {
+  try {
+    return f()
+  } catch (error) {
+    throw locateError(ark, inst, error)
+  }
+}
+
 function* call(
   ark: ArkState,
   inst: ArkCallInst | ArkInvokeInst,
@@ -186,12 +201,8 @@ function* call(
     let result: ArkVal
     try {
       result = yield* callable.body(...args)
-    } catch (e) {
-      // Report errors from native code at the call.
-      if (e instanceof ArkNativeError) {
-        throw new ArkRuntimeError(ark, e.message, inst.sourceLoc, {cause: e})
-      }
-      throw e
+    } catch (error) {
+      throw locateError(ark, inst, error)
     }
     ark.frame.memory.set(inst.id, result)
     return [ark, inst.next]
@@ -345,13 +356,8 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       [ark, inst] = yield* call(ark, inst, callable, args)
     } else if (inst instanceof ArkInvokeInst) {
       const obj = mem.get(inst.objId)!
-      if (!(obj instanceof ArkAbstractStructBase)) {
-        throw new ArkRuntimeError(ark, 'Invalid object', inst.sourceLoc)
-      }
-      const method = inst.impls.getMethod(obj, inst.prop)
-      if (method === undefined) {
-        throw new ArkRuntimeError(ark, 'Invalid method', inst.sourceLoc)
-      }
+      const {impls, prop} = inst
+      const method: ArkCallable = atInst(ark, inst, () => impls.getMethod(obj, prop))
       const args = inst.argIds.map((id) => mem.get(id)!)
       if (inst.prop === 'equals' && !inst.impls.mayEqual(obj, args[0])) {
         mem.set(inst.id, ArkBoolean(false))
@@ -374,11 +380,9 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       inst = inst.next
     } else if (inst instanceof ArkSetPropertyInst) {
       const result = mem.get(inst.valId)!
-      const obj = mem.get(inst.lexpId)! as ArkStruct
-      if (obj.get(inst.prop) === ArkUndefined()) {
-        throw new ArkRuntimeError(ark, 'Invalid property', inst.sourceLoc)
-      }
-      obj.set(inst.prop, result)
+      const obj = mem.get(inst.lexpId)!
+      const {impls, prop} = inst
+      atInst(ark, inst, () => impls.setProperty(obj, prop, result))
       mem.set(inst.id, result)
       inst = inst.next
     } else if (inst instanceof ArkStructLiteralInst) {
@@ -432,13 +436,8 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       inst = inst.next
     } else if (inst instanceof ArkPropertyInst) {
       const obj = mem.get(inst.objId)!
-      if (!(obj instanceof ArkAbstractStructBase)) {
-        throw new ArkRuntimeError(ark, 'Invalid object', inst.sourceLoc)
-      }
-      const result = inst.impls.getProperty(obj, inst.prop)
-      if (result === ArkUndefined()) {
-        throw new ArkRuntimeError(ark, 'Invalid property', inst.sourceLoc)
-      }
+      const {impls, prop} = inst
+      const result: ArkVal = atInst(ark, inst, () => impls.getProperty(obj, prop))
       mem.set(inst.id, result)
       inst = inst.next
     } else if (inst instanceof ArkCaptureInst) {

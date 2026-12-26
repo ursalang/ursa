@@ -36,7 +36,7 @@ import {
   ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
-  genRun, ProgramImpls,
+  checkCallable, genRun, ProgramImpls,
 } from '../data.js'
 import {
   ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkInstantiatedType, ArkTypeVar,
@@ -145,6 +145,7 @@ export const runtimeContext: Record<string, unknown> = {
   ArkTypedId,
   ArkVal,
   NativeFn,
+  checkCallable,
   genRun,
   ProgramImpls,
   jsGlobals,
@@ -391,7 +392,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkLetCopyInst) {
         return sourceNode(def(inst.id, ref(inst.argId)))
       } else if (inst instanceof ArkCallInst) {
-        return sourceNode(def(inst.id, `yield* ${ref(inst.fnId)}.body(${inst.argIds.map(ref).join(', ')})`))
+        return sourceNode(def(inst.id, `yield* checkCallable(${ref(inst.fnId)}).body(${inst.argIds.map(ref).join(', ')})`))
       } else if (inst instanceof ArkInvokeInst) {
         const call = `yield* programImpls.getMethod(${ref(inst.objId)}, '${inst.prop}').body(${[inst.objId, ...inst.argIds].map(ref).join(', ')})`
         return sourceNode(def(inst.id, inst.prop === 'equals'
@@ -404,7 +405,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkSetNamedLocInst) {
         return sourceNode(def(inst.id, `${jsMangle(inst.lexpId.description!)} = ${ref(inst.valId)}`))
       } else if (inst instanceof ArkSetPropertyInst) {
-        return sourceNode(def(inst.id, `${ref(inst.lexpId)}.set('${inst.prop}', ${ref(inst.valId)})`))
+        return sourceNode(def(inst.id, `programImpls.setProperty(${ref(inst.lexpId)}, '${inst.prop}', ${ref(inst.valId)})`))
       } else if (inst instanceof ArkStructLiteralInst) {
         const objInits: string[] = []
         for (const [k, v] of inst.members.entries()) {
@@ -438,7 +439,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return sourceNode(def(inst.id, `ArkBoolean(ArkEnumDescriptor.isVariant(${ref(inst.valId)}, ${util.inspect(inst.variant)}))`))
       } else if (inst instanceof ArkErrorInst) {
         return sourceNode([
-          `throw new JsRuntimeError(${util.inspect(inst.message)})\n`,
+          `throw new Error(${util.inspect(inst.message)})\n`,
           def(inst.id, 'ArkVoid()'),
         ])
       } else if (inst instanceof ArkListLiteralInst) {
@@ -450,10 +451,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         }
         return sourceNode(def(inst.id, `new ArkMap(new Map([${mapInits.join(', ')}]))`))
       } else if (inst instanceof ArkPropertyInst) {
-        return sourceNode([
-          def(inst.id, `programImpls.getProperty(${ref(inst.objId)}, '${inst.prop}')`),
-          `if (${ref(inst.id)} === ArkUndefined()) throw new JsRuntimeError('Invalid property')\n`,
-        ])
+        return sourceNode(def(inst.id, `programImpls.getProperty(${ref(inst.objId)}, '${inst.prop}')`))
       } else if (inst instanceof ArkCaptureInst) {
         return sourceNode(def(inst.id, capture(inst.index, inst.name)))
       } else if (inst instanceof ArkLocalInst) {
@@ -513,24 +511,13 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
       // of the program.
       stackItems = stackItems.filter((item) => !item.thirdParty && item.line !== undefined)
     }
-    const newError = new JsRuntimeError('')
+    const newError = new JsRuntimeError(e.message)
     const trace = []
-    let message = e.message
+    const message = e.message
     if (stackItems.length > 0) {
       const curFrame = stackItems[0]
       let prefix: string
       if (curFrame.line !== undefined) {
-        if (message.match('yield\\* \\(intermediate value\\)')
-          || message.match("Cannot read properties of undefined \\(reading 'body'\\)")) {
-          const index = curFrame.column! - 1
-          if (curFrame.sourceLine !== undefined && index < curFrame.sourceLine.length) {
-            if (curFrame.sourceLine[index + 1] === '(') {
-              message = 'Invalid call'
-            } else if (curFrame.sourceLine[index + 1] === '.') {
-              message = 'Invalid method'
-            }
-          }
-        }
         prefix = `Line ${curFrame.line}, col ${curFrame.column}:`
         const lineNumWidth = (curFrame.line + 1).toString().length
         const fileSource = getSource(file)
@@ -540,6 +527,8 @@ export async function evalArkJs(source: CodeWithSourceMap | string, file = '(Com
         prefix += `\n> ${curFrame.line.toString().padStart(lineNumWidth, ' ')} | ${curFrame.sourceLine}\n${' '.repeat(curFrame.column! + lineNumWidth + 4)}^`
         if (curFrame.line < fileSource.lines.length) {
           prefix += `\n  ${(curFrame.line + 1).toString()} | ${fileSource.resolve({line: curFrame.line + 1, column: 1}).sourceLine}\n`
+        } else {
+          prefix += '\n'
         }
       } else {
         prefix = '(unknown location)'

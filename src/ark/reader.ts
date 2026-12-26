@@ -98,7 +98,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
     const bindings: ArkBoundVar[] = []
     for (const p of params) {
       if (!(p instanceof Array) || p.length !== 4
-        || typeof p[0] !== 'string' || ['const', 'var'].includes(p[1]) || typeof p[2] !== 'string') {
+        || !['const', 'var'].includes(p[0]) || typeof p[1] !== 'string' || typeof p[2] !== 'string') {
         throw new ArkCompilerError(`Invalid let variable binding ${p}`)
       }
     }
@@ -283,6 +283,9 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length !== 1) {
             throw new ArkCompilerError("Invalid 'continue'")
           }
+          if (outerLoop === undefined) {
+            throw new ArkCompilerError('continue used outside a loop')
+          }
           return new ArkContinue()
         }
         case 'launch':
@@ -300,6 +303,9 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           }
           if (outerFn === undefined) {
             throw new ArkCompilerError(`${value[0]} used outside a function`)
+          }
+          if (value[0] === 'yield' && !(outerFn instanceof ArkGenerator)) {
+            throw new ArkCompilerError('yield may only be used in a generator')
           }
           const Constructor = value[0] === 'return' ? ArkReturn : ArkYield
           if (value.length === 2) {

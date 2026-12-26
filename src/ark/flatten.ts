@@ -251,6 +251,7 @@ export class ArkSetCaptureInst extends ArkSetNamedLocInst {}
 export class ArkSetPropertyInst extends ArkInst {
   constructor(
     sourceLoc: Interval | undefined,
+    public impls: ProgramImpls,
     public lexpId: symbol,
     public prop: string,
     public valId: symbol,
@@ -507,7 +508,7 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
         return ArkInsts.chain(
           objInsts,
           insts,
-          new ArkSetPropertyInst(exp.lexp.sourceLoc, objInsts.id, exp.lexp.prop, insts.id),
+          new ArkSetPropertyInst(exp.lexp.sourceLoc, impls, objInsts.id, exp.lexp.prop, insts.id),
         )
       }
       let SetInst

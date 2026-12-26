@@ -155,7 +155,7 @@ export function valToJs(val: ArkVal | ArkExp) {
       return doValToJs(val.resolved!)
     } else if (val instanceof ArkStruct) {
       const obj = {}
-      for (const [k, v] of (val.constructor as typeof ArkStruct).members) {
+      for (const [k, v] of val.members) {
         (obj as {[key: string]: unknown})[k] = doValToJs(v)
       }
       return obj

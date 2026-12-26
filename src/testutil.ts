@@ -177,6 +177,25 @@ async function doCliTest(
   }
 }
 
+// Test that a program fails at run time with the given message, on each
+// target. The program is run in relaxed mode, as most run-time errors are
+// type errors that strict mode would find at compile time.
+export function testRuntimeError(title: string, source: string, message: string) {
+  test(title, async (t) => {
+    const tempFile = tmp.fileSync({postfix: '.ursa'})
+    t.teardown(() => tempFile.removeCallback())
+    fs.writeFileSync(tempFile.name, source)
+    for (const target of arkTargets) {
+      const {stderr, exitCode} = await run(
+        ['--relaxed', `--target=${target}`, 'run', tempFile.name],
+        {reject: false},
+      )
+      t.is(exitCode, 1)
+      t.is(deleteErrorExtent(stderr as string), deleteErrorExtent(`run.js: Error: ${message}`), target)
+    }
+  })
+}
+
 function diffsetDiffsOnly(diffSet: Difference[]): Difference[] {
   return diffSet.filter((diff) => diff.state !== 'equal')
 }

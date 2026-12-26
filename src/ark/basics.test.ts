@@ -27,6 +27,23 @@ test('Undefined symbol', (t) => {
   t.is(error.message, 'Undefined symbol f')
 })
 
+// Test that malformed programs give the right errors.
+function testErrors(title: string, tests: [unknown, string][]) {
+  test(title, (t) => {
+    for (const [source, message] of tests) {
+      t.throws(() => compile(source), {message}, JSON.stringify(source))
+    }
+  })
+}
+
+testErrors('Expressions used in the wrong place', [
+  [['break'], 'break used outside a loop'],
+  [['continue'], 'continue used outside a loop'],
+  [['return', 1], 'return used outside a function'],
+  [['yield', 1], 'yield used outside a function'],
+  [['fn', [], 'Num', ['yield', 1]], 'yield may only be used in a generator'],
+])
+
 testGroup('Concrete values', [
   ['4', 4, ArkNumberTraitType],
   ['["str","hello é"]', 'hello é', ArkStringTraitType],

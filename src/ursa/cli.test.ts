@@ -52,3 +52,13 @@ test('interact command', async (t) => {
   const {stdout} = await run(['interact'], {input: 'print(1)\n'})
   t.is(stdout, `Welcome to Ursa ${version}.\n> 1\n> `)
 })
+
+test('Output of structs and enum variants', async (t) => {
+  for (const target of ['ark', 'js']) {
+    const {stdout} = await run(
+      [`--target=${target}`, 'eval', '--output=-', 'struct P { x: Num; y: Str }; [Option.Some {value = P {x = 1; y = "a"}}, None]'],
+      {},
+    )
+    t.deepEqual(JSON.parse(stdout as string), ['list', {value: {x: 1, y: ['str', 'a']}}, {}])
+  }
+})
