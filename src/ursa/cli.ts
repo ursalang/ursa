@@ -203,7 +203,7 @@ function addReturnValues(exp: ArkExp, topLevelVars: Map<string, ArkExp> = new Ma
   }
 }
 
-function extractReturnValues(ark: ArkState, env: Environment, result: ArkVal | undefined) {
+function extractReturnValues(ark: ArkState, env: Environment, result: ArkVal) {
   assert(result instanceof ArkList)
   assert(result.list.length === 2)
   const newVars = result.list[1] as ArkStruct
@@ -247,18 +247,20 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
   })
   rl.prompt()
   let result: ArkVal = ArkVoid()
-  /* c8 ignore start -- Interrupting the REPL. */
+  /* c8 ignore start -- readline only sees Ctrl-C on a terminal. */
   const rlSigintHandler = () => {
     process.removeAllListeners('SIGINT')
     process.kill(process.pid, 'SIGINT')
   }
-  const interpSigintHandler = () => {
-    process.removeListener('SIGINT', interpSigintHandler)
-    ark.stop = true
-  }
   /* c8 ignore stop */
   rl.on('SIGINT', rlSigintHandler)
   for await (const line of rl) {
+    // Interrupting a line stops it, and returns to the prompt.
+    const interrupt = new AbortController()
+    const interruptHandler = () => {
+      interrupt.abort()
+    }
+    const nLocals = ark.frame.locals.length
     try {
       // Interactive mode is relaxed unless --strict is given.
       const exp = addReturnValues(compile({...args, relaxed: args.relaxed ?? true}, line, env))
@@ -267,22 +269,26 @@ async function repl(args: Args, ark = new ArkState(), env = new Environment()): 
         /* c8 ignore next 2 */
         process.stdin.setRawMode(false)
       }
-      process.addListener('SIGINT', interpSigintHandler)
-      result = await runWithTraceback(ark)
-      process.removeListener('SIGINT', interpSigintHandler)
-      if (ark.stop) {
-        /* c8 ignore next 2 */
-        console.log('interrupted!')
-      }
-      ({result, env} = extractReturnValues(ark, env, result))
+      process.once('SIGINT', interruptHandler)
+      const returned = extractReturnValues(ark, env, await runWithTraceback(ark, interrupt.signal))
+      result = returned.result
+      env = returned.env
       if (result !== ArkVoid()) {
         debug(toJs(result))
       }
     } catch (error) {
-      if (process.env.DEBUG) {
+      // Discard the variables and loops of blocks that were not finished.
+      ark.pop(ark.frame.locals.length - nLocals)
+      ark.loopStack = []
+      if (interrupt.signal.aborted) {
+        console.log('interrupted!')
+      } else if (process.env.DEBUG) {
         throw error
+      } else {
+        console.error(error instanceof Error ? error.message : error)
       }
-      console.error(error instanceof Error ? error.message : error)
+    } finally {
+      process.removeListener('SIGINT', interruptHandler)
     }
     if (process.stdin.isTTY) {
       /* c8 ignore next 2 */

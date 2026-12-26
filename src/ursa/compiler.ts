@@ -2159,9 +2159,9 @@ export function compile(
   return exp
 }
 
-export async function runWithTraceback(ark: ArkState): Promise<ArkVal> {
+export async function runWithTraceback(ark: ArkState, signal?: AbortSignal): Promise<ArkVal> {
   try {
-    return await ark.run()
+    return await ark.run(signal)
   } catch (e) {
     if (e instanceof ArkRuntimeError) {
       throw new UrsaRuntimeError(e.ark, e.source!, e.message, {cause: e})

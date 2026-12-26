@@ -3,7 +3,7 @@
 // Released under the MIT license.
 
 import {
-  type Instruction, type Operation, run, sleep, spawn,
+  type Instruction, type Operation, type Task, run, sleep, spawn,
 } from 'effection'
 import {type Interval} from 'ohm-js'
 
@@ -51,8 +51,6 @@ class ArkFrameDebugInfo {
 }
 
 export class ArkState {
-  public stop: boolean = false
-
   // Whether the state is that of a generator's body.
   public inGenerator = false
 
@@ -94,8 +92,20 @@ export class ArkState {
     }
   }
 
-  async run(): Promise<ArkVal> {
-    return evalFlat(this)
+  // If `signal' is given, aborting it stops the program, including any
+  // operation it is waiting for, and `run' throws an error.
+  async run(signal?: AbortSignal): Promise<ArkVal> {
+    const task = evalFlat(this)
+    const halt = async () => {
+      // Effection does not halt the task until the result is awaited.
+      await task.halt()
+    }
+    signal?.addEventListener('abort', halt, {once: true})
+    try {
+      return await task
+    } finally {
+      signal?.removeEventListener('abort', halt)
+    }
   }
 }
 
@@ -149,7 +159,7 @@ function makeLocals(typedIds: ArkTypedId[], vals: ArkVal[]): ArkRef[] {
   return locals
 }
 
-async function evalFlat(outerArk: ArkState): Promise<ArkVal> {
+function evalFlat(outerArk: ArkState): Task<ArkVal> {
   return run(() => doEvalFlat(outerArk))
 }
 
@@ -218,10 +228,6 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
   let prevInst
   let counter = 0
   while (inst !== undefined) {
-    if (ark.stop) {
-      /* c8 ignore next 2 -- The REPL was interrupted. */
-      return ArkUndefined()
-    }
     prevInst = inst
     counter += 1
     if (counter % 100000 === 0) {

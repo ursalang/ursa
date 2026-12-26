@@ -4,6 +4,7 @@
 
 import fs from 'fs'
 import path from 'path'
+import {setTimeout} from 'timers/promises'
 import test from 'ava'
 import tmp from 'tmp'
 import {execa} from 'execa'
@@ -146,4 +147,38 @@ test('Run-time error in a function of an Ark JSON program', async (t) => {
 
 Traceback (most recent call last)
   (uninstrumented stack frame)`)
+})
+
+test('REPL: Interrupt a line and carry on', async (t) => {
+  const repl = run([], {})
+  let output = ''
+  repl.stdout!.on('data', (data) => {
+    output += String(data)
+  })
+  const waitFor = async (s: string) => {
+    while (!output.includes(s)) {
+      await setTimeout(10)
+    }
+  }
+  repl.stdin!.write('let a = 5\nlet f = fn() { loop { } }\n')
+  const lines = [
+    '{ let x = 1; print("loop"); loop { } }',
+    'print("function"); f()',
+    'print("sleep"); sleep(1000000)',
+    'print("launch"); await launch { loop { } }',
+  ]
+  let expected = `Welcome to Ursa ${version}.\n> > `
+  for (const line of lines) {
+    const name = /"(.*)"/.exec(line)![1]
+    expected += `> ${name}\ninterrupted!\n`
+    repl.stdin!.write(`${line}\n`)
+    await waitFor(expected.slice(0, -'interrupted!\n'.length))
+    repl.kill('SIGINT')
+    await waitFor(expected)
+  }
+  // Variables still have the right values.
+  repl.stdin!.end('let y = 7\nprint(a)\nprint(y)\n')
+  const {stdout, stderr} = await repl
+  t.is(stdout, `${expected}> > 5\n> 7\n> `)
+  t.is(stderr, '')
 })
