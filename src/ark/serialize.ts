@@ -16,7 +16,7 @@ import {
   ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkBareVariant, ArkImpl, ArkYield,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkTypeFn, ArkInstantiate, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkYield,
   ArkGlobal, ArkLaunch, ArkAwait,
 } from './code.js'
 import {debug} from './util.js'
@@ -96,7 +96,10 @@ export function valToJs(val: ArkVal | ArkExp) {
       const sendType = typeToStr(val.sendType)
       return [
         'gen',
-        val.params.map((l) => [l.name, typeToStr(l.type)]),
+        [
+          ...val.params.map((l) => [l.name, typeToStr(l.type)]),
+          ...val.hiddenParams.map((name) => [name, 'Any']),
+        ],
         typeToStr(val.yieldType),
         doValToJs(val.body),
         ...(sendType === 'Void' ? [] : [sendType]),
@@ -104,7 +107,10 @@ export function valToJs(val: ArkVal | ArkExp) {
     } else if (val instanceof ArkFn) {
       return [
         'fn',
-        val.params.map((l) => [l.name, typeToStr(l.type)]),
+        [
+          ...val.params.map((l) => [l.name, typeToStr(l.type)]),
+          ...val.hiddenParams.map((name) => [name, 'Any']),
+        ],
         typeToStr(val.returnType),
         doValToJs(val.body),
       ]
@@ -142,7 +148,8 @@ export function valToJs(val: ArkVal | ArkExp) {
       return ['isvariant', doValToJs(val.exp), val.variant]
     } else if (val instanceof ArkError) {
       return ['error', val.message]
-    } else if (val instanceof ArkMatch || val instanceof ArkIs) {
+    } else if (val instanceof ArkMatch || val instanceof ArkIs || val instanceof ArkTypeFn
+      || val instanceof ArkInstantiate || val instanceof ArkAssociatedFn) {
       return doValToJs(val.desugar())
     } else if (val instanceof ArkBareVariant) {
       return doValToJs(val.resolved!)
@@ -172,7 +179,7 @@ export function valToJs(val: ArkVal | ArkExp) {
     } else if (val instanceof ArkCall) {
       return [doValToJs(val.fn), ...val.args.map(doValToJs)]
     } else if (val instanceof ArkInvoke) {
-      return ['invoke', doValToJs(val.obj), val.prop, ...val.args.map(doValToJs)]
+      return ['invoke', doValToJs(val.obj), val.prop, ...[...val.args, ...val.typeArgs?.args.flat() ?? []].map(doValToJs)]
     } else if (val instanceof ArkSet) {
       return ['set', doValToJs(val.lexp), doValToJs(val.exp)]
     } else if (val instanceof ArkProperty) {

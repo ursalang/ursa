@@ -116,6 +116,17 @@ export function implsFor(ty: ArkType, builtinImpls: BuiltinImpls): Map<ArkTraitT
   return builtinImpls.get(ty) ?? (ty instanceof ArkStructType ? ty.traits : new Map<ArkTraitType, Impl>())
 }
 
+// Whether a type has an associated function that a trait gives: the one of the
+// given name, or any if no name is given.
+export function hasTraitFunction(ty: ArkType, builtinImpls: BuiltinImpls, name?: string): boolean {
+  for (const trait of implsFor(ty, builtinImpls).keys()) {
+    if (name === undefined ? trait.functions.size > 0 : trait.functions.has(name)) {
+      return true
+    }
+  }
+  return false
+}
+
 // A struct type. A declared struct has a name, and is compared by
 // identity (nominally).
 export class ArkStructType {
@@ -183,6 +194,17 @@ export class ArkTraitType {
     public superTraits: Set<ArkTraitType> = new Set(),
     public typeParameters: ArkTypeVar[] = [],
   ) {}
+
+  // The trait's associated functions, which do not have a `self` parameter.
+  public functions = new Map<string, ArkFnType>()
+
+  // The associated functions of the trait and its super-traits.
+  public allFunctions(): Map<string, ArkFnType> {
+    return new Map([
+      ...[...this.superTraits].flatMap((t) => [...t.allFunctions()]),
+      ...this.functions,
+    ])
+  }
 
   public getMethod(name: string): ArkMethodType | undefined {
     const m = this.methods.get(name)
@@ -263,4 +285,21 @@ export function typeName(ty_: ArkType): string {
     const args = [...ty.typeArguments.values()].map(typeName)
     return `${ty.baseType.name}<${args.join(', ')}>`
   }
+}
+
+// The trait of a type-parameter bound, which may be a generic trait's
+// instance.
+export function boundTrait(bound: ArkType): ArkTraitType | undefined {
+  const ty = prune(bound)
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  return base instanceof ArkTraitType ? base : undefined
+}
+
+// Whether the type that a type parameter stands for is needed when the
+// program runs: it is if one of its bounds has associated functions, as they
+// are called without a value of the type. Such a type parameter is passed as
+// a hidden argument, whose value has the functions as members: see
+// ArkTypeFn.
+export function isReified(param: ArkTypeVar): boolean {
+  return param.bounds.some((b) => boundTrait(b)!.allFunctions().size > 0)
 }

@@ -61,18 +61,18 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
-  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn,
+  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn, type ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkVoidTraitType,
-  ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes,
+  ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
   typeName, prune, isGeneric,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
-  ArkSelfType, ArkStructType, type BuiltinImpls, implsFor, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
+  ArkSelfType, ArkStructType, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
@@ -302,14 +302,6 @@ function findMethod(receiver: ArkType, name: string, builtinImpls: BuiltinImpls)
   return undefined
 }
 
-// The trait of a type-parameter bound, which may be a generic trait's
-// instance.
-function boundTrait(bound: ArkType): ArkTraitType | undefined {
-  const ty = prune(bound)
-  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
-  return base instanceof ArkTraitType ? base : undefined
-}
-
 // Whether a type is a type variable that may be bound.
 function isBindable(ty: ArkType): ty is ArkTypeVar {
   return ty instanceof ArkTypeVar && !ty.isRigid
@@ -463,6 +455,14 @@ class TypeChecker {
   // Functions bound by `let`s, whose types keep their type parameters until
   // they are generalized.
   rigidFns = new Set<ArkFn>()
+
+  // Uses of functions with type parameters that are passed as hidden
+  // arguments, with, for each call that passes some, the type parameters and
+  // the types they stand for (by default, themselves).
+  typeArgUses: {
+    typeArgs: ArkTypeArgs
+    calls: [params: ArkTypeVar[], env: Map<ArkTypeVar, ArkType>][]
+  }[] = []
 
   // Expressions whose value is discarded.
   unused = new Set<ArkExp>()
@@ -737,8 +737,13 @@ class TypeChecker {
     return vars
   }
 
-  instantiate(ty: ArkType, vars: Set<ArkTypeVar>): ArkType {
-    const fresh = new Map<ArkTypeVar, ArkTypeVar>()
+  // Replace type variables in a type by fresh ones, which are recorded in
+  // `fresh`.
+  instantiate(
+    ty: ArkType,
+    vars: Set<ArkTypeVar>,
+    fresh = new Map<ArkTypeVar, ArkType>(),
+  ): ArkType {
     const freshen = (t: ArkType): ArkType | undefined => {
       if (t instanceof ArkTypeVar && vars.has(t)) {
         if (!fresh.has(t)) {
@@ -752,6 +757,73 @@ class TypeChecker {
       return undefined
     }
     return mapType(ty, freshen)
+  }
+
+  // Record the types that type parameters stand for in a use of a function,
+  // for those that are passed as hidden arguments.
+  useTypeArgs(typeArgs: ArkTypeArgs, calls: [ArkTypeVar[], Map<ArkTypeVar, ArkType>][]) {
+    this.typeArgUses.push({typeArgs, calls})
+  }
+
+  // Find the hidden arguments, once all types are known.
+  resolveTypeArgs() {
+    for (const {typeArgs, calls} of this.typeArgUses) {
+      typeArgs.args = calls.map(([params, env]) => params.filter(isReified).map(
+        (param) => this.typeValue(typeArgs, param, env.get(param) ?? param),
+      ))
+    }
+  }
+
+  // The value that represents a type that is passed as the argument for a type
+  // parameter: something whose members include the associated functions of
+  // the traits that bound the type parameter. Usually this is the descriptor
+  // of the type; but if the type's own arguments must be passed to those
+  // functions, it is a struct holding the functions with them already passed.
+  typeValue(typeArgs: ArkTypeArgs, param: ArkTypeVar, ty_: ArkType): ArkExp {
+    const ty = prune(ty_)
+    const fail = (message: string) => {
+      // Don't add to the errors about the types themselves.
+      if (this.errors.length === 0) {
+        this.error(message, typeArgs.sourceLoc)
+      }
+      return new ArkLiteral()
+    }
+    const base = baseType(ty)
+    if (isDynamic(ty) || (ty instanceof ArkTypeVar && !ty.isRigid)) {
+      return fail(`Cannot infer the type parameter ${param.name}, whose functions are used: if it is meant to vary, the enclosing function needs a type parameter for it, with the same bound`)
+    }
+    const value = typeArgs.values.get(base)
+    if (value === undefined) {
+      return fail(`The functions of ${typeName(ty)} are not available here, but are needed for the type parameter ${param.name}`)
+    }
+    if (ty instanceof ArkTypeVar) {
+      return value
+    }
+    const traits = new Set<ArkTraitType>()
+    const addTrait = (trait: ArkTraitType) => {
+      if (trait.functions.size > 0) {
+        traits.add(trait)
+      }
+      trait.superTraits.forEach(addTrait)
+    }
+    param.bounds.forEach((b) => addTrait(boundTrait(b)!))
+    const members = new Map<string, ArkExp>()
+    let needsArgs = false
+    for (const trait of traits) {
+      const impl = implsFor(base, this.builtinImpls).get(trait)!
+      if (!impl.contains(typeArgs.sourceLoc)) {
+        return fail(`${typeName(ty)} does not implement ${trait.name} here: its impl can only be used after it, in the same block`)
+      }
+      const env = implEnvironment(impl, ty, trait)
+      const params = impl.typeParameters.filter(isReified)
+      needsArgs ||= params.length > 0
+      const args = params.map((p) => this.typeValue(typeArgs, p, env.get(p)!))
+      for (const name of trait.functions.keys()) {
+        const fn = new ArkProperty(value, associatedFnName(name), typeArgs.sourceLoc)
+        members.set(fn.prop, args.length > 0 ? new ArkCall(fn, args, typeArgs.sourceLoc) : fn)
+      }
+    }
+    return needsArgs ? new ArkStructLiteral(undefined, members, undefined, typeArgs.sourceLoc) : value
   }
 
   checkArgs(
@@ -775,12 +847,19 @@ class TypeChecker {
 
   // The type of a method as invoked on a receiver: Self is replaced by the
   // type of the receiver, the type parameters in `env` by their arguments,
-  // and the method's own type parameters by fresh type variables.
-  methodInstance(method: ArkMethodType, receiver: ArkType, env: Map<ArkTypeVar, ArkType>): ArkFnType {
+  // and the method's own type parameters by fresh type variables, which are
+  // recorded in `fresh`.
+  methodInstance(
+    method: ArkMethodType,
+    receiver: ArkType,
+    env: Map<ArkTypeVar, ArkType>,
+    fresh = new Map<ArkTypeVar, ArkType>(),
+  ): ArkFnType {
     const type = substSelf(method.type, receiver, env)
     const params = method.type.typeParameters
-    const fresh = new Map(params.map((p) => [p, new ArkTypeVar(this.level, p.name)]))
-    for (const [p, v] of fresh) {
+    const vars = params.map((p): [ArkTypeVar, ArkTypeVar] => [p, new ArkTypeVar(this.level, p.name)])
+    vars.forEach(([p, v]) => fresh.set(p, v))
+    for (const [p, v] of vars) {
       v.bounds = p.bounds.map((b) => substitute(substSelf(b, receiver, env), fresh))
     }
     return substitute(type, fresh) as ArkFnType
@@ -793,7 +872,11 @@ class TypeChecker {
     argTypes: ArkType[],
     env = typeEnvironment(receiver),
   ): ArkType {
-    const fnType = this.methodInstance(method, receiver, env)
+    const fresh = new Map<ArkTypeVar, ArkType>()
+    const fnType = this.methodInstance(method, receiver, env, fresh)
+    if (exp.typeArgs !== undefined) {
+      this.useTypeArgs(exp.typeArgs, [[method.type.typeParameters, fresh]])
+    }
     this.checkArgs(fnType.params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
     return fnType.returnType
   }
@@ -811,6 +894,52 @@ class TypeChecker {
       }
     }
     return []
+  }
+
+  // Whether a type has an associated function of the given name.
+  hasFunction(ty: ArkType, name: string): boolean {
+    return (ty instanceof ArkStructType && ty.functions.has(name))
+      || hasTraitFunction(ty, this.builtinImpls, name)
+  }
+
+  // Find the type of an associated function of a type.
+  inferAssociatedFn(exp: ArkAssociatedFn): ArkType {
+    const {name, ownerType, instance, typeArgs, sourceLoc} = exp
+    const fresh = new Map<ArkTypeVar, ArkType>()
+    if (ownerType instanceof ArkTypeVar) {
+      // A function of a trait that bounds a type parameter.
+      const bound = ownerType.bounds.find((b) => boundTrait(b)!.allFunctions().has(name))!
+      const type = boundTrait(bound)!.allFunctions().get(name)!
+      const res = this.instantiate(
+        substSelf(type, ownerType, typeEnvironment(bound)),
+        new Set(type.typeParameters),
+        fresh,
+      )
+      this.useTypeArgs(typeArgs, [[type.typeParameters, fresh]])
+      return res
+    }
+    let {type, impl} = (ownerType instanceof ArkStructType ? ownerType.functions.get(name) : undefined)
+      ?? {type: undefined, impl: undefined}
+    let trait: ArkTraitType | undefined
+    if (type === undefined) {
+      [trait, impl] = [...implsFor(ownerType, this.builtinImpls)].find(([t]) => t.functions.has(name))!
+      type = trait.functions.get(name)!
+    }
+    const typeArgsOk = instance === undefined || this.checkTypeArguments(instance, sourceLoc)
+    const receiver = instance ?? (isGeneric(ownerType)
+      ? new ArkInstantiatedType(ownerType, impl!.typeParameters.map((p) => new ArkTypeVar(this.level, p.name)))
+      : ownerType)
+    const env = implEnvironment(impl!, receiver, trait)
+    this.useLoc = sourceLoc
+    if (!impl!.contains(sourceLoc)) {
+      this.error(`Function \`${name}' of ${typeName(ownerType)} is not available here: it can only be used after its impl, in the same block`, sourceLoc)
+    } else if (typeArgsOk && !this.meetsConditions(impl!, env)) {
+      this.error(`Function \`${name}' of ${typeName(receiver)} is not available, as ${this.boundFailure}`, sourceLoc)
+    }
+    this.useLoc = undefined
+    const res = this.instantiate(substSelf(type, receiver, env), new Set(type.typeParameters), fresh)
+    this.useTypeArgs(typeArgs, [[impl!.typeParameters, env], [type.typeParameters, fresh]])
+    return res
   }
 
   // Find the type of a method invocation, given the type of the receiver.
@@ -842,7 +971,7 @@ class TypeChecker {
       const isUserType = base instanceof ArkStructType || isTraitValueType(receiver)
       const method = found?.method ?? (isUserType ? universalMethod : undefined)
       if (method === undefined) {
-        const hint = base instanceof ArkStructType && base.functions.has(exp.prop)
+        const hint = this.hasFunction(base, exp.prop)
           ? `: it is a function without \`self', so write ${typeName(base)}.${exp.prop}(…)`
           : ''
         this.error(`Invalid method \`${exp.prop}'${hint}`, exp.sourceLoc)
@@ -862,10 +991,6 @@ class TypeChecker {
       const only = onlyInstance(receiver)
       if (findMethod(only, exp.prop, this.builtinImpls) !== undefined) {
         return this.invoke(exp, only, argTypes)
-      }
-      if (universalMethod === undefined && !receiver.isRigid) {
-        this.error(`Invalid method \`${exp.prop}'`, exp.sourceLoc)
-        return ArkAnyType
       }
     }
     if (universalMethod !== undefined) {
@@ -973,13 +1098,10 @@ class TypeChecker {
           candidates = candidates.filter((c) => this.fitsInvocation(d, c))
         }
         if (candidates.length === 1) {
-          const [candidate] = candidates
-          if (candidate instanceof ArkStructType) {
-            this.unify(d.receiver, isGeneric(candidate) ? this.freshInstance(candidate) : candidate)
-          } else {
-            this.unifyWithTrait(d.receiver, candidate)
+          // The receiver may have a bound that the type does not satisfy.
+          if (this.unifyWithCandidate(d.receiver, candidates[0])) {
+            return true
           }
-          return true
         }
       }
     }
@@ -994,8 +1116,7 @@ class TypeChecker {
       if (d.exp instanceof ArkProperty && eligible(d)) {
         const prop = d.exp.prop
         const structs = d.exp.scope.structs.filter((s) => s.members.has(prop))
-        if (structs.length === 1) {
-          this.unify(d.receiver, structs[0])
+        if (structs.length === 1 && this.unifyWithCandidate(d.receiver, structs[0])) {
           return true
         }
       }
@@ -1006,14 +1127,15 @@ class TypeChecker {
   // Constrain a receiver to have a trait's methods: a built-in trait is
   // also a type, which the receiver becomes; a user-defined trait is only a
   // bound, which the receiver's type variable acquires.
-  unifyWithTrait(receiver_: ArkType, trait: ArkTraitType) {
+  unifyWithCandidate(receiver_: ArkType, candidate: ArkStructType | ArkTraitType): boolean {
     const receiver = prune(receiver_)
-    if (globalTypeSet.has(trait) || !(receiver instanceof ArkTypeVar)) {
-      this.unify(receiver, isGeneric(trait) ? this.freshInstance(trait) : trait)
-    } else {
-      this.save(receiver)
-      receiver.bounds = [...receiver.bounds, isGeneric(trait) ? this.freshInstance(trait) : trait]
+    const ty = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
+    if (candidate instanceof ArkStructType || globalTypeSet.has(candidate) || !(receiver instanceof ArkTypeVar)) {
+      return this.unify(receiver, ty)
     }
+    this.save(receiver)
+    receiver.bounds = [...receiver.bounds, ty]
+    return true
   }
 
   // Resolve deferred invocations and property accesses whose receiver's
@@ -1108,11 +1230,24 @@ class TypeChecker {
     exp.resolved = literal
   }
 
+  // Whether enough is known about the type of the receiver of a deferred
+  // invocation or property access to resolve it.
+  canResolve(d: Deferred, receiver: ArkType): boolean {
+    if (!isBindable(receiver)) {
+      return true
+    }
+    const {prop} = d.exp
+    return d.exp instanceof ArkInvoke && receiver.bounds.length > 0
+      && (receiver.bounds.some((b) => boundTrait(b)!.getMethod(prop) !== undefined)
+        || findMethod(onlyInstance(receiver), prop, this.builtinImpls) !== undefined
+        || ArkStructTraitType.getMethod(prop) !== undefined)
+  }
+
   resolveAllDeferred(level?: number) {
     this.resolveBareVariants(false)
     const eligible = (d: Deferred) => {
       const receiver = prune(d.receiver)
-      return !isUnknown(receiver) || level === undefined
+      return this.canResolve(d, receiver) || level === undefined || !(receiver instanceof ArkTypeVar)
         || receiver.level === undefined || receiver.level > level
     }
     for (;;) {
@@ -1120,7 +1255,7 @@ class TypeChecker {
       let progress = false
       for (const d of [...this.deferred]) {
         const receiver = prune(d.receiver)
-        if (!isUnknown(receiver)) {
+        if (this.canResolve(d, receiver)) {
           this.deferred.splice(this.deferred.indexOf(d), 1)
           this.resolveDeferred(d, receiver)
           progress = true
@@ -1529,6 +1664,23 @@ class TypeChecker {
       this.locations.add(location)
       const scheme = this.schemes.get(location)
       return scheme === undefined ? location.type : this.instantiate(location.type, scheme)
+    } else if (exp instanceof ArkInstantiate) {
+      const {location} = exp.ref
+      this.locations.add(location)
+      const scheme = this.schemes.get(location)
+      const fresh = new Map<ArkTypeVar, ArkType>()
+      this.useTypeArgs(exp.typeArgs, [[exp.typeParameters, fresh]])
+      if (scheme === undefined) {
+        // In its own body, a function has its own type arguments.
+        return location.type
+      }
+      const ty = this.instantiate(location.type, scheme, fresh)
+      for (const p of exp.typeParameters) {
+        if (!fresh.has(p)) { // It is not used in the function's type.
+          fresh.set(p, this.newVar())
+        }
+      }
+      return ty
     } else if (exp instanceof ArkLaunch) {
       return this.given(this.facts, () => this.infer(exp.exp)) // FIXME: should be Operation<T>
     } else if (exp instanceof ArkAwait) {
@@ -1593,6 +1745,20 @@ class TypeChecker {
       return this.rigidFns.has(exp)
         ? exp.type
         : this.instantiate(exp.type, new Set(exp.type.typeParameters))
+    } else if (exp instanceof ArkTypeFn) {
+      const fn = innerFn(exp)!
+      // The functions in impls and traits have no type arguments here, and
+      // nor does a function bound by a `let'.
+      if (exp.typeArgs === undefined || this.rigidFns.has(fn)) {
+        exp.typeArgs = undefined
+        return this.infer(exp.fn)
+      }
+      this.rigidFns.add(fn)
+      const ty = this.infer(exp.fn)
+      const fresh = new Map<ArkTypeVar, ArkType>()
+      const res = this.instantiate(ty, new Set(fn.type.typeParameters), fresh)
+      this.useTypeArgs(exp.typeArgs, [[fn.type.typeParameters, fresh]])
+      return res
     } else if (exp instanceof ArkCall) {
       const fnType = prune(this.infer(exp.fn))
       const paramTypes = fnType instanceof ArkFnType ? fnType.params : undefined
@@ -1625,22 +1791,7 @@ class TypeChecker {
       return this.invoke(exp, objType, argTypes)
     } else if (exp instanceof ArkAssociatedFn) {
       this.infer(exp.obj)
-      const {type, impl} = exp.structType.functions.get(exp.name)!
-      if (!impl.contains(exp.sourceLoc)) {
-        this.error(`Function \`${exp.name}' of ${typeName(exp.structType)} is not available here: it can only be used after its impl, in the same block`, exp.sourceLoc)
-      }
-      if (exp.instance !== undefined) {
-        const ok = this.checkTypeArguments(exp.instance, exp.sourceLoc)
-        const env = implEnvironment(impl, exp.instance)
-        this.useLoc = exp.sourceLoc
-        if (ok && !this.meetsConditions(impl, env)) {
-          this.error(`Function \`${exp.name}' of ${typeName(exp.instance)} is not available, as ${this.boundFailure}`, exp.sourceLoc)
-        }
-        this.useLoc = undefined
-        return this.instantiate(substitute(type, env), new Set(type.typeParameters))
-      }
-      // The type parameters of the impl are inferred.
-      return this.instantiate(type, new Set([...impl.typeParameters, ...type.typeParameters]))
+      return this.inferAssociatedFn(exp)
     } else if (exp instanceof ArkVariantRef) {
       // The value of a unit variant, or the descriptor of a variant with
       // members.
@@ -1712,11 +1863,15 @@ class TypeChecker {
       for (const [name, method] of exp.methods) {
         // The type of a method of a trait impl is that of the trait's
         // method, for the impl's struct.
-        const traitMethod = exp.trait?.methods.get(name)
-        if (method instanceof ArkFn && traitMethod !== undefined) {
-          const {expected, sameParams} = this.expectedMethodType(exp, method.type, traitMethod.type)
-          if (!sameParams || !this.unify(method.type, expected)) {
-            this.error(`Method \`${name}' should have type ${typeName(expected)}, as in trait ${exp.trait!.name}, but has type ${typeName(method.type)}`, method.sourceLoc)
+        const fn = innerFn(method)
+        const functionName = [...exp.trait?.functions.keys() ?? []].find((f) => associatedFnName(f) === name)
+        const traitType = functionName === undefined
+          ? exp.trait?.methods.get(name)?.type
+          : exp.trait!.functions.get(functionName)
+        if (fn !== undefined && traitType !== undefined) {
+          const {expected, sameParams} = this.expectedMethodType(exp, fn.type, traitType)
+          if (!sameParams || !this.unify(fn.type, expected)) {
+            this.error(`Method \`${functionName ?? name}' should have type ${typeName(expected)}, as in trait ${exp.trait!.name}, but has type ${typeName(fn.type)}`, method.sourceLoc)
           }
         }
         this.infer(method)
@@ -1793,8 +1948,9 @@ class TypeChecker {
         this.adopt(bv.location.type, this.level)
       }
       for (const bv of exp.boundVars) {
-        if (!bv.location.isVar && bv.init instanceof ArkFn) {
-          this.rigidFns.add(bv.init)
+        const fn = innerFn(bv.init)
+        if (!bv.location.isVar && fn !== undefined) {
+          this.rigidFns.add(fn)
         }
         const ty = this.infer(bv.init)
         if (!this.unify(bv.location.type, ty)) {
@@ -1806,7 +1962,7 @@ class TypeChecker {
         // Generalize only immutable bindings of functions (the "value
         // restriction"); lower the levels of the type variables of other
         // bindings so that they are not generalized by an outer `let`.
-        if (!bv.location.isVar && bv.init instanceof ArkFn) {
+        if (!bv.location.isVar && innerFn(bv.init) !== undefined) {
           this.schemes.set(bv.location, this.generalize(bv.location.type, outerLevel))
         } else {
           forEachTypeVar(bv.location.type, (v) => {
@@ -2038,6 +2194,7 @@ export function typecheck(
   checker.relaxed = relaxed
   checker.infer(exp)
   checker.resolveAllDeferred()
+  checker.resolveTypeArgs()
   if (!relaxed) {
     checker.checkForAny()
   }
