@@ -25,6 +25,7 @@ Ursa {
     | List
     | Block
     | Fn
+    | "(" Exp TypeAnnotation ")" -- typed
     | "(" Exp ")"       -- paren
 
   Definition = ident Initializer
@@ -151,7 +152,7 @@ Ursa {
     | Exp
 
   Lets = NonemptyListOf<Let, and>
-  Let = (let|var) Definition
+  Let = (let|var) ident TypeAnnotation? Initializer
 
   Use = use Path
 

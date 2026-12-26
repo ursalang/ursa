@@ -25,7 +25,7 @@ import {
   ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
   ArkAssociatedFn, ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
   type ArkTypeScope, emptyTypeScope,
-  ArkCall, ArkInvoke, ArkLet, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
+  ArkCall, ArkInvoke, ArkLet, ArkTyped, ArkFn, ArkGenerator, ArkProperty, ArkSet, ArkReturn, ArkYield,
   ArkBreak, ArkContinue, ArkAwait, ArkLaunch, ArkNamedLoc, ArkLocal,
 } from '../ark/code.js'
 import {
@@ -186,6 +186,21 @@ function maybeType(a: ParserArgs, typeAnnotation: ParserIterationNode): ArkType 
   return typeAnnotation.children.length > 0
     ? typeAnnotation.children[0].children[1].toType(a)
     : new ArkTypeVar()
+}
+
+// The type given by the annotation of a variable or expression, which may not
+// be generic: a function's own type parameters make it so.
+function annotatedType(a: ParserArgs, typeAnnotation: ParserNode): ArkType {
+  const typeNode = typeAnnotation.children[1]
+  const ty = typeNode.toType(a)
+  if (ty instanceof ArkFnType && ty.typeParameters.length > 0) {
+    a.errors.push(new ArkCompilerError(
+      'The type of a variable or expression cannot have type parameters: give them to the function itself, as in `fn<T>(x: T): T {…}\'',
+      typeNode.source,
+    ))
+    return ArkUnknownType
+  }
+  return ty
 }
 
 // Add the type parameters of a function, if any, to the type variables in
@@ -952,7 +967,7 @@ function blockLetNames(statements: ParserNode[]): Set<string> {
     const statement = s.children[0]
     if (statement.ctorName === 'Lets') {
       for (const letNode of statement.children[0].asIteration().children) {
-        names.add(letNode.children[1].children[0].sourceString)
+        names.add(letNode.children[1].sourceString)
       }
     } else if (statement.ctorName === 'Use') {
       const path = statement.children[1].asIteration().children
@@ -1511,36 +1526,44 @@ semantics.addOperation<LetBinding>('toLet(a)', {
   Lets(lets) {
     const letIds: string[] = []
     const letVars: boolean[] = []
+    const annotations: ParserIterationNode[] = []
     for (const l of (lets.asIteration().children)) {
-      const ident = l.children[1].children[0].sourceString
-      const isVar = l.children[0].ctorName === 'var'
+      const [keyword, identNode, typeAnnotation] = l.children
+      const ident = identNode.sourceString
+      const isVar = keyword.ctorName === 'var'
+      annotations.push(typeAnnotation)
       letVars.push(isVar)
       if (letIds.includes(ident)) {
         this.args.a.errors.push(new ArkCompilerError(`Duplicate identifier in let: ${ident}`, this.source))
       }
       letIds.push(ident)
     }
-    // The types of the let-bound variables are inferred by the type checker.
+    // The types of let-bound variables without annotations are inferred by
+    // the type checker.
+    const isAnnotated = annotations.map((annotation) => annotation.children.length > 0)
     const locations = letIds.map(
-      (id, n) => new Location(id, new ArkTypeVar(), letVars[n]),
+      (id, n) => new Location(
+        id,
+        isAnnotated[n] ? annotatedType(this.args.a, annotations[n].children[0]) : new ArkTypeVar(),
+        letVars[n],
+      ),
     )
     for (const [n, l] of lets.asIteration().children.entries()) {
-      if (!letVars[n] && isTypeFn(this.args.a, l.children[1].children[1].children[1])) {
+      if (!letVars[n] && !isAnnotated[n] && isTypeFn(this.args.a, l.children[3].children[1])) {
         typeFnLocations.set(locations[n], [])
       }
     }
     const innerEnv = this.args.a.env.push(locations)
-    const parsedLets = []
-    for (const l of lets.asIteration().children) {
-      parsedLets.push(l.children[1].toDefinition({...this.args.a, env: innerEnv}))
-    }
-    for (const [n, def] of parsedLets.entries()) {
-      typeFnLocations.get(locations[n])?.push(...innerFn(def.exp)!.type.typeParameters)
+    const inits = lets.asIteration().children.map(
+      (l) => l.children[3].children[1].toExp({...this.args.a, env: innerEnv}),
+    )
+    for (const [n, init] of inits.entries()) {
+      typeFnLocations.get(locations[n])?.push(...innerFn(init)!.type.typeParameters)
     }
     const indexBase = this.args.a.env.top().locals.length
     return new LetBinding(
-      parsedLets.map(
-        (def, index) => new ArkBoundVar(locations[index], indexBase + index, def.exp),
+      inits.map(
+        (init, n) => new ArkBoundVar(locations[n], indexBase + n, init, isAnnotated[n]),
       ),
     )
   },
@@ -1629,6 +1652,11 @@ semantics.addOperation<ArkExp>('toExp(a)', {
 
   Implementation(_impl, _typeParams, _target, _forClause, _open, _methods, _sc, _close) {
     return compileImpl(this.args.a, this)
+  },
+
+  PrimaryExp_typed(_open, exp, typeAnnotation, _close) {
+    const a = this.args.a
+    return new ArkTyped(exp.toExp(a), annotatedType(a, typeAnnotation), this.source)
   },
 
   PrimaryExp_paren(_open, exp, _close) {
@@ -2124,6 +2152,15 @@ semantics.addOperation<ArkType>('toType(a)', {
   },
 
   FnType(fn, typeParams, _open, params, _maybeComma, _close, typeAnnotation) {
+    // A lone name would be a parameter without a type, not a type.
+    const untyped = params.asIteration().children.filter((p) => p.children[1].children.length === 0)
+    if (untyped.length > 0) {
+      this.args.a.errors.push(...untyped.map((p) => new ArkCompilerError(
+        'A parameter in a function type must have a name and a type, as in `x: Num\'',
+        p.source,
+      )))
+      return ArkUnknownType
+    }
     return compileFnType(withTypeParams(this.args.a, typeParams), fn, typeParams, params, typeAnnotation).type
   },
 })

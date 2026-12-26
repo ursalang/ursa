@@ -61,7 +61,7 @@ import {
   ArkAnd, ArkAwait, type ArkBoundVar, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
   ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
-  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn, type ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
+  ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn, type ArkTypeArgs, ArkTypeFn, ArkInstantiate, ArkTyped, innerFn,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -1725,6 +1725,10 @@ class TypeChecker {
         }
       }
       return ty
+    } else if (exp instanceof ArkTyped) {
+      this.adopt(exp.annotation, this.level)
+      this.inferAnnotated(exp.exp, exp.annotation)
+      return exp.annotation
     } else if (exp instanceof ArkLaunch) {
       return this.given(this.facts, () => this.infer(exp.exp)) // FIXME: should be Operation<T>
     } else if (exp instanceof ArkAwait) {
@@ -1999,7 +2003,7 @@ class TypeChecker {
       const typeParams = new Set<ArkTypeVar>()
       const outerErrors = this.errors.length
       for (const bv of exp.boundVars) {
-        const fn = bv.location.isVar ? undefined : innerFn(bv.init)
+        const fn = bv.location.isVar || bv.isAnnotated ? undefined : innerFn(bv.init)
         if (fn !== undefined) {
           this.rigidFns.add(fn)
           if (fn.type.typeParameters.length > 0) {
@@ -2013,9 +2017,14 @@ class TypeChecker {
             this.earlyUses.set(bv.location, new Map())
           }
         }
-        (fn !== undefined && this.isDeclared(fn.type) ? declared : undeclared).push(bv)
+        const isDeclared = bv.isAnnotated || (fn !== undefined && this.isDeclared(fn.type));
+        (isDeclared ? declared : undeclared).push(bv)
       }
       for (const bv of [...undeclared, ...declared]) {
+        if (bv.isAnnotated) {
+          this.inferAnnotated(bv.init, bv.location.type)
+          continue
+        }
         // In its own body, a function has its own type arguments.
         const scheme = this.schemes.get(bv.location)
         this.schemes.delete(bv.location)
@@ -2032,8 +2041,9 @@ class TypeChecker {
       for (const bv of exp.boundVars) {
         // Generalize only immutable bindings of functions (the "value
         // restriction"); lower the levels of the type variables of other
-        // bindings so that they are not generalized by an outer `let`.
-        if (!bv.location.isVar && innerFn(bv.init) !== undefined) {
+        // bindings so that they are not generalized by an outer `let`. A
+        // binding with a type annotation has just that type.
+        if (!bv.location.isVar && !bv.isAnnotated && innerFn(bv.init) !== undefined) {
           this.schemes.set(bv.location, this.generalize(bv.location.type, outerLevel))
         } else {
           forEachTypeVar(bv.location.type, (v) => {
@@ -2103,6 +2113,21 @@ class TypeChecker {
     }
     /* c8 ignore next 2 -- All kinds of expression are dealt with above. */
     return exp.type
+  }
+
+  // Check an expression whose type is given by a type annotation.
+  inferAnnotated(exp: ArkExp, annotation: ArkType) {
+    if (exp instanceof ArkFn && exp.type.typeParameters.length === 0) {
+      // Let the annotation give the types that the function leaves out, and
+      // its result be converted to the annotation's. If they do not match,
+      // the error is reported below.
+      this.adopt(exp.type, this.level)
+      this.tryUnifying(() => this.unify(exp.type, annotation))
+    }
+    const ty = this.infer(exp, true, annotation)
+    if (!this.accepts(annotation, ty, exp.sourceLoc)) {
+      this.error(this.boundFailure ?? `Expecting ${typeName(annotation)} found ${typeName(ty)}`, exp.sourceLoc)
+    }
   }
 
   // Infer the type of an element of a list or map literal whose elements'

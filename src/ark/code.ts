@@ -539,11 +539,20 @@ export class ArkMapLiteral extends ArkExp {
   }
 }
 
+// An expression annotated with its type.
+export class ArkTyped extends ArkExp {
+  constructor(public exp: ArkExp, public annotation: ArkType, sourceLoc?: Interval) {
+    super(sourceLoc)
+  }
+}
+
 export class ArkBoundVar {
   constructor(
     public location: Location,
     public index: number,
     public init: ArkExp,
+    // Whether the location's type is given by a type annotation.
+    public isAnnotated = false,
   ) {}
 }
 

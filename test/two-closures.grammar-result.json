@@ -1,126 +1,116 @@
 [
   [
     {
-      "1": {
-        "0": "newAccum",
-        "1": {
-          "0": {
+      "1": "newAccum",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [],
+          "6": {
             "1": null,
-            "3": [],
+            "3": [
+              {
+                "0": "x",
+                "1": {
+                  "0": "Num",
+                  "1": null,
+                  "type": "NamedType"
+                },
+                "type": "Param"
+              }
+            ],
             "6": {
+              "0": "Num",
               "1": null,
-              "3": [
-                {
-                  "0": "x",
-                  "1": {
-                    "0": "Num",
-                    "1": null,
-                    "type": "NamedType"
-                  },
-                  "type": "Param"
-                }
-              ],
-              "6": {
-                "0": "Num",
-                "1": null,
-                "type": "NamedType"
-              },
-              "type": "FnType"
+              "type": "NamedType"
             },
             "type": "FnType"
           },
-          "1": [
-            [
-              {
-                "1": {
-                  "0": "tot",
-                  "1": "0",
-                  "type": "Definition"
-                },
-                "type": "Let"
-              }
-            ],
-            [
-              {
-                "1": {
-                  "0": "f",
-                  "1": {
-                    "0": {
-                      "1": null,
-                      "3": [
-                        {
-                          "0": "x",
-                          "1": {
-                            "0": "Num",
-                            "1": null,
-                            "type": "NamedType"
-                          },
-                          "type": "Param"
-                        }
-                      ],
-                      "6": {
+          "type": "FnType"
+        },
+        "1": [
+          [
+            {
+              "1": "tot",
+              "2": null,
+              "3": "0",
+              "type": "Let"
+            }
+          ],
+          [
+            {
+              "1": "f",
+              "2": null,
+              "3": {
+                "0": {
+                  "1": null,
+                  "3": [
+                    {
+                      "0": "x",
+                      "1": {
                         "0": "Num",
                         "1": null,
                         "type": "NamedType"
                       },
-                      "type": "FnType"
-                    },
-                    "1": [
-                      {
-                        "0": "tot",
-                        "2": {
-                          "0": "tot",
-                          "2": "x",
-                          "type": "SumExp_plus"
-                        },
-                        "type": "Assignment_ass"
-                      }
-                    ],
-                    "type": "Fn"
+                      "type": "Param"
+                    }
+                  ],
+                  "6": {
+                    "0": "Num",
+                    "1": null,
+                    "type": "NamedType"
                   },
-                  "type": "Definition"
+                  "type": "FnType"
                 },
-                "type": "Let"
-              }
-            ],
-            {
-              "0": "tot",
-              "2": "2",
-              "type": "Assignment_ass"
-            },
-            "f"
+                "1": [
+                  {
+                    "0": "tot",
+                    "2": {
+                      "0": "tot",
+                      "2": "x",
+                      "type": "SumExp_plus"
+                    },
+                    "type": "Assignment_ass"
+                  }
+                ],
+                "type": "Fn"
+              },
+              "type": "Let"
+            }
           ],
-          "type": "Fn"
-        },
-        "type": "Definition"
+          {
+            "0": "tot",
+            "2": "2",
+            "type": "Assignment_ass"
+          },
+          "f"
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }
   ],
   [
     {
-      "1": {
-        "0": "accum",
-        "1": {
-          "0": "newAccum",
-          "3": [],
-          "type": "PostfixExp_call"
-        },
-        "type": "Definition"
+      "1": "accum",
+      "2": null,
+      "3": {
+        "0": "newAccum",
+        "3": [],
+        "type": "PostfixExp_call"
       },
       "type": "Let"
     }
   ],
   [
     {
-      "1": {
-        "0": "accum2",
-        "1": {
-          "0": "newAccum",
-          "3": [],
-          "type": "PostfixExp_call"
-        },
-        "type": "Definition"
+      "1": "accum2",
+      "2": null,
+      "3": {
+        "0": "newAccum",
+        "3": [],
+        "type": "PostfixExp_call"
       },
       "type": "Let"
     }

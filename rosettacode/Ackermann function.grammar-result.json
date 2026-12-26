@@ -1,120 +1,118 @@
 [
   [
     {
-      "1": {
-        "0": "A",
-        "1": {
-          "0": {
+      "1": "A",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
+            {
+              "0": "m",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
+            },
+            {
+              "0": "n",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
+            }
+          ],
+          "6": {
+            "0": "Num",
             "1": null,
-            "3": [
+            "type": "NamedType"
+          },
+          "type": "FnType"
+        },
+        "1": [
+          {
+            "0": [
               {
-                "0": "m",
                 "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
+                  "0": "m",
+                  "2": "0",
+                  "type": "CompareExp_eq"
                 },
-                "type": "Param"
+                "2": [
+                  {
+                    "0": "n",
+                    "2": "1",
+                    "type": "SumExp_plus"
+                  }
+                ],
+                "type": "If"
               },
               {
-                "0": "n",
                 "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
-            {
-              "0": [
-                {
-                  "1": {
+                  "0": {
                     "0": "m",
+                    "2": "0",
+                    "type": "CompareExp_gt"
+                  },
+                  "1": "and",
+                  "2": {
+                    "0": "n",
                     "2": "0",
                     "type": "CompareExp_eq"
                   },
-                  "2": [
-                    {
-                      "0": "n",
-                      "2": "1",
-                      "type": "SumExp_plus"
-                    }
-                  ],
-                  "type": "If"
+                  "type": "LogicExp_and"
                 },
-                {
-                  "1": {
-                    "0": {
-                      "0": "m",
-                      "2": "0",
-                      "type": "CompareExp_gt"
-                    },
-                    "1": "and",
-                    "2": {
-                      "0": "n",
-                      "2": "0",
-                      "type": "CompareExp_eq"
-                    },
-                    "type": "LogicExp_and"
+                "2": [
+                  {
+                    "0": "A",
+                    "3": [
+                      {
+                        "0": "m",
+                        "2": "1",
+                        "type": "SumExp_minus"
+                      },
+                      "1"
+                    ],
+                    "type": "PostfixExp_call"
+                  }
+                ],
+                "type": "If"
+              }
+            ],
+            "1": "else",
+            "2": [
+              {
+                "0": "A",
+                "3": [
+                  {
+                    "0": "m",
+                    "2": "1",
+                    "type": "SumExp_minus"
                   },
-                  "2": [
-                    {
-                      "0": "A",
-                      "3": [
-                        {
-                          "0": "m",
-                          "2": "1",
-                          "type": "SumExp_minus"
-                        },
-                        "1"
-                      ],
-                      "type": "PostfixExp_call"
-                    }
-                  ],
-                  "type": "If"
-                }
-              ],
-              "1": "else",
-              "2": [
-                {
-                  "0": "A",
-                  "3": [
-                    {
-                      "0": "m",
-                      "2": "1",
-                      "type": "SumExp_minus"
-                    },
-                    {
-                      "0": "A",
-                      "3": [
-                        "m",
-                        {
-                          "0": "n",
-                          "2": "1",
-                          "type": "SumExp_minus"
-                        }
-                      ],
-                      "type": "PostfixExp_call"
-                    }
-                  ],
-                  "type": "PostfixExp_call"
-                }
-              ],
-              "type": "Ifs"
-            }
-          ],
-          "type": "Fn"
-        },
-        "type": "Definition"
+                  {
+                    "0": "A",
+                    "3": [
+                      "m",
+                      {
+                        "0": "n",
+                        "2": "1",
+                        "type": "SumExp_minus"
+                      }
+                    ],
+                    "type": "PostfixExp_call"
+                  }
+                ],
+                "type": "PostfixExp_call"
+              }
+            ],
+            "type": "Ifs"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

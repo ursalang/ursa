@@ -44,6 +44,15 @@ test('REPL: Variables keep their types', replTest, [
   ['match l.pop() { Some {v = value} => v; None => 0 }', '2'],
   ['l', '[ 1 ]'],
 ])
+test('REPL: Annotated variables', replTest, [
+  ['var o: Option<Num> = None'],
+  ['o := Some {value = 3}; o is Some', 'true'],
+  ['o.unwrapOr(0)', '3'],
+  ['let f: fn(x: Num): Num = fn(x) { x + 1 }'],
+  ['f(2)', '3'],
+  ['f("a")', {error: 'Expecting Num found Str'}],
+])
+
 test('REPL: Assign to a variable', replTest, [
   ['var x = 1; let y = 1; let f = fn(): Num {x}'],
   ['x := 2', '2'],

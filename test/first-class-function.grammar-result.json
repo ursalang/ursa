@@ -1,39 +1,37 @@
 [
   [
     {
-      "1": {
-        "0": "f",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "x",
-                "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
+      "1": "f",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
               "0": "x",
-              "2": "1",
-              "type": "SumExp_plus"
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Num",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          {
+            "0": "x",
+            "2": "1",
+            "type": "SumExp_plus"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

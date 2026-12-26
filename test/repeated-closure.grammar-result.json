@@ -1,53 +1,49 @@
 [
   [
     {
-      "1": {
-        "0": "tot",
-        "1": "0",
-        "type": "Definition"
-      },
+      "1": "tot",
+      "2": null,
+      "3": "0",
       "type": "Let"
     }
   ],
   [
     {
-      "1": {
-        "0": "accum",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "x",
-                "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
+      "1": "accum",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
-              "0": "tot",
-              "2": {
-                "0": "tot",
-                "2": "x",
-                "type": "SumExp_plus"
+              "0": "x",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
               },
-              "type": "Assignment_ass"
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Num",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          {
+            "0": "tot",
+            "2": {
+              "0": "tot",
+              "2": "x",
+              "type": "SumExp_plus"
+            },
+            "type": "Assignment_ass"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

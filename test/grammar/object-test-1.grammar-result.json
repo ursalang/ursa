@@ -1,29 +1,27 @@
 [
   [
     {
-      "1": {
-        "0": "o",
-        "1": {
-          "0": {
-            "0": "ABC",
-            "1": null,
-            "type": "NamedType"
-          },
-          "2": [
-            {
-              "0": "a",
-              "1": "1",
-              "type": "Definition"
-            },
-            {
-              "0": "b",
-              "1": "2",
-              "type": "Definition"
-            }
-          ],
-          "type": "Struct"
+      "1": "o",
+      "2": null,
+      "3": {
+        "0": {
+          "0": "ABC",
+          "1": null,
+          "type": "NamedType"
         },
-        "type": "Definition"
+        "2": [
+          {
+            "0": "a",
+            "1": "1",
+            "type": "Definition"
+          },
+          {
+            "0": "b",
+            "1": "2",
+            "type": "Definition"
+          }
+        ],
+        "type": "Struct"
       },
       "type": "Let"
     }

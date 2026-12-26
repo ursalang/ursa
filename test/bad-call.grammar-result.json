@@ -1,68 +1,62 @@
 [
   [
     {
-      "1": {
-        "0": "h",
-        "1": "3",
-        "type": "Definition"
+      "1": "h",
+      "2": null,
+      "3": "3",
+      "type": "Let"
+    }
+  ],
+  [
+    {
+      "1": "g",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [],
+          "6": {
+            "0": "Num",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
+        },
+        "1": [
+          {
+            "0": "h",
+            "3": [],
+            "type": "PostfixExp_call"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }
   ],
   [
     {
-      "1": {
-        "0": "g",
-        "1": {
-          "0": {
+      "1": "f",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [],
+          "6": {
+            "0": "Num",
             "1": null,
-            "3": [],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
+            "type": "NamedType"
           },
-          "1": [
-            {
-              "0": "h",
-              "3": [],
-              "type": "PostfixExp_call"
-            }
-          ],
-          "type": "Fn"
+          "type": "FnType"
         },
-        "type": "Definition"
-      },
-      "type": "Let"
-    }
-  ],
-  [
-    {
-      "1": {
-        "0": "f",
-        "1": {
-          "0": {
-            "1": null,
+        "1": [
+          {
+            "0": "g",
             "3": [],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
-            {
-              "0": "g",
-              "3": [],
-              "type": "PostfixExp_call"
-            }
-          ],
-          "type": "Fn"
-        },
-        "type": "Definition"
+            "type": "PostfixExp_call"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

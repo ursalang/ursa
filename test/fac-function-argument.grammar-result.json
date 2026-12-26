@@ -1,78 +1,76 @@
 [
   [
     {
-      "1": {
-        "0": "fac",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "self",
-                "1": {
-                  "0": "Any",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              },
-              {
-                "0": "x",
-                "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
+      "1": "fac",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
-              "0": [
-                {
-                  "1": {
-                    "0": "x",
-                    "2": "0",
-                    "type": "CompareExp_eq"
-                  },
-                  "2": [
-                    "1"
-                  ],
-                  "type": "If"
-                }
-              ],
-              "1": "else",
-              "2": [
-                {
-                  "0": "x",
-                  "2": {
-                    "0": "self",
-                    "3": [
-                      "self",
-                      {
-                        "0": "x",
-                        "2": "1",
-                        "type": "SumExp_minus"
-                      }
-                    ],
-                    "type": "PostfixExp_call"
-                  },
-                  "type": "ProductExp_times"
-                }
-              ],
-              "type": "Ifs"
+              "0": "self",
+              "1": {
+                "0": "Any",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
+            },
+            {
+              "0": "x",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Num",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          {
+            "0": [
+              {
+                "1": {
+                  "0": "x",
+                  "2": "0",
+                  "type": "CompareExp_eq"
+                },
+                "2": [
+                  "1"
+                ],
+                "type": "If"
+              }
+            ],
+            "1": "else",
+            "2": [
+              {
+                "0": "x",
+                "2": {
+                  "0": "self",
+                  "3": [
+                    "self",
+                    {
+                      "0": "x",
+                      "2": "1",
+                      "type": "SumExp_minus"
+                    }
+                  ],
+                  "type": "PostfixExp_call"
+                },
+                "type": "ProductExp_times"
+              }
+            ],
+            "type": "Ifs"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

@@ -1,126 +1,122 @@
 [
   [
     {
-      "1": {
-        "0": "is_even",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "n",
-                "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Bool",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
+      "1": "is_even",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
-              "0": [
-                {
-                  "1": {
-                    "0": "n",
-                    "2": "0",
-                    "type": "CompareExp_eq"
-                  },
-                  "2": [
-                    "true"
-                  ],
-                  "type": "If"
-                }
-              ],
-              "1": "else",
-              "2": [
-                {
-                  "0": "is_odd",
-                  "3": [
-                    {
-                      "0": "n",
-                      "2": "1",
-                      "type": "SumExp_minus"
-                    }
-                  ],
-                  "type": "PostfixExp_call"
-                }
-              ],
-              "type": "Ifs"
+              "0": "n",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Bool",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          {
+            "0": [
+              {
+                "1": {
+                  "0": "n",
+                  "2": "0",
+                  "type": "CompareExp_eq"
+                },
+                "2": [
+                  "true"
+                ],
+                "type": "If"
+              }
+            ],
+            "1": "else",
+            "2": [
+              {
+                "0": "is_odd",
+                "3": [
+                  {
+                    "0": "n",
+                    "2": "1",
+                    "type": "SumExp_minus"
+                  }
+                ],
+                "type": "PostfixExp_call"
+              }
+            ],
+            "type": "Ifs"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     },
     {
-      "1": {
-        "0": "is_odd",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "n",
-                "1": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Bool",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
+      "1": "is_odd",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
-              "0": [
-                {
-                  "1": {
-                    "0": "n",
-                    "2": "0",
-                    "type": "CompareExp_eq"
-                  },
-                  "2": [
-                    "false"
-                  ],
-                  "type": "If"
-                }
-              ],
-              "1": "else",
-              "2": [
-                {
-                  "0": "is_even",
-                  "3": [
-                    {
-                      "0": "n",
-                      "2": "1",
-                      "type": "SumExp_minus"
-                    }
-                  ],
-                  "type": "PostfixExp_call"
-                }
-              ],
-              "type": "Ifs"
+              "0": "n",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Bool",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          {
+            "0": [
+              {
+                "1": {
+                  "0": "n",
+                  "2": "0",
+                  "type": "CompareExp_eq"
+                },
+                "2": [
+                  "false"
+                ],
+                "type": "If"
+              }
+            ],
+            "1": "else",
+            "2": [
+              {
+                "0": "is_even",
+                "3": [
+                  {
+                    "0": "n",
+                    "2": "1",
+                    "type": "SumExp_minus"
+                  }
+                ],
+                "type": "PostfixExp_call"
+              }
+            ],
+            "type": "Ifs"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

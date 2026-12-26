@@ -9,7 +9,7 @@ import {
   ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkCapture, ArkContinue, ArkDebugInfo,
   type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet,
   ArkListLiteral, ArkLiteral, ArkLocal, ArkLoop, ArkMapLiteral, type ArkNamedLoc,
-  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkInstantiate, ArkTypeFn, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet,
+  ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkInstantiate, ArkTypeFn, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkOr, ArkProperty, ArkReturn, ArkSequence, ArkSet, ArkTyped,
   ArkYield,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
@@ -637,6 +637,8 @@ export function expToInsts(exp: ArkExp, externalSyms = globals, impls = new Prog
         ),
         new ArkLetBlockCloseInst(exp.sourceLoc, blockInsts.id),
       )
+    } else if (exp instanceof ArkTyped) {
+      return doExpToInsts(exp.exp, innerLoop, innerFn, sym)
     } else if (exp instanceof ArkSequence) {
       if (exp.exps.length === 0) {
         return ArkInsts.chain(new ArkLiteralInst(exp.sourceLoc, ArkVoid()))

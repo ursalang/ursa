@@ -238,7 +238,7 @@ testGroup('Generators', [
   ['let g = gen(): Step<Num, Num> { var t = 0; loop { t := t + (yield t) } }; match g() { Done => 0; Yielded { next } => { next(5); match next(1) { Done => 0; Yielded { value } => value } } }', 1, ArkNumberTraitType],
   ['let g = gen() { yield "a" }; match g() { Done => ""; Yielded { value } => value }', 'a', ArkStringTraitType],
   ['let first = fn(g: Gen<Void, Num>): Num { match g(void) { Done => 0; Yielded { value } => value } }; first(fn(x: Void): Step<Void, Num> { gen(): Num { yield 3 }() })', 3, ArkNumberTraitType],
-  ['let f = fn(g: gen(Num): Num): Step<Void, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
+  ['let f = fn(g: gen(n: Num): Num): Step<Void, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
   ['var t = 0; for x in [1, 2].iter() { for y in [10, 20].iter() { t := t + x * y } }; t', 90, ArkNumberTraitType],
 ])
 
@@ -2712,3 +2712,99 @@ testRelaxedGroup('Less common programs in relaxed mode', [
   ['let f = fn(x: Unknown): Num { 3 }; 1', 1, ArkNumberTraitType],
   ['let f = fn(g: Any): Num { g(1, 2, 3) }; f(fn(a: Num): Num { a })', 1, ArkNumberTraitType],
 ])
+
+const annotationShapes = 'trait Shape { area: fn(self): Num }; struct Sq { s: Num }; impl Shape for Sq { area: fn(self) { self.s * self.s } }; struct Rect { w: Num; h: Num }; impl Shape for Rect { area: fn(self) { self.w * self.h } }; '
+
+testGroup('Type annotations', [
+  ['let x: Num = 1; x', 1, ArkNumberTraitType],
+  ['var x: Num = 1; x := 2; x', 2, ArkNumberTraitType],
+  ['let a: Num = 1 and let b: Str = "x"; b', 'x', ArkStringTraitType],
+  ['(1 + 2: Num) * 2', 6, ArkNumberTraitType],
+  ['let f = fn(o: Option<Num>): Num { o.unwrapOr(4) }; f((None: Option<Num>))', 4, ArkNumberTraitType],
+  ['let m = {(1: Num): ("a": Str)}; m.get(1).unwrapOr("b")', 'a', ArkStringTraitType],
+  ['let xs: List<Num> = []; xs.len()', 0, ArkNumberTraitType],
+  ['let xs = ([]: List<Num>); xs.len()', 0, ArkNumberTraitType],
+  // Missing type arguments are inferred.
+  ['let xs: List = [1, 2]; xs.get(1)', 2, ArkNumberTraitType],
+  ['let o: Option<Num> = None; o.unwrapOr(5)', 5, ArkNumberTraitType],
+  ['let o: Option<Num> = Some {value = 1}; if o is Some { o.value } else { 0 }', 1, ArkNumberTraitType],
+  [`${annotationShapes}var s: Shape = Sq {s = 2}; let a = s.area(); s := Rect {w = 2; h = 3}; a + s.area()`, 10, ArkNumberTraitType],
+  [`${annotationShapes}var s = (Sq {s = 2}: Shape); s := Rect {w = 2; h = 3}; s.area()`, 6, ArkNumberTraitType],
+  [`${annotationShapes}let l: List<Shape> = [Sq {s = 2}, Rect {w = 2; h = 3}]; l.get(0).area() + l.get(1).area()`, 10, ArkNumberTraitType],
+  // An annotation gives the types that a function leaves out.
+  ['let add: fn(a: Num, b: Num): Num = fn(a, b) { a + b }; add(1, 2)', 3, ArkNumberTraitType],
+  ['let fact: fn(n: Num): Num = fn(n) { if n == 0 {1} else {n * fact(n - 1)} }; fact(4)', 24, ArkNumberTraitType],
+  [`${annotationShapes}let mk: fn(): Shape = fn() { Sq {s = 3} }; mk().area()`, 9, ArkNumberTraitType],
+  ['let g: gen(n: Num): Num = gen(n) { yield n; yield n + 1 }; var t = 0; for i in g(1) { t := t + i }; t', 3, ArkNumberTraitType],
+  // An annotated variable has one instance of a generic function's type.
+  ['let id: fn(x: Num): Num = fn<T>(x: T): T { x }; id(3)', 3, ArkNumberTraitType],
+  ['let a: fn(x: Num): Num = fn(x) { b(x) } and let b = fn<T>(x: T): T { x }; a(1)', 1, ArkNumberTraitType],
+  ['trait New { new: fn(): Self }; struct S { n: Num }; impl New for S { new: fn() { S {n = 1} } }; let f: fn(x: S): S = fn<T: New>(x: T): T { T.new() }; f(S {n = 4}).n', 1, ArkNumberTraitType],
+  ['let f = fn<T>(x: T): T { let y: T = x; y }; f("a")', 'a', ArkStringTraitType],
+])
+
+testRelaxedGroup('Type annotations in relaxed mode', [
+  ['let x: Any = 1; x', 1, ArkAnyType],
+])
+
+testCompileError('Value that does not match its annotation', 'let x: Str = 1; x', `\
+Line 1, col 14:
+> 1 | let x: Str = 1; x
+                   ^
+
+Expecting Str found Num`)
+
+testCompileError('Annotated expression of the wrong type', '(1: Str)', `\
+Line 1, col 2:
+> 1 | (1: Str)
+       ^
+
+Expecting Str found Num`)
+
+testCompileError('Annotated function used at another type', 'let id: fn(x: Num): Num = fn<T>(x: T): T { x }; id("a")', `\
+Line 1, col 52:
+> 1 | let id: fn(x: Num): Num = fn<T>(x: T): T { x }; id("a")
+                                                         ^~~
+
+Expecting Num found Str`)
+
+testCompileError('Annotation with an unknown type', 'let x: Bad = 1; x', `\
+Line 1, col 8:
+> 1 | let x: Bad = 1; x
+             ^~~
+
+Bad type \`Bad'`)
+
+testCompileError('Assignment to an annotated expression', 'var x = 1; (x: Num) := 2', `\
+Line 1, col 12:
+> 1 | var x = 1; (x: Num) := 2
+                 ^~~~~~~~
+
+Bad lvalue`)
+
+testCompileError('Annotation with type parameters', 'let id: fn<T>(x: T): T = fn(x) { x }; id(1)', `\
+Line 1, col 9:
+> 1 | let id: fn<T>(x: T): T = fn(x) { x }; id(1)
+              ^~~~~~~~~~~~~~
+
+The type of a variable or expression cannot have type parameters: give them to the function itself, as in \`fn<T>(x: T): T {…}'`)
+
+testCompileError('Function type with an unnamed parameter', 'let f = fn(g: fn(Num): Num) { g(1) }; 1', `\
+Line 1, col 18:
+> 1 | let f = fn(g: fn(Num): Num) { g(1) }; 1
+                       ^~~
+
+A parameter in a function type must have a name and a type, as in \`x: Num'`)
+
+testCompileError('Function type with unnamed parameters', 'let f = fn(g: fn(Num, Num): Num) { g(1, 2) }; 1', `\
+Line 1, col 18:
+> 1 | let f = fn(g: fn(Num, Num): Num) { g(1, 2) }; 1
+                       ^~~
+
+A parameter in a function type must have a name and a type, as in \`x: Num'
+
+Line 1, col 23:
+> 1 | let f = fn(g: fn(Num, Num): Num) { g(1, 2) }; 1
+                            ^~~
+
+A parameter in a function type must have a name and a type, as in \`x: Num'`)

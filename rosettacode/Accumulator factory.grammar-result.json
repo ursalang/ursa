@@ -1,14 +1,27 @@
 [
   [
     {
-      "1": {
-        "0": "fac",
-        "1": {
-          "0": {
+      "1": "fac",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
+            {
+              "0": "n",
+              "1": {
+                "0": "Num",
+                "1": null,
+                "type": "NamedType"
+              },
+              "type": "Param"
+            }
+          ],
+          "6": {
             "1": null,
             "3": [
               {
-                "0": "n",
+                "0": "f",
                 "1": {
                   "0": "Num",
                   "1": null,
@@ -18,6 +31,25 @@
               }
             ],
             "6": {
+              "0": "Num",
+              "1": null,
+              "type": "NamedType"
+            },
+            "type": "FnType"
+          },
+          "type": "FnType"
+        },
+        "1": [
+          [
+            {
+              "1": "tot",
+              "2": null,
+              "3": "n",
+              "type": "Let"
+            }
+          ],
+          {
+            "0": {
               "1": null,
               "3": [
                 {
@@ -37,73 +69,35 @@
               },
               "type": "FnType"
             },
-            "type": "FnType"
-          },
-          "1": [
-            [
+            "1": [
               {
-                "1": {
+                "0": "tot",
+                "2": {
                   "0": "tot",
-                  "1": "n",
-                  "type": "Definition"
+                  "2": "f",
+                  "type": "SumExp_plus"
                 },
-                "type": "Let"
+                "type": "Assignment_ass"
               }
             ],
-            {
-              "0": {
-                "1": null,
-                "3": [
-                  {
-                    "0": "f",
-                    "1": {
-                      "0": "Num",
-                      "1": null,
-                      "type": "NamedType"
-                    },
-                    "type": "Param"
-                  }
-                ],
-                "6": {
-                  "0": "Num",
-                  "1": null,
-                  "type": "NamedType"
-                },
-                "type": "FnType"
-              },
-              "1": [
-                {
-                  "0": "tot",
-                  "2": {
-                    "0": "tot",
-                    "2": "f",
-                    "type": "SumExp_plus"
-                  },
-                  "type": "Assignment_ass"
-                }
-              ],
-              "type": "Fn"
-            }
-          ],
-          "type": "Fn"
-        },
-        "type": "Definition"
+            "type": "Fn"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }
   ],
   [
     {
-      "1": {
-        "0": "x",
-        "1": {
-          "0": "fac",
-          "3": [
-            "1"
-          ],
-          "type": "PostfixExp_call"
-        },
-        "type": "Definition"
+      "1": "x",
+      "2": null,
+      "3": {
+        "0": "fac",
+        "3": [
+          "1"
+        ],
+        "type": "PostfixExp_call"
       },
       "type": "Let"
     }

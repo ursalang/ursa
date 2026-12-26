@@ -34,7 +34,7 @@ function parse(
     Loop: {1: 1},
     Statement_break: {1: 1},
     Statement_return: {1: 1},
-    Let: {1: 1},
+    Let: {1: 1, 2: 2, 3: 3},
     // The following are to work around https://github.com/ohmjs/ohm/issues/463
     LogicNotExp_not: {1: 1},
     UnaryExp_bitwise_not: {1: 1},

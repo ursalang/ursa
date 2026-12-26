@@ -130,11 +130,32 @@ testGroup('loop and break', [
 ])
 
 testGroup('let', [
-  ['let a = 3; a', [[{1: {0: 'a', 1: '3', type: 'Definition'}, type: 'Let'}], 'a']],
+  ['let a = 3; a', [
+    [
+      {
+        1: 'a', 2: null, 3: '3', type: 'Let',
+      },
+    ],
+    'a',
+  ]],
   ['let b = 5; b := 7; b', [
-    [{1: {0: 'b', 1: '5', type: 'Definition'}, type: 'Let'}],
+    [
+      {
+        1: 'b', 2: null, 3: '5', type: 'Let',
+      },
+    ],
     {0: 'b', 2: '7', type: 'Assignment_ass'},
     'b',
+  ]],
+  ['let a: Num = 3; (a: Num)', [
+    [
+      {
+        1: 'a', 2: {0: 'Num', 1: null, type: 'NamedType'}, 3: '3', type: 'Let',
+      },
+    ],
+    {
+      1: 'a', 2: {0: 'Num', 1: null, type: 'NamedType'}, type: 'PrimaryExp_typed',
+    },
   ]],
 ])
 

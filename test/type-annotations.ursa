@@ -1,0 +1,46 @@
+// Type annotations on variables and expressions.
+
+trait Shape {
+    area: fn(self): Num
+}
+
+struct Square {
+    side: Num
+}
+
+impl Shape for Square {
+    area: fn(self): Num {
+        self.side * self.side
+    }
+}
+
+struct Rectangle {
+    width: Num
+    height: Num
+}
+
+impl Shape for Rectangle {
+    area: fn(self): Num {
+        self.width * self.height
+    }
+}
+
+let shapes: List<Shape> = [Square {side = 2}, Rectangle {width = 2; height = 3}]
+var total: Num = 0
+for i in range(shapes.len()) {
+    total := total + shapes.get(i).area()
+}
+print(total)
+
+let double: fn(x: Num): Num = fn(x) {
+    x * 2
+} and let name: Str = "double"
+print(name + " " + double(4).toString())
+
+let show = fn(o: Option<Num>) {
+    match o {
+        Some {value} => print(value)
+        None => print("nothing")
+    }
+}
+show((None: Option<Num>))

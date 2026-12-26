@@ -43,6 +43,7 @@ import {
   ['Structs and methods', 'test/structs'],
   ['Traits', 'test/traits'],
   ['Enums and match', 'test/enums'],
+  ['Type annotations', 'test/type-annotations'],
   ['Variant tests with is, and else in match', 'test/is'],
 
   // Compiler error tests

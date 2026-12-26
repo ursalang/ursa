@@ -13,7 +13,7 @@ import {
   ArkInstantiatedType, ArkTraitType, ArkTypeVar,
 } from './type.js'
 import {
-  ArkExp, ArkSequence,
+  ArkExp, ArkSequence, ArkTyped,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
   ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkTypeFn, ArkInstantiate, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkYield,
@@ -183,6 +183,8 @@ export function valToJs(val: ArkVal | ArkExp) {
       return ['set', doValToJs(val.lexp), doValToJs(val.exp)]
     } else if (val instanceof ArkProperty) {
       return ['prop', val.prop, doValToJs(val.obj)]
+    } else if (val instanceof ArkTyped) {
+      return doValToJs(val.exp)
     } else if (val instanceof ArkSequence) {
       return ['seq', ...val.exps.map(doValToJs)]
     } else if (val instanceof ArkIf) {

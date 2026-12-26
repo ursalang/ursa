@@ -1,120 +1,114 @@
 [
   [
     {
-      "1": {
-        "0": "sum",
-        "1": {
-          "0": {
-            "1": null,
-            "3": [
-              {
-                "0": "l",
-                "1": {
-                  "0": "List",
-                  "1": {
-                    "1": [
-                      {
-                        "0": "Num",
-                        "1": null,
-                        "type": "NamedType"
-                      }
-                    ],
-                    "2": null,
-                    "type": "TypeArgs"
-                  },
-                  "type": "NamedType"
-                },
-                "type": "Param"
-              }
-            ],
-            "6": {
-              "0": "Num",
-              "1": null,
-              "type": "NamedType"
-            },
-            "type": "FnType"
-          },
-          "1": [
-            [
-              {
-                "1": {
-                  "0": "tot",
-                  "1": "0",
-                  "type": "Definition"
-                },
-                "type": "Let"
-              }
-            ],
-            [
-              {
-                "1": {
-                  "0": "i",
-                  "1": "0",
-                  "type": "Definition"
-                },
-                "type": "Let"
-              }
-            ],
+      "1": "sum",
+      "2": null,
+      "3": {
+        "0": {
+          "1": null,
+          "3": [
             {
-              "1": [
-                {
-                  "0": [
+              "0": "l",
+              "1": {
+                "0": "List",
+                "1": {
+                  "1": [
                     {
-                      "1": {
-                        "0": "i",
-                        "2": {
-                          "0": "l",
-                          "2": "len",
-                          "5": [],
-                          "type": "PostfixExp_invoke"
-                        },
-                        "type": "CompareExp_eq"
-                      },
-                      "2": [
-                        {
-                          "1": "tot",
-                          "type": "Statement_break"
-                        }
-                      ],
-                      "type": "If"
+                      "0": "Num",
+                      "1": null,
+                      "type": "NamedType"
                     }
                   ],
-                  "1": null,
                   "2": null,
-                  "type": "Ifs"
+                  "type": "TypeArgs"
                 },
-                {
-                  "0": "tot",
-                  "2": {
-                    "0": "tot",
-                    "2": {
-                      "0": "l",
-                      "2": "get",
-                      "5": [
-                        "i"
-                      ],
-                      "type": "PostfixExp_invoke"
-                    },
-                    "type": "SumExp_plus"
-                  },
-                  "type": "Assignment_ass"
-                },
-                {
-                  "0": "i",
-                  "2": {
-                    "0": "i",
-                    "2": "1",
-                    "type": "SumExp_plus"
-                  },
-                  "type": "Assignment_ass"
-                }
-              ],
-              "type": "Loop"
+                "type": "NamedType"
+              },
+              "type": "Param"
             }
           ],
-          "type": "Fn"
+          "6": {
+            "0": "Num",
+            "1": null,
+            "type": "NamedType"
+          },
+          "type": "FnType"
         },
-        "type": "Definition"
+        "1": [
+          [
+            {
+              "1": "tot",
+              "2": null,
+              "3": "0",
+              "type": "Let"
+            }
+          ],
+          [
+            {
+              "1": "i",
+              "2": null,
+              "3": "0",
+              "type": "Let"
+            }
+          ],
+          {
+            "1": [
+              {
+                "0": [
+                  {
+                    "1": {
+                      "0": "i",
+                      "2": {
+                        "0": "l",
+                        "2": "len",
+                        "5": [],
+                        "type": "PostfixExp_invoke"
+                      },
+                      "type": "CompareExp_eq"
+                    },
+                    "2": [
+                      {
+                        "1": "tot",
+                        "type": "Statement_break"
+                      }
+                    ],
+                    "type": "If"
+                  }
+                ],
+                "1": null,
+                "2": null,
+                "type": "Ifs"
+              },
+              {
+                "0": "tot",
+                "2": {
+                  "0": "tot",
+                  "2": {
+                    "0": "l",
+                    "2": "get",
+                    "5": [
+                      "i"
+                    ],
+                    "type": "PostfixExp_invoke"
+                  },
+                  "type": "SumExp_plus"
+                },
+                "type": "Assignment_ass"
+              },
+              {
+                "0": "i",
+                "2": {
+                  "0": "i",
+                  "2": "1",
+                  "type": "SumExp_plus"
+                },
+                "type": "Assignment_ass"
+              }
+            ],
+            "type": "Loop"
+          }
+        ],
+        "type": "Fn"
       },
       "type": "Let"
     }

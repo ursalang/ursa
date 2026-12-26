@@ -1,33 +1,31 @@
 [
   [
     {
-      "1": {
-        "0": "t",
-        "1": {
-          "1": [
-            {
-              "0": "\"a\"",
-              "2": "1",
-              "type": "KeyValue"
+      "1": "t",
+      "2": null,
+      "3": {
+        "1": [
+          {
+            "0": "\"a\"",
+            "2": "1",
+            "type": "KeyValue"
+          },
+          {
+            "0": "\"b\"",
+            "2": {
+              "0": "2",
+              "2": "0",
+              "type": "SumExp_plus"
             },
-            {
-              "0": "\"b\"",
-              "2": {
-                "0": "2",
-                "2": "0",
-                "type": "SumExp_plus"
-              },
-              "type": "KeyValue"
-            },
-            {
-              "0": "3",
-              "2": "4",
-              "type": "KeyValue"
-            }
-          ],
-          "type": "Map"
-        },
-        "type": "Definition"
+            "type": "KeyValue"
+          },
+          {
+            "0": "3",
+            "2": "4",
+            "type": "KeyValue"
+          }
+        ],
+        "type": "Map"
       },
       "type": "Let"
     }
