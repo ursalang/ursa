@@ -1,0 +1,84 @@
+name: Build release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and pack
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag matches the package version
+        run: |
+          version=$(jq -r .version package.json)
+          test "$TAG" = "v$version" || { echo "Tag $TAG does not match version $version in package.json"; exit 1; }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install Topiary
+        run: cargo install topiary-cli --locked
+      - name: Install dependencies
+        run: npm install
+      # The slow tests can take nearly 5 minutes, AVA's usual timeout here.
+      - name: Build and test
+        run: npm run test-all -- --timeout=15m
+      - name: Pack
+        run: |
+          mkdir dist
+          npm pack --pack-destination dist
+      - name: Upload the package for the release jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  # This job can publish to npm, so it runs no code from the project or its
+  # dependencies: it just uploads the package built above.
+  npm-release:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      # Trusted publishing needs npm >= 11.5.1, which Node 26 has.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Publish to npm
+        run: npm publish --access public ./dist/*.tgz
+
+  # The release is a draft, so that release notes can be added.
+  github-release:
+    name: Make draft GitHub release
+    needs: npm-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Make the release
+        run: gh release create "$TAG" --draft --verify-tag --title "Release $TAG" dist/*

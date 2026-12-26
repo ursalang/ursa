@@ -68,3 +68,17 @@ To run the tests:
 ```sh
 npm test
 ```
+
+### Releasing
+
+With a clean checkout of `main`, run:
+
+```sh
+npm version patch # or minor, or major
+git push --follow-tags
+```
+
+Pushing the tag runs the workflow `release.yml`, which tests the package,
+publishes it to npm using [trusted
+publishing](https://docs.npmjs.com/trusted-publishers), and makes a draft
+GitHub release. Add release notes to the draft, and publish it.
