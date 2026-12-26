@@ -10,7 +10,8 @@ use js.document
 use js.setTimeout
 use js.Infinity
 
-Struct {
+// The members of this struct are the prelude's global values.
+struct Prelude {
   // Various JavaScript facilities
   JSON = JSON
   RegExp = RegExp
@@ -38,3 +39,5 @@ Struct {
     }
   }
 }
+
+Prelude {}
