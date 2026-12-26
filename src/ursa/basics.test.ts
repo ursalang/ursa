@@ -782,6 +782,20 @@ Line 1, col 1:
 
 Struct P used before its declaration`)
 
+testCompileError('Variant used before the declaration of its enum', 'let x = A; enum E { A; B }', `\
+Line 1, col 9:
+> 1 | let x = A; enum E { A; B }
+              ^
+
+Enum E used before its declaration`)
+
+testCompileError('Variant with members used before the declaration of its enum', 'let x = Foo {a = 1}; enum E { Foo {a: Num} }', `\
+Line 1, col 9:
+> 1 | let x = Foo {a = 1}; enum E { Foo {a: Num} }
+              ^~~
+
+Enum E used before its declaration`)
+
 testCompileError('Method used before its impl', 'struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }', `\
 Line 1, col 41:
 > 1 | struct C { n: Num }; let c = C {n = 2}; c.twice(); impl C { twice: fn(self) { self.n * 2 } }

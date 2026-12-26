@@ -1197,24 +1197,30 @@ function compileVariantLiteral(
 }
 
 // A variant named without its enum, if some enums in scope have a variant
-// of that name.
+// of that name. It is an error if they are all declared later.
 function bareVariant(
   a: ParserArgs,
-  name: string,
+  nameNode: ParserNode,
   inits: Map<string, ArkExp> | undefined,
   source: Interval,
-): ArkBareVariant | undefined {
+): ArkExp | undefined {
+  const name = nameNode.sourceString
   const candidates = new Map<ArkEnumType, ArkExp>()
+  let laterEnum: ArkEnumType | undefined
   for (const ty of new Set((a.types ?? globalTypes).values())) {
     if (ty instanceof ArkEnumType && ty.variants.has(name)) {
       try {
         candidates.set(ty, symRefWithSource(a.env, descriptorName(ty.name), source))
       } catch {
         // The enum is declared later in its block.
+        laterEnum ??= ty
       }
     }
   }
-  return candidates.size === 0 ? undefined : new ArkBareVariant(name, candidates, inits, source)
+  if (candidates.size === 0) {
+    return laterEnum && descriptorRef(a, laterEnum, nameNode.source)
+  }
+  return new ArkBareVariant(name, candidates, inits, source)
 }
 
 // Compile a `match`. The value matched is bound to a hidden variable, and
@@ -1633,7 +1639,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     // A variant named without its enum.
     if (type.children[1].children.length === 0 && !a.typeVars?.has(type.sourceString)
       && !(a.types ?? globalTypes).has(type.sourceString)) {
-      const variant = bareVariant(a, type.sourceString, inits, this.source)
+      const variant = bareVariant(a, type, inits, this.source)
       if (variant !== undefined) {
         return variant
       }
@@ -1989,7 +1995,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
         ? ref
         : new ArkInstantiate(ref as ArkNamedLoc, typeParams, makeTypeArgs(this.args.a, this.source), this.source)
     } catch (error) {
-      const variant = bareVariant(this.args.a, ident.sourceString, undefined, this.source)
+      const variant = bareVariant(this.args.a, this, undefined, this.source)
       if (variant === undefined) {
         throw error
       }
