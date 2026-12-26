@@ -5,7 +5,9 @@
 import {ArkLet, ArkSequence, type ArkExp} from './code.js'
 import {Environment, type Location} from './compiler-utils.js'
 import {globalTypes, ProgramImpls} from './data.js'
-import {ArkStructType, type ArkType, type ArkTypeVar, type BuiltinImpls} from './type.js'
+import {
+  ArkStructType, type ArkType, type ArkTypeVar, type BuiltinImpls, type SavedTypeVar, undoTypeVars,
+} from './type.js'
 
 export class Session {
   // The variables declared so far at the top level. They stay on the
@@ -23,6 +25,34 @@ export class Session {
   // The impls for built-in types, for the compiler, and for the interpreter.
   builtinImpls: BuiltinImpls = new Map()
   programImpls = new ProgramImpls()
+
+  // The changes made to type variables since the last checkpoint. (The types of
+  // some struct members are inferred from their first use.)
+  trail: SavedTypeVar[] = []
+
+  // Start a line. The function returned undoes what it declared, for use if it
+  // fails or is interrupted. It does not undo the line's other effects, such as
+  // assignments.
+  checkpoint(): () => void {
+    const {env, types, builtinImpls} = this
+    const structs = this.structs().map((ty) => ({
+      ty,
+      methods: new Map(ty.methods),
+      methodImpls: new Map(ty.methodImpls),
+      functions: new Map(ty.functions),
+      traits: new Map(ty.traits),
+    }))
+    const undoImpls = this.programImpls.checkpoint()
+    this.trail = []
+    return () => {
+      Object.assign(this, {env, types, builtinImpls})
+      for (const {ty, ...saved} of structs) {
+        Object.assign(ty, saved)
+      }
+      undoTypeVars(this.trail)
+      undoImpls()
+    }
+  }
 
   // The structs and enums that are in scope from earlier lines.
   structs(): ArkStructType[] {

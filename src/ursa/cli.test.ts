@@ -138,6 +138,26 @@ test('REPL: A line that fails declares nothing', replTest, [
   ['for i in [1, 2].iter() { print(i) }', '1\n2'],
   ['z', '1'],
 ])
+test('REPL: A line that fails leaves no impls', replTest, [
+  ['struct P { x: Num }; trait Show { show: fn(self): Str }'],
+  ['impl P { get: fn(self): Num {"a"} }', {error: 'Type of function body does not match function return type'}],
+  ['impl P { get: fn(self): Num {self.x} }; [1].get(5)', {error: 'get: no element at index 5'}],
+  ['P {x = 1}.get()', {error: "Invalid method `get'"}],
+  ['impl P { get: fn(self): Num {self.x + 1} }'],
+  ['P {x = 1}.get()', '2'],
+  ['impl Eq for P { equals: fn(self, _other: Self): Bool {true} }; [1].get(5)', {error: 'get: no element at index 5'}],
+  ['let p = P {x = 1}; p == P {x = 1}', 'false'],
+  ['impl Show for Num { show: fn(self): Str {"n"} }; [1].get(5)', {error: 'get: no element at index 5'}],
+  ['3.show()', {error: "Invalid method `show'"}],
+  ['impl Show for Num { show: fn(self): Str {"m"} }'],
+  ['3.show()', "'m'"],
+])
+test('REPL: A line that fails does not fix the type of a struct member', replTest, [
+  ['struct P { x }'],
+  ['P {x = 1} + 1', {error: "Invalid method `add'"}],
+  ['P {x = "a"}.x', "'a'"],
+  ['P {x = 1}.x', {error: "Member `x' of struct P should be Str, but is Num"}],
+])
 test('REPL: JSON syntax', replTest, [
   ['["let",[["const","a","Num",1],["var","b","Num",2]],"a"]', '1'],
   ['["set","b",5]', '5'],

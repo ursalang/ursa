@@ -510,12 +510,35 @@ export function checkCallable(val: ArkVal): ArkCallable {
 export class ProgramImpls {
   private methods = new Map<object, Map<string, ArkCallable>>()
 
+  // While not undefined, the methods and members that descriptors had before
+  // methods were added to them.
+  private saved: Map<ArkStructDescriptor, {methods: Map<string, ArkCallable>, members: Map<string, ArkVal>}> | undefined
+
   addMethods(descriptor: ArkStructDescriptor, methods: Map<string, ArkVal>) {
     if ([...builtinDescriptors.values()].includes(descriptor)) {
       const key = typeKey(descriptor)
       this.methods.set(key, new Map([...this.methods.get(key) ?? [], ...methods as Map<string, ArkCallable>]))
     } else {
+      if (this.saved !== undefined && !this.saved.has(descriptor)) {
+        this.saved.set(descriptor, {methods: new Map(descriptor.methods), members: new Map(descriptor.members)})
+      }
       descriptor.addMethods(methods)
+    }
+  }
+
+  // Start recording changes; the function returned undoes them.
+  checkpoint(): () => void {
+    const builtinMethods = new Map(this.methods)
+    const saved: typeof this.saved = new Map()
+    this.saved = saved
+    return () => {
+      this.methods = builtinMethods
+      for (const [descriptor, {methods, members}] of saved) {
+        // An enum's methods are shared with its variants.
+        descriptor.methods.clear()
+        methods.forEach((method, name) => descriptor.methods.set(name, method))
+        descriptor.members = members
+      }
     }
   }
 

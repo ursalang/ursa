@@ -58,12 +58,31 @@ export class ArkTypeVar {
 }
 
 // Follow the bindings of type variables to find the type a type stands for.
+// The bindings are not shortened, as they may later be undone.
 export function prune(ty: ArkType): ArkType {
-  if (ty instanceof ArkTypeVar && ty.instance !== undefined) {
-    ty.instance = prune(ty.instance)
-    return ty.instance
+  while (ty instanceof ArkTypeVar && ty.instance !== undefined) {
+    ty = ty.instance
   }
   return ty
+}
+
+// The state of a type variable, saved so that changes to it can be undone.
+export type SavedTypeVar = {
+  v: ArkTypeVar
+  instance: ArkType | undefined
+  level: number | undefined
+  bounds: ArkType[]
+}
+
+// Undo changes to type variables, given their states before each change.
+export function undoTypeVars(trail: SavedTypeVar[]) {
+  for (const {
+    v, instance, level, bounds,
+  } of trail.toReversed()) {
+    v.instance = instance
+    v.level = level
+    v.bounds = bounds
+  }
 }
 
 export class ArkMemberType {

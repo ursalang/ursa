@@ -70,7 +70,7 @@ import {
   ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
-  typeName, prune, isGeneric,
+  typeName, prune, isGeneric, type SavedTypeVar, undoTypeVars,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
@@ -368,14 +368,6 @@ function knownTraits(): Set<ArkTraitType> {
   return traits
 }
 
-// The state of a type variable, saved so that changes to it can be undone.
-type SavedTypeVar = {
-  v: ArkTypeVar
-  instance: ArkType | undefined
-  level: number | undefined
-  bounds: ArkType[]
-}
-
 type Deferred = {
   exp: ArkInvoke | ArkProperty
   receiver: ArkType
@@ -508,18 +500,15 @@ class TypeChecker {
   // Run `f`, which unifies types and returns whether it succeeded; if it
   // fails, undo its changes to type variables. Calls are not nested.
   tryUnifying(f: () => boolean): boolean {
+    const outerTrail = this.trail
     this.trail = []
     const ok = f()
     if (!ok) {
-      for (const {
-        v, instance, level, bounds,
-      } of this.trail.reverse()) {
-        v.instance = instance
-        v.level = level
-        v.bounds = bounds
-      }
+      undoTypeVars(this.trail)
+    } else if (outerTrail !== undefined) {
+      outerTrail.push(...this.trail)
     }
-    this.trail = undefined
+    this.trail = outerTrail
     return ok
   }
 
@@ -2277,6 +2266,7 @@ export function typecheck(
   if (session !== undefined) {
     checker.schemes = session.schemes
     checker.polymorphic = session.polymorphic
+    checker.trail = session.trail
   }
   checker.relaxed = relaxed
   checker.infer(exp)

@@ -247,13 +247,7 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
     const interruptHandler = () => {
       interrupt.abort()
     }
-    const {env, types, builtinImpls} = session
-    const undo = () => {
-      session.env = env
-      session.types = types
-      session.builtinImpls = builtinImpls
-      frame.locals.length = env.top().locals.length
-    }
+    const undoDeclarations = session.checkpoint()
     try {
       // Interactive mode is relaxed unless --strict is given.
       const exp = compile({...args, relaxed: args.relaxed ?? true}, line, session)
@@ -267,7 +261,8 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
         debug(toJs(result))
       }
     } catch (error) {
-      undo()
+      undoDeclarations()
+      frame.locals.length = session.env.top().locals.length
       if (interrupt.signal.aborted) {
         console.log('interrupted!')
       } else if (process.env.DEBUG) {
