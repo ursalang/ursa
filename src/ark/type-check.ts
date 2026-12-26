@@ -437,6 +437,30 @@ type Deferred = {
   result: ArkTypeVar
 }
 
+// What is known about the value of an immutable variable, or of an
+// immutable member of one: that it is one of some variants of an enum.
+type Fact = {
+  enumType: ArkEnumType
+  // The type of the value.
+  matched: ArkType
+  variants: Set<string>
+}
+
+// Facts, by path: see TypeChecker.path.
+type Facts = ReadonlyMap<string, Fact>
+
+// The facts true if either all of `facts1' or all of `facts2' are.
+function eitherFacts(facts1: Facts, facts2: Facts): Facts {
+  const facts = new Map<string, Fact>()
+  for (const [path, fact1] of facts1) {
+    const fact2 = facts2.get(path)
+    if (fact2 !== undefined) {
+      facts.set(path, {...fact1, variants: new Set([...fact1.variants, ...fact2.variants])})
+    }
+  }
+  return facts
+}
+
 class TypeChecker {
   constructor(
     // The program's impls for built-in types.
@@ -496,6 +520,16 @@ class TypeChecker {
   // Variants named without their enums, whose enums are not yet known, with
   // the type variable of each and the types of its members.
   bareVariants: {exp: ArkBareVariant, ty: ArkTypeVar, initTypes: Map<string, ArkType>}[] = []
+
+  // What is known, from tests with `is' and `match', at the expression being
+  // checked. As it is only about things that cannot change, it holds inside
+  // closures too.
+  facts: Facts = new Map()
+
+  locationIds = new Map<Location, number>()
+
+  // The members of variants used by means of such facts.
+  narrowed = new Set<ArkProperty>()
 
   error(message: string, sourceLoc?: Interval) {
     this.errors.push(new ArkCompilerError(message, sourceLoc))
@@ -960,7 +994,10 @@ class TypeChecker {
     if (structType instanceof ArkStructType) {
       const member = structType.members.get(exp.prop)
       if (member === undefined) {
-        this.error(`Invalid property \`${exp.prop}'`, exp.sourceLoc)
+        const variants = structType instanceof ArkEnumType
+          ? [...structType.variants.values()].filter((v) => v.members.has(exp.prop)).map((v) => v.name)
+          : []
+        this.error(`Invalid property \`${exp.prop}'${variants.length === 0 ? '' : `: only ${variants.join(' and ')} ${variants.length === 1 ? 'has' : 'have'} it, so use \`match', or test the value with \`is' first`}`, exp.sourceLoc)
         return ArkAnyType
       }
       return substSelf(member.type, objType)
@@ -1401,7 +1438,7 @@ class TypeChecker {
     if (!wildcard && missing.length > 0 && !this.relaxed) {
       this.error(`\`match' does not cover variant${missing.length > 1 ? 's' : ''} ${missing.map((v) => `${enumType.name}.${v}`).join(', ')}: add ${missing.length > 1 ? 'arms for them' : 'an arm for it'}, or an \`else' arm`, exp.sourceLoc)
     }
-    return this.armsType(exp.arms, used, exp.sourceLoc, expected)
+    return this.armsType(exp, used, enumType, matched, expected)
   }
 
   // Check an `is` test.
@@ -1415,9 +1452,17 @@ class TypeChecker {
 
   // The type of the arms of a `match`. As with `if`, when the value is used,
   // the arms must have the same type; otherwise, they may differ.
-  armsType(arms: ArkMatchArm[], used: boolean, sourceLoc?: Interval, expected?: ArkType): ArkType {
-    const types = arms.map((arm) => this.infer(arm.body, used, expected))
-      .filter((ty) => prune(ty) !== ArkNonterminatingType)
+  armsType(exp: ArkMatch, used: boolean, enumType: ArkEnumType, matched: ArkType, expected?: ArkType): ArkType {
+    const {arms, matchedExp, sourceLoc} = exp
+    // What is known about the value matched: an `else' arm is for the
+    // variants that have no arm.
+    const others = arms.map((arm) => arm.variant).filter((v) => v !== undefined)
+    const types = this.alternatives(arms.map((arm) => [
+      arm.variant === undefined
+        ? this.narrow(this.facts, matchedExp, enumType, matched, new Set(others), false)
+        : this.narrow(this.facts, matchedExp, enumType, matched, new Set([arm.variant])),
+      () => this.infer(arm.body, used, expected),
+    ])).filter((ty) => prune(ty) !== ArkNonterminatingType)
     if (types.length === 0) {
       return ArkNonterminatingType
     }
@@ -1439,6 +1484,114 @@ class TypeChecker {
     return types[0]
   }
 
+  // Identify a variable that is not `var', or a member that is not `var' of
+  // something with a path; undefined if `exp' is neither.
+  path(exp: ArkExp): string | undefined {
+    if (exp instanceof ArkNamedLoc) {
+      if (exp.location.isVar) {
+        return undefined
+      }
+      let id = this.locationIds.get(exp.location)
+      if (id === undefined) {
+        id = this.locationIds.size
+        this.locationIds.set(exp.location, id)
+      }
+      return id.toString()
+    }
+    if (exp instanceof ArkProperty) {
+      const obj = this.path(exp.obj)
+      const structType = baseType(prune(exp.obj.type))
+      // The members of variants are not `var'.
+      if (obj !== undefined && structType instanceof ArkStructType
+        && (structType instanceof ArkEnumType || structType.members.get(exp.prop)?.isVar === false)) {
+        return `${obj}.${exp.prop}`
+      }
+    }
+    return undefined
+  }
+
+  // The facts when what is known about `exp' is narrowed to `variants', or,
+  // if `matches' is false, to the other variants.
+  narrow(facts: Facts, exp: ArkExp, enumType: ArkEnumType, matched: ArkType, variants: Set<string>, matches = true): Facts {
+    const path = this.path(exp)
+    if (path === undefined) {
+      return facts
+    }
+    const known = facts.get(path)?.variants ?? new Set(enumType.variants.keys())
+    return new Map([...facts, [path, {
+      enumType,
+      matched,
+      variants: new Set([...known].filter((v) => variants.has(v) === matches)),
+    }]])
+  }
+
+  // The facts when the value of `cond', which has been checked, is `value'.
+  assume(facts: Facts, cond: ArkExp, value: boolean): Facts {
+    if (cond instanceof ArkIs) {
+      const {variant, variantType, matchedType} = cond.pattern
+      return variantType === undefined
+        ? facts
+        : this.narrow(facts, cond.exp, variantType.enumType!, matchedType!, new Set([variant!]), value)
+    }
+    if (cond instanceof ArkInvoke && cond.prop === 'not') {
+      return this.assume(facts, cond.obj, !value)
+    }
+    if (cond instanceof ArkAnd || cond instanceof ArkOr) {
+      // The value of the left operand for which the right is evaluated.
+      const goesOn = cond instanceof ArkAnd
+      const both = this.assume(this.assume(facts, cond.left, goesOn), cond.right, value)
+      return value === goesOn ? both : eitherFacts(this.assume(facts, cond.left, value), both)
+    }
+    return facts
+  }
+
+  // Check `f', which checks code that is evaluated given `facts', and may not
+  // be evaluated, or may be later; the facts are then restored.
+  given<T>(facts: Facts, f: () => T): T {
+    const outer = this.facts
+    this.facts = facts
+    const res = f()
+    this.facts = outer
+    return res
+  }
+
+  // Infer the types of alternatives, only one of which is evaluated, each
+  // given some facts. What is known afterwards is what is known at the end
+  // of each alternative that does not leave the code that they are part of.
+  alternatives(alternatives: [Facts, () => ArkType][]): ArkType[] {
+    const before = this.facts
+    let after: Facts | undefined
+    const types = alternatives.map(([facts, infer]) => {
+      this.facts = facts
+      const ty = infer()
+      if (prune(ty) !== ArkNonterminatingType) {
+        after = after === undefined ? this.facts : eitherFacts(after, this.facts)
+      }
+      return ty
+    })
+    this.facts = after ?? before
+    return types
+  }
+
+  // The type of a member of an enum value that is known to be a given
+  // variant, or undefined if it is not known to be one.
+  narrowedMember(exp: ArkProperty): ArkType | undefined {
+    const path = this.path(exp.obj)
+    const fact = path === undefined ? undefined : this.facts.get(path)
+    if (fact?.variants.size !== 1) {
+      return undefined
+    }
+    const variantType = fact.enumType.variants.get([...fact.variants][0])!
+    const member = variantType.members.get(exp.prop)
+    if (member === undefined) {
+      this.error(`Variant ${variantType.name} has no member \`${exp.prop}'`, exp.sourceLoc)
+      this.anyReasons.set(exp, '')
+      return ArkAnyType
+    }
+    this.narrowed.add(exp)
+    return substSelf(member.type, fact.matched)
+  }
+
   // Check that the member assigned by an assignment to a property of a
   // struct is declared `var`.
   checkVarMember(lexp: ArkProperty) {
@@ -1446,7 +1599,8 @@ class TypeChecker {
     const structType = objType instanceof ArkInstantiatedType ? objType.baseType : objType
     if (structType instanceof ArkStructType) {
       const member = structType.members.get(lexp.prop)
-      if (member !== undefined && !member.isVar) {
+      // The members of variants are not `var'.
+      if (member === undefined ? this.narrowed.has(lexp) : !member.isVar) {
         this.error(`Cannot assign to non-'var' member \`${lexp.prop}'`, lexp.sourceLoc)
       }
     }
@@ -1482,7 +1636,7 @@ class TypeChecker {
       const scheme = this.schemes.get(location)
       return scheme === undefined ? location.type : this.instantiate(location.type, scheme)
     } else if (exp instanceof ArkLaunch) {
-      return this.infer(exp.exp) // FIXME: should be Operation<T>
+      return this.given(this.facts, () => this.infer(exp.exp)) // FIXME: should be Operation<T>
     } else if (exp instanceof ArkAwait) {
       return this.infer(exp.exp) // FIXME: should be T where exp is Operation<T>
     } else if (exp instanceof ArkBreak) {
@@ -1526,9 +1680,9 @@ class TypeChecker {
         this.adopt(exp.sendType, this.level)
       }
       // A generator's body's value is not returned.
-      const bodyType = exp instanceof ArkGenerator
+      const bodyType = this.given(this.facts, () => (exp instanceof ArkGenerator
         ? this.infer(exp.body, false)
-        : this.infer(exp.body, true, exp.returnType)
+        : this.infer(exp.body, true, exp.returnType)))
       if (exp instanceof ArkGenerator) {
         // A generator whose `yield' expressions' values are not used is
         // sent null.
@@ -1625,9 +1779,6 @@ class TypeChecker {
     } else if (exp instanceof ArkVariantMember) {
       this.infer(exp.obj)
       const member = exp.arm.variantType?.members.get(exp.prop)
-      if (member === undefined && exp.narrowed && exp.arm.variantType !== undefined) {
-        this.error(`Variant ${exp.arm.variantType.name} has no member \`${exp.prop}'`, exp.sourceLoc)
-      }
       if (member === undefined) {
         this.anyReasons.set(exp, '') // An error has been reported.
         return ArkAnyType
@@ -1639,7 +1790,8 @@ class TypeChecker {
       const member = exp.structType.members.get(exp.prop)!
       return new ArkFnType([], member.type)
     } else if (exp instanceof ArkProperty) {
-      return this.property(exp, this.infer(exp.obj))
+      const objType = this.infer(exp.obj)
+      return this.narrowedMember(exp) ?? this.property(exp, objType)
     } else if (exp instanceof ArkSet) {
       const lvalType = this.infer(exp.lexp)
       const ty = this.infer(exp.exp, true, lvalType)
@@ -1787,7 +1939,13 @@ class TypeChecker {
       if (!this.unify(condType, ArkBooleanTraitType)) {
         this.error('Condition of `if\' must be Bool', exp.sourceLoc)
       }
-      const thenType = this.infer(exp.thenExp, used, expected)
+      const [thenType, elseType] = this.alternatives([
+        [this.assume(this.facts, exp.cond, true), () => this.infer(exp.thenExp, used, expected)],
+        [
+          this.assume(this.facts, exp.cond, false),
+          () => (exp.elseExp === undefined ? ArkNullTraitType : this.infer(exp.elseExp, used, expected)),
+        ],
+      ])
       if (exp.elseExp === undefined) {
         if (!used) {
           return ArkNullTraitType
@@ -1801,7 +1959,6 @@ class TypeChecker {
         }
         return new ArkUnionType(new Set([thenType, ArkNullTraitType]))
       }
-      const elseType = this.infer(exp.elseExp, used, expected)
       if (prune(thenType) === ArkNonterminatingType) {
         return elseType
       }
@@ -1821,7 +1978,12 @@ class TypeChecker {
       return thenType
     } else if (exp instanceof ArkAnd || exp instanceof ArkOr) {
       const leftType = this.infer(exp.left)
-      const rightType = this.infer(exp.right)
+      // The right operand is evaluated only if the left is true, for `and',
+      // or false, for `or'.
+      const rightType = this.given(
+        this.assume(this.facts, exp.left, exp instanceof ArkAnd),
+        () => this.infer(exp.right),
+      )
       if (!this.unify(leftType, ArkBooleanTraitType)
         || !this.unify(rightType, ArkBooleanTraitType)) {
         const op = exp instanceof ArkAnd ? 'and' : 'or'
@@ -1831,7 +1993,7 @@ class TypeChecker {
     } else if (exp instanceof ArkLoop) {
       const loop = {type: this.newVar() as ArkType, broken: false}
       this.loops.set(exp, loop)
-      this.infer(exp.body, false)
+      this.given(this.facts, () => this.infer(exp.body, false))
       return loop.broken ? loop.type : ArkNonterminatingType
     }
     return exp.type

@@ -1817,7 +1817,7 @@ Line 1, col 120:
 > 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let c = Shape.Circle {radius = 1}; c.radius
                                                                                                                              ^~~~~~~~
 
-Invalid property \`radius'`)
+Invalid property \`radius': only Shape.Circle has it, so use \`match', or test the value with \`is' first`)
 
 testCompileError('Enum and struct are different types', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; struct P { a: Num }; let f = fn(s: Shape) { s }; f(P {a = 1})', `\
 Line 1, col 136:
@@ -1917,6 +1917,50 @@ Line 1, col 125:
 
 Variant Shape.Circle has no member \`width'`)
 
+testGroup('Narrowing to the variants that are left', [
+  ['struct Node { v: Num; next: Option<Node> = None }; let sum = fn(n: Option<Node>): Num { if n is None { return 0 }; n.value.v + sum(n.value.next) }; sum(Some {value = Node {v = 1; next = Some {value = Node {v = 2}}}})', 3, ArkNumberTraitType],
+  ['let f = fn(o: Option<Num>) { if o is None { 0 } else { o.value } }; f(Some {value = 3}) + f(None)', 3, ArkNumberTraitType],
+  ['let f = fn(o: Option<Num>) { if not o is Some { return 0 }; o.value }; f(Some {value = 3}) + f(None)', 3, ArkNumberTraitType],
+  ['let f = fn(o: Option<Num>) { o is None or o.value > 1 }; [f(Some {value = 3}), f(Some {value = 0}), f(None)]', [true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  [`${shape}let f = fn(s: Shape): Num { if s is Circle or s is Empty { return 0 }; s.width }; f(Shape.Rect {width = 4})`, 4, ArkNumberTraitType],
+  [`${shape}let f = fn(s: Shape): Num { match s { Circle => s.radius; Empty => 0; else => s.width } }; f(Shape.Rect {width = 4})`, 4, ArkNumberTraitType],
+  // An arm that leaves the function rules out its variant.
+  [`${shape}let f = fn(s: Shape): Num { match s { Circle => { return s.radius }; Empty => { return 0 }; else => 1 }; s.width }; f(Shape.Rect {width = 4})`, 4, ArkNumberTraitType],
+  ['var t = 0; for o in [Option<Num>.Some {value = 1}, None, Some {value = 3}].iter() { if o is None { continue }; t := t + o.value }; t', 4, ArkNumberTraitType],
+  // Members that are not `var', and closures.
+  ['struct Node { v: Num; next: Option<Node> = None }; let n = Node {v = 1; next = Some {value = Node {v = 2}}}; if n.next is Some and n.next.value.next is None { n.next.value.v } else { 0 }', 2, ArkNumberTraitType],
+  ['struct P { o: Option<Num> }; let p = P {o = Some {value = 5}}; match p.o { Some => p.o.value; None => 0 }', 5, ArkNumberTraitType],
+  ['let f = fn(o: Option<Num>): Num { if o is None { return 0 }; let g = fn() { o.value }; g() }; f(Some {value = 2})', 2, ArkNumberTraitType],
+])
+
+testCompileError('A var member is not narrowed', 'struct P { var o: Option<Num> }; let p = P {o = None}; if p.o is Some { p.o.value }', `\
+Line 1, col 73:
+> 1 | struct P { var o: Option<Num> }; let p = P {o = None}; if p.o is Some { p.o.value }
+                                                                              ^~~~~~~~~
+
+Invalid property \`value': only Option.Some has it, so use \`match', or test the value with \`is' first`)
+
+testCompileError('Two variants left', 'enum E { A { a: Num }; B { b: Num }; C }; let f = fn(e: E): Num { if e is A { return 0 }; e.b }', `\
+Line 1, col 91:
+> 1 | enum E { A { a: Num }; B { b: Num }; C }; let f = fn(e: E): Num { if e is A { return 0 }; e.b }
+                                                                                                ^~~
+
+Invalid property \`b': only E.B has it, so use \`match', or test the value with \`is' first`)
+
+testCompileError('Test in a loop that may have ended before it', 'let f = fn(o: Option<Num>) { loop { if o is None { break }; break }; o.value }', `\
+Line 1, col 70:
+> 1 | let f = fn(o: Option<Num>) { loop { if o is None { break }; break }; o.value }
+                                                                           ^~~~~~~
+
+Invalid property \`value': only Option.Some has it, so use \`match', or test the value with \`is' first`)
+
+testCompileError('Assignment to a member of a narrowed variable', 'let f = fn(o: Option<Num>) { if o is Some { o.value := 4 } }', `\
+Line 1, col 45:
+> 1 | let f = fn(o: Option<Num>) { if o is Some { o.value := 4 } }
+                                                  ^~~~~~~
+
+Cannot assign to non-'var' member \`value'`)
+
 testCompileError('Unit variant narrowed', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { if s is Empty { s.radius } }', `\
 Line 1, col 124:
 > 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { if s is Empty { s.radius } }
@@ -1929,14 +1973,14 @@ Line 1, col 123:
 > 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; var v = Shape.Empty; if v is Circle { v.radius }
                                                                                                                                 ^~~~~~~~
 
-Invalid property \`radius'`)
+Invalid property \`radius': only Shape.Circle has it, so use \`match', or test the value with \`is' first`)
 
 testCompileError('No narrowing through or', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s is Circle or s.radius > 1 }', `\
 Line 1, col 123:
 > 1 | enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s is Circle or s.radius > 1 }
                                                                                                                                 ^~~~~~~~
 
-Invalid property \`radius'`)
+Invalid property \`radius': only Shape.Circle has it, so use \`match', or test the value with \`is' first`)
 
 testCompileError('is with a variant not in the enum', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; let f = fn(s: Shape) { s is Square }', `\
 Line 1, col 113:
