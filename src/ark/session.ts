@@ -4,7 +4,8 @@
 
 import {ArkLet, ArkSequence, type ArkExp} from './code.js'
 import {Environment, type Location} from './compiler-utils.js'
-import {type ArkType, type ArkTypeVar} from './type.js'
+import {globalTypes, ProgramImpls} from './data.js'
+import {ArkStructType, type ArkType, type ArkTypeVar, type BuiltinImpls} from './type.js'
 
 export class Session {
   // The variables declared so far at the top level. They stay on the
@@ -18,6 +19,18 @@ export class Session {
   // variables of polymorphic functions, to be instantiated at each use.
   schemes = new Map<Location, Set<ArkTypeVar>>()
   polymorphic = new Set<ArkTypeVar>()
+
+  // The impls for built-in types, for the compiler, and for the interpreter.
+  builtinImpls: BuiltinImpls = new Map()
+  programImpls = new ProgramImpls()
+
+  // The structs and enums that are in scope from earlier lines.
+  structs(): ArkStructType[] {
+    const builtinTypes = new Set(globalTypes.values())
+    return [...this.types?.values() ?? []].filter(
+      (ty) => ty instanceof ArkStructType && !builtinTypes.has(ty),
+    ) as ArkStructType[]
+  }
 }
 
 // Make the `let's at the top level of a program compiled from Ark JSON keep

@@ -99,6 +99,33 @@ test('REPL: Type parameters with associated functions', replTest, [
   ['f(P {x = 1})', "'P'"],
   ['f(1)', {error: 'Num does not implement Named, the bound of T'}],
 ])
+test('REPL: Impls on later lines', replTest, [
+  ['struct P { x: Num }; enum E { A; B {n: Num} }; struct Box<T> { v: T }'],
+  ['let p = P {x = 1}'],
+  ['p.get()', {error: "Invalid method `get'"}],
+  ['impl P { get: fn(self): Num {self.x}; new: fn(x: Num): P {P {x = x}} }'],
+  ['p.get()', '1'],
+  ['P.new(3).get()', '3'],
+  ['impl E { isA: fn(self): Bool {self is A} }'],
+  ['E.A.isA()', 'true'],
+  ['impl<T> Box<T> { get: fn(self): T {self.v} }'],
+  ['Box {v = "a"}.get() + "b"', "'ab'"],
+  ['impl Eq for P { equals: fn(self, _other: Self): Bool {true} }'],
+  ['p == P {x = 2}', 'true'],
+  ['impl P { get: fn(self): Num {2} }', {error: "Duplicate method `get' for struct P"}],
+  ['{ impl P { get2: fn(self): Num {2} } }', {error: 'An impl for P must be in the same block as its declaration'}],
+])
+test('REPL: Impls for built-in types', replTest, [
+  ['trait Show { show: fn(self): Str; name: fn(): Str }'],
+  ['impl Show for Num { show: fn(self): Str {"n"}; name: fn(): Str {"Num"} }'],
+  ['3.show() + Num.name()', "'nNum'"],
+  ['let f = fn<T: Show>(x: T): Str {x.show() + T.name()}'],
+  ['f(3)', "'nNum'"],
+  ['f("a")', {error: 'Str does not implement Show, the bound of T'}],
+  ['impl Show for Str { show: fn(self): Str {self}; name: fn(): Str {"Str"} }'],
+  ['f("a")', "'aStr'"],
+  ['impl Show for Num { show: fn(self): Str {"m"}; name: fn(): Str {"Num"} }', {error: 'Type Num already implements Show'}],
+])
 test('REPL: A line that fails declares nothing', replTest, [
   ['let k = 5'],
   ['let a = 10; let b = [1].get(5)', {error: 'get: no element at index 5'}],

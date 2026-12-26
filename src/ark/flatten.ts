@@ -354,9 +354,7 @@ export class ArkPropertyInst extends ArkInst {
   }
 }
 
-export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
-  const impls = new ProgramImpls()
-
+export function expToInsts(exp: ArkExp, externalSyms = globals, impls = new ProgramImpls()): ArkInsts {
   function ifElseBlock(
     sourceLoc: Interval | undefined,
     cond: ArkExp,
@@ -682,6 +680,8 @@ export function expToInsts(exp: ArkExp, externalSyms = globals): ArkInsts {
   return doExpToInsts(exp)
 }
 
-export function expToInst(exp: ArkExp): ArkInst {
-  return expToInsts(exp).first
+// `impls` holds the program's impls for built-in types: in interactive mode,
+// they are shared by all the lines.
+export function expToInst(exp: ArkExp, impls?: ProgramImpls): ArkInst {
+  return expToInsts(exp, undefined, impls).first
 }

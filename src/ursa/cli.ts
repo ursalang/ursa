@@ -247,10 +247,11 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
     const interruptHandler = () => {
       interrupt.abort()
     }
-    const {env, types} = session
+    const {env, types, builtinImpls} = session
     const undo = () => {
       session.env = env
       session.types = types
+      session.builtinImpls = builtinImpls
       frame.locals.length = env.top().locals.length
     }
     try {
@@ -261,7 +262,7 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
         process.stdin.setRawMode(false)
       }
       process.once('SIGINT', interruptHandler)
-      result = await runWithTraceback(new ArkState(expToInst(exp), frame), interrupt.signal)
+      result = await runWithTraceback(new ArkState(expToInst(exp, session.programImpls), frame), interrupt.signal)
       if (result !== ArkVoid()) {
         debug(toJs(result))
       }
@@ -307,7 +308,7 @@ async function runCode(source: string, args: Args) {
   if (source !== undefined) {
     let exp = compile(args, source, session)
     if (args.target === 'ark') {
-      const flat = expToInst(exp)
+      const flat = expToInst(exp, session?.programImpls)
       ark.inst = flat
       result = await runWithTraceback(ark)
     } else {

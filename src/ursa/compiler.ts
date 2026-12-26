@@ -71,6 +71,9 @@ type ParserArgs = {
   atTop?: boolean
   // In interactive mode, the scope at the end of the top level.
   topScope?: TopScope
+  // In interactive mode, the structs and enums declared by earlier lines, which
+  // may have impls at the top level.
+  sessionStructs?: ArkStructType[]
   // The variables of enclosing blocks that are declared after the
   // block's types and methods are created, when compiling them.
   laterLets?: Set<string>
@@ -1067,8 +1070,13 @@ function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): Parse
     declareTrait(innerA, decl, trait)
     traitDefaultNames.set(trait, new Set(innerA.decls.get(decl.source.startIdx)!.methods.map((m) => m.name)))
   }
+  // In interactive mode, the lines entered are treated as one block.
+  const blockStructs = new Set([
+    ...[...structs, ...enums].map(([_decl, structType]) => structType),
+    ...(a.atTop && a.sessionStructs) || [],
+  ])
   for (const impl of implDecls) {
-    declareImpl(innerA, impl, new Set([...structs, ...enums].map(([_decl, structType]) => structType)), block)
+    declareImpl(innerA, impl, blockStructs, block)
   }
   checkTraitImpls(innerA, implDecls)
   return innerA
@@ -2170,7 +2178,8 @@ export function compile(
     topScope,
     types: session?.types,
     traitUses: [] as [ArkTraitType, Interval][],
-    builtinImpls: new Map<ArkType, Map<ArkTraitType, Impl>>(),
+    builtinImpls: new Map(session?.builtinImpls),
+    sessionStructs: session?.structs(),
     relaxed: options.relaxed,
     errors: [] as ArkCompilerError[],
   }
@@ -2188,6 +2197,7 @@ export function compile(
   if (session !== undefined) {
     session.env = topScope!.env
     session.types = topScope!.types
+    session.builtinImpls = args.builtinImpls
   }
   return exp
 }
