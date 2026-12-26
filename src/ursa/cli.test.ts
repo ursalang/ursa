@@ -50,5 +50,5 @@ test('fmt command', async (t) => {
 
 test('interact command', async (t) => {
   const {stdout} = await run(['interact'], {input: 'print(1)\n'})
-  t.is(stdout, `Welcome to Ursa ${version}.\n> 1\nnull\n> `)
+  t.is(stdout, `Welcome to Ursa ${version}.\n> 1\n> `)
 })

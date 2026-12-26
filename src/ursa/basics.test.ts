@@ -14,16 +14,15 @@ import {ArkState} from '../ark/interpreter.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
-  ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkMapTraitType, ArkListTraitType, type ArkStruct, type ArkNumberVal,
 } from '../ark/data.js'
 import {
   type ArkType, typeName, ArkAnyType, ArkStructType, ArkMemberType, ArkInstantiatedType,
-  ArkUnionType,
 } from '../ark/type.js'
 
 testGroup('Comments', [
-  ['// Comment', null, ArkNullTraitType],
+  ['// Comment', undefined, ArkVoidTraitType],
   ['// Comment\n3', 3, ArkNumberTraitType],
 ])
 
@@ -226,20 +225,20 @@ testGroup('Type inference', [
   ['var x = 0; if true {x := 1} else {print("a")}; x', 1, ArkNumberTraitType],
   ['let f = fn(c) { var x = 0; if c {x := 1} else {"a"}; x }; f(true)', 1, ArkNumberTraitType],
   ['var n = 0; loop { if n > 2 {break} else {n := n + 1} }; n', 3, ArkNumberTraitType],
-  ['let g = gen(n) { var i = 0; loop { if i == n {return null}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
+  ['let g = gen(n) { var i = 0; loop { if i == n {return void}; yield i; i := i + 1 } }; var t = 0; for i in g(4) { t := t + i }; t', 6, ArkNumberTraitType],
 ])
 
 testGroup('Generators', [
   ['let g = gen(): Num { yield 1; yield 2 }; var t = 0; for x in g() { t := t + x }; t', 3, ArkNumberTraitType],
-  ['let g = gen(): Null { yield null; yield null }; var n = 0; for x in g() { n := n + 1 }; n', 2, ArkNumberTraitType],
+  ['let g = gen(): Void { yield void; yield void }; var n = 0; for x in g() { n := n + 1 }; n', 2, ArkNumberTraitType],
   ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { value } => value }', 1, ArkNumberTraitType],
   ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
-  ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next(null) { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
+  ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next(void) { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
   ['let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => 0; Yielded { next } => { next(); match next() { Done => 0; Yielded { value } => value } } }', 2, ArkNumberTraitType],
   ['let g = gen(): Step<Num, Num> { var t = 0; loop { t := t + (yield t) } }; match g() { Done => 0; Yielded { next } => { next(5); match next(1) { Done => 0; Yielded { value } => value } } }', 1, ArkNumberTraitType],
   ['let g = gen() { yield "a" }; match g() { Done => ""; Yielded { value } => value }', 'a', ArkStringTraitType],
-  ['let first = fn(g: Gen<Null, Num>): Num { match g(null) { Done => 0; Yielded { value } => value } }; first(fn(x: Null): Step<Null, Num> { gen(): Num { yield 3 }() })', 3, ArkNumberTraitType],
-  ['let f = fn(g: gen(Num): Num): Step<Null, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
+  ['let first = fn(g: Gen<Void, Num>): Num { match g(void) { Done => 0; Yielded { value } => value } }; first(fn(x: Void): Step<Void, Num> { gen(): Num { yield 3 }() })', 3, ArkNumberTraitType],
+  ['let f = fn(g: gen(Num): Num): Step<Void, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
   ['var t = 0; for x in [1, 2].iter() { for y in [10, 20].iter() { t := t + x * y } }; t', 90, ArkNumberTraitType],
 ])
 
@@ -720,8 +719,8 @@ testGroup('Structs', [
   // Member types inferred from uses.
   ['struct P { a }; let p = P {a = 3}; p.a + 1', 4, ArkNumberTraitType],
   // Recursive and mutually recursive structs.
-  ['struct Node { v: Num; var next: Union<Node, Null> }; let n = Node {v = 1; next = Node {v = 2; next = null}}; n.next := null; n.v', 1, ArkNumberTraitType],
-  ['struct A { n: Num; b: Union<B, Null> }; struct B { a: A }; let b = B {a = A {n = 5; b = null}}; b.a.n', 5, ArkNumberTraitType],
+  ['struct Node { v: Num; var next: Option<Node> }; let n = Node {v = 1; next = Some {value = Node {v = 2; next = None}}}; n.next := None; n.v', 1, ArkNumberTraitType],
+  ['struct A { n: Num; b: Option<B> }; struct B { a: A }; let b = B {a = A {n = 5; b = None}}; b.a.n', 5, ArkNumberTraitType],
   // Struct names are block-scoped, and may be shadowed.
   ['struct P { a: Num }; let x = { struct P { b: Str }; P {b = "x"}.b }; P {a = 1}.a', 1, ArkNumberTraitType],
   ['let f = fn() { struct P { a: Num }; P {a = 2} }; f().a', 2, ArkNumberTraitType],
@@ -1239,7 +1238,6 @@ testGroup('User-defined equality', [
   [`${eqStruct}[a == b, a != b, a == c, a != c]`, [true, false, false, true], boolList],
   [`${eqStruct}[a.equals(b), a.notEquals(b)]`, [true, false], boolList],
   // A value of another type is not passed to the method.
-  [`${eqStruct}[a == null, a != null, null == a]`, [false, true, false], boolList],
   // Every type can be compared, whether or not it is bounded by Eq.
   [`${eqStruct}let same = fn<T>(x: T, y: T): Bool { x == y }; [same(a, b), same(1, 2), same("a", "a")]`, [true, false, true], boolList],
   [`${eqStruct}let same = fn<T: Eq>(x: T, y: T): Bool { x == y }; [same(a, b), same(1, 2), same("a", "a")]`, [true, false, true], boolList],
@@ -1248,7 +1246,7 @@ testGroup('User-defined equality', [
   // Eq as a super-trait.
   [`${eqStruct}trait Ord: Eq { lt: fn(self, o: Self): Bool; le: fn(self, o: Self): Bool { self < o or self == o } }; impl Ord for P { lt: fn(self, o) { self.x < o.x } }; [a.le(b), c.le(a)]`, [true, false], boolList],
   // In a generator.
-  [`${eqStruct}let g = gen(): Bool { yield a == b; yield a != b; yield a == null }; var l = [true]; for v in g() { l.push(v) }; l`, [true, true, false, false], boolList],
+  [`${eqStruct}let g = gen(): Bool { yield a == b; yield a != b }; var l = [true]; for v in g() { l.push(v) }; l`, [true, true, false], boolList],
   // Values may be compared outside the block of the impl.
   ['let l = { struct Q { x: Num }; impl Eq for Q { equals: fn(self, o) { self.x == o.x } }; [Q {x = 1}, Q {x = 1}] }; l.get(0) == l.get(1)', true, ArkBooleanTraitType],
 ])
@@ -1473,9 +1471,9 @@ testGroup('Impls for built-in types', [
   // In a generator.
   [`${showBuiltins}let g = gen(l: List<Num>) { yield l.show() }; var s = ""; for x in g([1]) { s := x }; s`, '#1;', ArkStringTraitType],
   // Built-in enums and other types.
-  ['trait A { a: fn(self): Num }; impl A for Null { a: fn(self) { 0 } }; impl A for Bool { a: fn(self) { 1 } }; impl<K, V> A for Map<K, V> { a: fn(self) { 2 } }; impl<T: A> A for Option<T> { a: fn(self) { match self { Some {value} => value.a() + 10; None => 3 } } }; [null.a(), true.a(), {1: 2}.a(), Option.Some {value = true}.a()]', [0, 1, 2, 11], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['trait A { a: fn(self): Num }; impl A for Void { a: fn(self) { 0 } }; impl A for Bool { a: fn(self) { 1 } }; impl<K, V> A for Map<K, V> { a: fn(self) { 2 } }; impl<T: A> A for Option<T> { a: fn(self) { match self { Some {value} => value.a() + 10; None => 3 } } }; [void.a(), true.a(), {1: 2}.a(), Option.Some {value = true}.a()]', [0, 1, 2, 11], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // Equality.
-  [`${eqList}[[1, 2] == [1, 2], [1] == [2], [[1]] == [[1]], [1] != [1], [1] == null]`, [true, false, true, false, false], boolList],
+  [`${eqList}[[1, 2] == [1, 2], [1] == [2], [[1]] == [[1]], [1] != [1]]`, [true, false, true, false], boolList],
   // Impls for built-in types belong to the program they are in.
   ['[1] == [1]', false, ArkBooleanTraitType],
 ])
@@ -1514,13 +1512,6 @@ Line 1, col 6:
            ^~
 
 Type Num already implements Eq`)
-
-testCompileError('Impl for a union', 'trait A { a: fn(self): Num }; impl A for Union { a: fn(self) { 1 } }', `\
-Line 1, col 42:
-> 1 | trait A { a: fn(self): Num }; impl A for Union { a: fn(self) { 1 } }
-                                               ^~~~~
-
-Only structs, enums and some built-in types may have impls, not Union`)
 
 testCompileError('Impl for a type that may not have one', 'trait A { a: fn(self): Num }; impl A for Struct { a: fn(self) { 1 } }', `\
 Line 1, col 42:
@@ -2063,10 +2054,57 @@ Line 1, col 12:
 Undefined symbol b`)
 })
 
+testCompileError('Comparing with void', '1 == void', `\
+Line 1, col 6:
+> 1 | 1 == void
+           ^~~~
+
+Expecting Num found Void`)
+
+testCompileError('Using the value of an if without else', 'let f = fn(b: Bool): Num { if b { 1 } }', `\
+Line 1, col 9:
+> 1 | let f = fn(b: Bool): Num { if b { 1 } }
+              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Type of function body does not match function return type`)
+
+testCompileError('Using null', 'null', `\
+Line 1, col 1:
+> 1 | null
+      ^~~~
+
+Undefined symbol null`)
+
+testCompileError('Assigning to void', 'void := 1', `\
+Line 1, col 1:
+> 1 | void := 1
+      ^~~~
+
+Bad lvalue`)
+
+testGroup('void', [
+  ['void', undefined, ArkVoidTraitType],
+  ['let f = fn(): Void { }; f() == void', true, ArkBooleanTraitType],
+  ['let null = 1; null', 1, ArkNumberTraitType],
+])
+
+testRelaxedGroup('JavaScript null and undefined', [
+  ['[fromNullable(JSON.parse("null")) is None, fromNullable(void) is None, fromNullable(1) is Some]', [true, true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['let m = fromNullable(RegExp("b+").exec("abbc")); if m is Some { m.value.get(0) } else { "" }', 'bb', ArkAnyType],
+  ['toNullable(Option.Some {value = 3})', 3, ArkAnyType],
+  ['toNullable(None)', null, ArkAnyType],
+  ['JSON.stringify([toNullable(fromNullable(JSON.parse("null")))])', '[null]', ArkAnyType],
+])
+
+testRelaxedGroup('Equality of values of different types', [
+  ['struct A { n: Num }; impl Eq for A { equals: fn(self, o) { self.n == o.n } }; let any = fn(x: Any): Any { x }; let a = A {n = 1}; [a == any(void), a != any(void), any(void) == a, a == any(A {n = 1})]', [false, true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+])
+
 testGroup('if without else', [
-  // When its value is used, an `if' without `else' may give null.
-  ['let f = fn(b: Bool) { if b { 1 } }; f(true)', 1, new ArkUnionType(new Set([ArkNumberTraitType, ArkNullTraitType]))],
-  ['let f = fn(b: Bool) { if b { 1 } }; f(false)', null, new ArkUnionType(new Set([ArkNumberTraitType, ArkNullTraitType]))],
+  // The value of an `if' without `else' is always `void'.
+  ['let f = fn(b: Bool) { if b { 1 } }; f(true)', undefined, ArkVoidTraitType],
+  ['let f = fn(b: Bool) { if b { 1 } }; f(false)', undefined, ArkVoidTraitType],
+  ['if true { 1 }', undefined, ArkVoidTraitType],
   ['let f = fn(b: Bool) { if b { return 1 }; 2 }; f(false)', 2, ArkNumberTraitType],
 ])
 
@@ -2135,7 +2173,7 @@ Line 1, col 14:
 > 1 | gen(): Num { return 1 }
                    ^~~~~~~~
 
-A generator may only return null`)
+A generator may not return a value`)
 
 testCompileError('Function in a generator capturing its variable', 'gen(): Num { var i = 0; let f = fn() { i }; yield f() }', `\
 Line 1, col 33:
@@ -2163,7 +2201,7 @@ Line 1, col 83:
 > 1 | let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => { next(5); 1 } }
                                                                                         ^
 
-Expecting Null found Num`)
+Expecting Void found Num`)
 
 testCompileError('Resuming a generator with an argument of the wrong type', 'let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }', `\
 Line 1, col 94:

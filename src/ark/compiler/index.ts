@@ -30,16 +30,16 @@ import {
   ArkSetNamedLocInst, ArkSetLocalInst, ArkSetCaptureInst, ArkSetPropertyInst, ArkGlobalInst,
 } from '../flatten.js'
 import {
-  jsGlobals, ArkBoolean, ArkBooleanVal, ArkList, ArkMap, ArkNull,
-  ArkNumber, ArkNullVal, ArkNumberVal, ArkStruct, ArkString,
+  jsGlobals, ArkBoolean, ArkBooleanVal, ArkList, ArkMap, ArkVoid,
+  ArkNumber, ArkVoidVal, ArkNumberVal, ArkStruct, ArkString,
   ArkStringVal, ArkVal, NativeFn, ArkOperation, ArkTypedId,
-  ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
   genRun, ProgramImpls,
 } from '../data.js'
 import {
-  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkUnionType, ArkInstantiatedType, ArkTypeVar,
+  ArkAnyType, ArkFnType, ArkUnknownType, type ArkType, ArkInstantiatedType, ArkTypeVar,
   ArkStructType, ArkTraitType,
 } from '../type.js'
 import {type ArkExp, ArkLocal, ArkCapture} from '../code.js'
@@ -67,8 +67,8 @@ function typeToJs(ty: ArkType): string {
       return 'ArkUnknownType'
     case ArkAnyType:
       return 'ArkAnyType'
-    case ArkNullTraitType:
-      return 'ArkNullTraitType'
+    case ArkVoidTraitType:
+      return 'ArkVoidTraitType'
     case ArkBooleanTraitType:
       return 'ArkBooleanTraitType'
     case ArkNumberTraitType:
@@ -87,8 +87,6 @@ function typeToJs(ty: ArkType): string {
   }
   if (ty instanceof ArkFnType) {
     return 'ArkCallable'
-  } else if (ty instanceof ArkUnionType) {
-    return 'ArkUnionType'
   } else if (ty instanceof ArkStructType) {
     // FIXME: the struct type is lost.
     return 'ArkStructTraitType'
@@ -124,8 +122,8 @@ export const runtimeContext: Record<string, unknown> = {
   ArkUnknownType,
   ArkUndefined,
   ArkAnyType,
-  ArkNull,
-  ArkNullTraitType,
+  ArkVoid,
+  ArkVoidTraitType,
   ArkBoolean,
   ArkBooleanTraitType,
   ArkNumber,
@@ -145,7 +143,6 @@ export const runtimeContext: Record<string, unknown> = {
   ArkDirTraitType,
   ArkOperation,
   ArkTypedId,
-  ArkUnionType,
   ArkVal,
   NativeFn,
   genRun,
@@ -285,7 +282,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       const fn = `new NativeFn([${inst.params.map((p) => `new ArkTypedId('${p.name}', ${typeToJs(p.type)})`).join(', ')}], ${typeToJs(inst.returnType)}, function* (${paramList}) {\n`
       const code = def(inst.matchingClose.id, `${start}${fn}${head}`)
       const close = kind === 'gen'
-        ? `default:\nthrow new Error('invalid generator state')\n}\n}, {pc: 0, m: {}, l: [${paramList}]}, ArkNull())\n})${end}\n`
+        ? `default:\nthrow new Error('invalid generator state')\n}\n}, {pc: 0, m: {}, l: [${paramList}]}, ArkVoid())\n})${end}\n`
         : `})${end}\n`
       contexts.push({kind, close, captures})
       env = env.pushFrame(
@@ -299,8 +296,8 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
     }
 
     function valToJs(val: ArkVal): string {
-      if (val instanceof ArkNullVal) {
-        return 'ArkNull()'
+      if (val instanceof ArkVoidVal) {
+        return 'ArkVoid()'
       } else if (val instanceof ArkBooleanVal) {
         return `ArkBoolean(${val.val})`
       } else if (val instanceof ArkNumberVal) {
@@ -330,9 +327,9 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return sourceNode(contexts.pop()!.close!)
       } else if (inst instanceof ArkIfBlockOpenInst) {
         if (lowered()) {
-          return sourceNode([set(inst.matchingClose.id, 'ArkNull()'), `if (${ref(inst.condId)} === ArkBoolean(false)) {\n`, jump(inst.matchingClose), '}\n'])
+          return sourceNode([set(inst.matchingClose.id, 'ArkVoid()'), `if (${ref(inst.condId)} === ArkBoolean(false)) {\n`, jump(inst.matchingClose), '}\n'])
         }
-        return sourceNode([def(inst.matchingClose.id, 'ArkNull()'), `if (${ref(inst.condId)} !== ArkBoolean(false)) {\n`])
+        return sourceNode([def(inst.matchingClose.id, 'ArkVoid()'), `if (${ref(inst.condId)} !== ArkBoolean(false)) {\n`])
       } else if (inst instanceof ArkElseBlockInst) {
         if (lowered()) {
           return sourceNode([set(inst.id, ref(inst.ifBlockId)), jump(inst.matchingClose), here(inst)])
@@ -353,9 +350,9 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return sourceNode([set(inst.id, ref(inst.blockId)), '}\n'])
       } else if (inst instanceof ArkLoopBlockOpenInst) {
         if (lowered()) {
-          return sourceNode([set(inst.matchingClose.id, 'ArkNull()'), here(inst)])
+          return sourceNode([set(inst.matchingClose.id, 'ArkVoid()'), here(inst)])
         }
-        return sourceNode([def(inst.matchingClose.id, 'ArkNull()'), 'for (;;) {\n'])
+        return sourceNode([def(inst.matchingClose.id, 'ArkVoid()'), 'for (;;) {\n'])
       } else if (inst instanceof ArkLaunchBlockOpenInst) {
         const code = def(inst.matchingClose.id, 'yield* spawn(function* () {')
         contexts.push({kind: 'launch'})
@@ -421,7 +418,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         }
         return sourceNode([
           `programImpls.addMethods(${ref(inst.descriptorId)}, new Map([${methodInits.join(', ')}]))\n`,
-          def(inst.id, 'ArkNull()'),
+          def(inst.id, 'ArkVoid()'),
         ])
       } else if (inst instanceof ArkStructDeclInst) {
         const defaultInits: string[] = []
@@ -442,7 +439,7 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
       } else if (inst instanceof ArkErrorInst) {
         return sourceNode([
           `throw new JsRuntimeError(${util.inspect(inst.message)})\n`,
-          def(inst.id, 'ArkNull()'),
+          def(inst.id, 'ArkVoid()'),
         ])
       } else if (inst instanceof ArkListLiteralInst) {
         return sourceNode(def(inst.id, `new ArkList([${inst.valIds.map(ref).join(', ')}])`))

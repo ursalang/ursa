@@ -11,7 +11,7 @@ import {
 
 export type ArkType =
   ArkStructType | ArkTraitType | ArkFnType
-  | ArkUnionType | ArkInstantiatedType | ArkTypeVariable | ArkTypeVar
+  | ArkInstantiatedType | ArkTypeVariable | ArkTypeVar
 
 // FIXME: use symbol, not string
 type ArkTypeVariable = string
@@ -244,12 +244,6 @@ export class ArkFnType {
   ) {}
 }
 
-export class ArkUnionType {
-  constructor(
-    public types: Set<ArkType>,
-  ) {}
-}
-
 export function typeName(ty_: ArkType): string {
   const ty = prune(ty_)
   if (ty instanceof ArkTypeVar) {
@@ -274,14 +268,8 @@ export function typeName(ty_: ArkType): string {
         return `${typeName(p)}${bounds}`
       }).join(', ')}>`
     return `fn${typeParams} (${params}): ${typeName(ty.returnType)}`
-  } else if (ty instanceof ArkInstantiatedType) {
+  } else { // ArkInstantiatedType
     const args = [...ty.typeArguments.values()].map(typeName)
     return `${ty.baseType.name ?? 'Struct'}<${args.join(', ')}>`
-  } else { // ArkUnionType
-    const types = []
-    for (const t of ty.types) {
-      types.push(typeName(t))
-    }
-    return `Union<${types.join(', ')}>`
   }
 }

@@ -48,12 +48,18 @@
           "1": {
             "0": "m",
             "1": {
-              "0": "regex",
-              "2": "exec",
-              "5": [
-                "s"
+              "0": "fromNullable",
+              "3": [
+                {
+                  "0": "regex",
+                  "2": "exec",
+                  "5": [
+                    "s"
+                  ],
+                  "type": "PostfixExp_invoke"
+                }
               ],
-              "type": "PostfixExp_invoke"
+              "type": "PostfixExp_call"
             },
             "type": "Definition"
           },
@@ -65,8 +71,9 @@
           {
             "1": {
               "0": "m",
-              "2": "null",
-              "type": "CompareExp_eq"
+              "1": "is",
+              "2": "None",
+              "type": "CompareExp_is"
             },
             "2": [
               {
@@ -85,7 +92,11 @@
         "0": "print",
         "3": [
           {
-            "0": "m",
+            "0": {
+              "0": "m",
+              "2": "value",
+              "type": "PostfixExp_property"
+            },
             "2": "get",
             "5": [
               "0"

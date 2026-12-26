@@ -13,7 +13,7 @@ let powers = gen(m: Num): Num {
 }
 
 // The values of s1 that are not in s2, where both are increasing.
-let filtered = gen(s1: Step<Null, Num>, s2: Step<Null, Num>): Num {
+let filtered = gen(s1: Step<Void, Num>, s2: Step<Void, Num>): Num {
     var a = s1
     var b = s2
     loop {

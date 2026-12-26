@@ -4,12 +4,12 @@
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkUndefined, NativeStruct, ArkDir,
-  ArkNullTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkUndefined, ArkVoid, NativeStruct, ArkDir,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
 } from './data.js'
 import {
-  type ArkType, ArkFnType, ArkUnionType, ArkUnknownType, ArkAnyType, ArkStructType,
+  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkStructType,
   ArkInstantiatedType, ArkTraitType, ArkTypeVar,
 } from './type.js'
 import {
@@ -35,8 +35,8 @@ function typeToStr(ty: ArkType): string {
       return 'Unknown'
     case ArkAnyType:
       return 'Any'
-    case ArkNullTraitType:
-      return 'Null'
+    case ArkVoidTraitType:
+      return 'Void'
     case ArkBooleanTraitType:
       return 'Bool'
     case ArkNumberTraitType:
@@ -55,8 +55,6 @@ function typeToStr(ty: ArkType): string {
   }
   if (ty instanceof ArkFnType) {
     return 'Fn'
-  } else if (ty instanceof ArkUnionType) {
-    return 'Union'
   } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
     // The type of a struct or a user-defined trait is lost.
     return 'Struct'
@@ -79,6 +77,9 @@ export function valToJs(val: ArkVal | ArkExp) {
         return name
       }
     }
+    if (val === ArkVoid()) {
+      return null
+    }
     if (val instanceof ArkConcreteVal) {
       const rawVal: unknown = val.val
       if (typeof rawVal === 'string') {
@@ -90,7 +91,7 @@ export function valToJs(val: ArkVal | ArkExp) {
     } else if (val instanceof ArkGlobal) {
       return val.name
     } else if (val instanceof ArkGenerator) {
-      // A generator's types are those it yields and, if not Null, that it
+      // A generator's types are those it yields and, if not Void, that it
       // is sent.
       const sendType = typeToStr(val.sendType)
       return [
@@ -98,7 +99,7 @@ export function valToJs(val: ArkVal | ArkExp) {
         val.params.map((l) => [l.name, typeToStr(l.type)]),
         typeToStr(val.yieldType),
         doValToJs(val.body),
-        ...(sendType === 'Null' ? [] : [sendType]),
+        ...(sendType === 'Void' ? [] : [sendType]),
       ]
     } else if (val instanceof ArkFn) {
       return [

@@ -13,7 +13,7 @@ Ursa {
      | spacesNoNL (lineTerminator | &"}")
 
   PrimaryExp
-    = null              -- null
+    = void              -- void
     | bool
     | string
     | literalString
@@ -219,7 +219,7 @@ Ursa {
     | in | is | launch | let | loop | match | not | or | pub | return | struct | trait | use
     | var | yield
 
-  reservedWord = bool | null | keyword
+  reservedWord = bool | void | keyword
 
   // Make ident indirect so we can easily get a node with the whole identifier.
   ident (an identifier) = identName
@@ -229,7 +229,7 @@ Ursa {
 
   Path = NonemptyListOf<ident, ".">
 
-  null = "null" ~identifierPart
+  void = "void" ~identifierPart
 
   bool (a boolean) = ("false" | "true") ~identifierPart
 

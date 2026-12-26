@@ -6,8 +6,8 @@ import {type Interval} from 'ohm-js'
 
 import {type Location} from './compiler-utils.js'
 import {
-  ArkNull, type ArkVal, type ArkTypedId,
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkNullTraitType,
+  ArkVoid, type ArkVal, type ArkTypedId,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkVoidTraitType,
   stepType, associatedFnName,
 } from './data.js'
 import {
@@ -44,7 +44,7 @@ export class ArkExp {
 }
 
 export class ArkLiteral extends ArkExp {
-  constructor(public val: ArkVal = ArkNull(), sourceLoc?: Interval) {
+  constructor(public val: ArkVal = ArkVoid(), sourceLoc?: Interval) {
     super(sourceLoc)
     this.type = val.type
   }
@@ -72,7 +72,7 @@ export class ArkAwait extends ArkExp {
 export class ArkBreak extends ArkExp {
   constructor(
     public loop: ArkLoop,
-    public exp: ArkExp = new ArkLiteral(ArkNull()),
+    public exp: ArkExp = new ArkLiteral(ArkVoid()),
     sourceLoc?: Interval,
   ) {
     super(sourceLoc)
@@ -84,7 +84,7 @@ export class ArkContinue extends ArkExp {}
 export class ArkReturn extends ArkExp {
   constructor(
     public fn: ArkFn,
-    public exp: ArkExp = new ArkLiteral(ArkNull()),
+    public exp: ArkExp = new ArkLiteral(ArkVoid()),
     sourceLoc?: Interval,
   ) {
     super(sourceLoc)
@@ -405,7 +405,7 @@ export class ArkImpl extends ArkExp {
     public traitArgs?: ArkType[],
   ) {
     super(sourceLoc)
-    this.type = ArkNullTraitType
+    this.type = ArkVoidTraitType
   }
 }
 

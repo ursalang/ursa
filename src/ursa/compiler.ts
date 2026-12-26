@@ -11,11 +11,11 @@ import {
   debug,
 } from '../ark/util.js'
 import {
-  type ArkVal, ArkNull, ArkBoolean, ArkNumber, ArkString,
-  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkNullTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
+  type ArkVal, ArkVoid, ArkBoolean, ArkNumber, ArkString,
+  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
 } from '../ark/data.js'
 import {
-  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar, ArkUnionType,
+  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar,
   ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, type BuiltinImpls, implsFor, ArkMemberType, ArkMethodType,
   isGeneric, ArkGenAlias,
 } from '../ark/type.js'
@@ -218,7 +218,7 @@ type CompiledFnType = {
 
 // Compile the type of a function or generator. A generator's annotation is
 // its full result type, Step<T, R>, or R, which is short for
-// Step<Null, R>. Without an annotation, T and R are inferred.
+// Step<Void, R>. Without an annotation, T and R are inferred.
 function compileFnType(
   a: ParserArgs,
   fn: ParserNode,
@@ -245,7 +245,7 @@ function compileFnType(
   } else if (annotatedType instanceof ArkInstantiatedType && annotatedType.baseType === ArkStepType) {
     [sendType, yieldType] = annotatedType.typeArguments.values()
   } else {
-    sendType = ArkNullTraitType
+    sendType = ArkVoidTraitType
     yieldType = annotatedType
   }
   return {
@@ -266,7 +266,7 @@ function makeFn(fnType: CompiledFnType, source: Interval): ArkFn {
 function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
   return exp.children.length > 0
     ? exp.children[0].toExp(a)
-    : new ArkLiteral(ArkNull())
+    : new ArkLiteral(ArkVoid())
 }
 
 // The user-defined types in a type environment, cached so that the
@@ -319,8 +319,6 @@ function makeMonomorphic(ty: ArkType) {
   } else if (ty instanceof ArkFnType) {
     ty.params?.forEach((p) => makeMonomorphic(p.type))
     makeMonomorphic(ty.returnType)
-  } else if (ty instanceof ArkUnionType) {
-    ty.types.forEach(makeMonomorphic)
   } else if (ty instanceof ArkInstantiatedType) {
     ty.typeArguments.forEach(makeMonomorphic)
   }
@@ -715,7 +713,7 @@ function compileMethods(a: ParserArgs, info: DeclInfo): Map<string, ArkExp> {
 function compileImpl(a: ParserArgs, impl: ParserNode): ArkExp {
   const info = a.decls?.get(impl.source.startIdx)
   if (info === undefined) {
-    return new ArkLiteral(ArkNull()) // An error has been reported.
+    return new ArkLiteral(ArkVoid()) // An error has been reported.
   }
   const structType = info.type
   const methods = compileMethods(a, info)
@@ -754,7 +752,7 @@ function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: 
     return symRefWithSource(a.env, descriptorName(name), source)
   } catch {
     a.errors.push(new ArkCompilerError(`${ty instanceof ArkStructType ? structKind(ty) : 'Trait'} ${name} used before its declaration`, source))
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
 }
 
@@ -1143,7 +1141,7 @@ function associatedFnRef(
     return undefined
   }
   a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
-  return new ArkLiteral(ArkNull())
+  return new ArkLiteral(ArkVoid())
 }
 
 // Compile a reference to an associated function or unit variant of a type
@@ -1159,11 +1157,11 @@ function compileTypeMember(
   const errors = a.errors.length
   const ty = namedType(a, ident, typeArgs)
   if (a.errors.length > errors) {
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
   if (!(ty instanceof ArkInstantiatedType && ty.baseType instanceof ArkStructType)) {
     a.errors.push(new ArkCompilerError(`${ident.sourceString} is not a struct or enum`, ident.source))
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
   const structType = ty.baseType
   const name = property.sourceString
@@ -1174,7 +1172,7 @@ function compileTypeMember(
     return enumVariantRef(a, exp, structType, property, ty)
   }
   a.errors.push(new ArkCompilerError(`Struct ${structName(structType)} has no function \`${name}'`, property.source))
-  return new ArkLiteral(ArkNull())
+  return new ArkLiteral(ArkVoid())
 }
 
 // Whether a name is that of a variable in scope.
@@ -1223,11 +1221,11 @@ function enumVariantRef(
   const variantType = enumType.variants.get(variantName)
   if (variantType === undefined) {
     a.errors.push(new ArkCompilerError(`Enum ${enumType.name} has no variant \`${variantName}'`, property.source))
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
   if (!enumType.unitVariants.has(variantName)) {
     a.errors.push(new ArkCompilerError(`Variant ${variantType.name} has members: write ${variantType.name} {…}`, exp.source))
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
   return new ArkVariantRef(descriptorRef(a, enumType, exp.source), variantName, enumType, exp.source, instance)
 }
@@ -1335,7 +1333,7 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[]): ArkEx
       if (i < exps.length - 1) {
         letBody = makeSequence({...a, env: innerEnv}, seq, exps.slice(i + 1))
       } else {
-        letBody = new ArkLiteral(ArkNull())
+        letBody = new ArkLiteral(ArkVoid())
       }
       res.push(new ArkLet(compiledLet.boundVars, letBody, exp.source))
       break
@@ -1531,14 +1529,14 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   For(_for, ident, _in, iterator, body) {
-    // `for x in e`, where `e` is a Step<Null, R>, runs the body for each
+    // `for x in e`, where `e` is a Step<Void, R>, runs the body for each
     // value yielded. The generator is resumed only when the next value is
     // wanted, so it is compiled as:
     //
     //   let $iter = e
-    //   var $next = fn($x: Null) { $iter }
+    //   var $next = fn($x: Void) { $iter }
     //   loop {
-    //     match $next(null) {
+    //     match $next(void) {
     //       Step.Done => break
     //       Step.Yielded {x = value; $gen = next} => { $next := $gen; body }
     //     }
@@ -1548,8 +1546,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     const compiledIterator = iterator.toExp(a)
     const iterLocation = new Location('$iter', new ArkTypeVar(), false)
     const iterEnv = a.env.push([iterLocation])
-    const fnEnv = iterEnv.pushFrame(new Frame([new Location('$x', ArkNullTraitType, false)], []))
-    const first = new ArkFn([new ArkTypedId('$x', ArkNullTraitType)], new ArkTypeVar(), [], symRef(fnEnv, '$iter'), iterator.source)
+    const fnEnv = iterEnv.pushFrame(new Frame([new Location('$x', ArkVoidTraitType, false)], []))
+    const first = new ArkFn([new ArkTypedId('$x', ArkVoidTraitType)], new ArkTypeVar(), [], symRef(fnEnv, '$iter'), iterator.source)
     first.capturedVars = fnEnv.top().captures.map((c) => symRef(iterEnv, c.name) as ArkNamedLoc)
     const nextLocation = new Location('$next', new ArkTypeVar(), true)
     const nextEnv = iterEnv.push([nextLocation])
@@ -1577,7 +1575,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       [new ArkBoundVar(
         matchLocation,
         localsDepth + 2,
-        new ArkCall(symRefWithSource(nextEnv, '$next', iterator.source), [new ArkLiteral(ArkNull())], iterator.source),
+        new ArkCall(symRefWithSource(nextEnv, '$next', iterator.source), [new ArkLiteral(ArkVoid())], iterator.source),
       )],
       new ArkMatch(subjectRef(), subjectRef(), [doneArm, yieldedArm], this.source),
       this.source,
@@ -1755,8 +1753,8 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     }
   },
 
-  null(_null) {
-    return new ArkLiteral(ArkNull(), this.source)
+  void(_void) {
+    return new ArkLiteral(ArkVoid(), this.source)
   },
 
   bool(flag) {
@@ -1803,9 +1801,6 @@ function namedType(a: ParserArgs, ident: ParserNode, typeArgs?: ParserNode): Ark
   const args = typeArgs?.children[1].asIteration().children.map(
     (child) => child.toType({...a, inBound: false}),
   )
-  if (basicTy instanceof ArkUnionType && args !== undefined) {
-    return new ArkUnionType(new Set(args))
-  }
   if (basicTy === ArkGenAlias) {
     // Gen<T, R> is fn(T): Step<T, R>.
     if (args !== undefined && args.length !== 2) {

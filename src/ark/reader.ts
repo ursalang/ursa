@@ -9,7 +9,7 @@ import {
   debug,
 } from './util.js'
 import {
-  globals, ArkNull, ArkBoolean, ArkNumber, ArkString, type ArkStruct, ArkUndefined,
+  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, type ArkStruct, ArkUndefined,
   globalTypes,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
@@ -124,7 +124,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
   }
 
   if (value === null) {
-    return new ArkLiteral(ArkNull())
+    return new ArkLiteral(ArkVoid())
   }
   if (typeof value === 'boolean') {
     return new ArkLiteral(ArkBoolean(value))
@@ -159,7 +159,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
         case 'fn':
         case 'gen': {
           // A generator may also give the type it is sent, which is
-          // otherwise Null.
+          // otherwise Void.
           if (!(value.length === 4 || (value[0] === 'gen' && value.length === 5 && typeof value[4] === 'string'))
             || !(value[1] instanceof Array) || typeof value[2] !== 'string') {
             throw new ArkCompilerError(`Invalid '${value[0]}'`)
@@ -177,7 +177,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           // A generator's type is that of the values it yields.
           const fn = value[0] === 'fn'
             ? new ArkFn(params, getType(value[2]), [], new ArkExp())
-            : new ArkGenerator(params, getType(value[2]), getType((value[4] as string | undefined) ?? 'Null'), [], new ArkExp())
+            : new ArkGenerator(params, getType(value[2]), getType((value[4] as string | undefined) ?? 'Void'), [], new ArkExp())
           fn.body = doCompile(innerEnv, value[3], fn, outerLoop)
           fn.capturedVars = innerEnv.top().captures.map((c) => symRef(env, c.name) as ArkNamedLoc)
           return fn

@@ -7,7 +7,7 @@ import {
 } from 'effection'
 
 import {
-  ArkFnType, type ArkType, ArkTraitType, ArkUnionType,
+  ArkFnType, type ArkType, ArkTraitType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkGenAlias,
 } from './type.js'
@@ -114,10 +114,20 @@ export abstract class ArkConcreteVal<T> extends ArkStructBase {
   }
 }
 
-export const ArkNullTraitType = new ArkTraitType('Null', new Map(), new Set([ArkStructTraitType]))
+export const ArkVoidTraitType = new ArkTraitType('Void', new Map(), new Set([ArkStructTraitType]))
 
-export class ArkNullVal extends ArkConcreteVal<null> {
-  type = ArkNullTraitType
+// The value `void', which expressions with no useful value have.
+export class ArkVoidVal extends ArkConcreteVal<undefined> {
+  type = ArkVoidTraitType
+
+  constructor() {
+    super(undefined)
+  }
+}
+
+// JavaScript's `null', which a program can only get from JavaScript.
+class ArkJsNullVal extends ArkConcreteVal<null> {
+  type = ArkAnyType
 
   constructor() {
     super(null)
@@ -144,7 +154,7 @@ ArkStructTraitType.methods = new Map([
 export const ArkEqTraitType = new ArkTraitType('Eq', new Map([
   ['equals', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('other', ArkSelfType)], ArkBooleanTraitType))],
 ]))
-for (const ty of [ArkNullTraitType, ArkBooleanTraitType]) {
+for (const ty of [ArkVoidTraitType, ArkBooleanTraitType]) {
   ty.superTraits.add(ArkEqTraitType)
 }
 
@@ -307,8 +317,13 @@ class ConcreteInterned {
 export function ArkUndefined() {
   return ConcreteInterned.value<ArkUndefinedVal, undefined>(ArkUndefinedVal, undefined)
 }
-export function ArkNull() {
-  return ConcreteInterned.value<ArkNullVal, null>(ArkNullVal, null)
+// `void' has the same JavaScript value as ArkUndefined, so is not interned.
+const voidVal = new ArkVoidVal()
+export function ArkVoid(): ArkVoidVal {
+  return voidVal
+}
+function ArkJsNull() {
+  return ConcreteInterned.value<ArkJsNullVal, null>(ArkJsNullVal, null)
 }
 export function ArkBoolean(b: boolean) {
   return ConcreteInterned.value<ArkBooleanVal, boolean>(ArkBooleanVal, b)
@@ -487,7 +502,7 @@ export class ProgramImpls {
 
   // Whether `obj.equals(other)` should be called to compare two values. An
   // `equals` from an impl of Eq can only compare values of its type; a value
-  // of another type, such as null, is not equal.
+  // of another type, such as `void', is not equal.
   mayEqual(obj: ArkVal, other: ArkVal): boolean {
     const key = typeKey(obj)
     const isUserDefined = this.methods.get(key)?.has('equals')
@@ -744,7 +759,7 @@ function stepsOf(items: ArkVal[], i = 0): ArkVal {
   if (i >= items.length) {
     return ArkDone()
   }
-  return ArkYielded(items[i], new NativeFn([new ArkTypedId('x', ArkNullTraitType)], ArkAnyType, () => stepsOf(items, i + 1)))
+  return ArkYielded(items[i], new NativeFn([new ArkTypedId('x', ArkVoidTraitType)], ArkAnyType, () => stepsOf(items, i + 1)))
 }
 
 // The state of a compiled generator, and the function that runs it: see
@@ -763,14 +778,14 @@ export function* genRun(step: GenStep, state: GenState, x: ArkVal): Operation<Ar
     [new ArkTypedId('x', ArkAnyType)],
     ArkAnyType,
     function* resume(y?: ArkVal) {
-      return yield* genRun(step, s, y ?? ArkNull())
+      return yield* genRun(step, s, y ?? ArkVoid())
     },
   ))
 }
 
-// The type of an `iter`-like method, returning Step<Null, R>.
+// The type of an `iter`-like method, returning Step<Void, R>.
 function iterMethodType(yieldType: ArkType): ArkMethodType {
-  return new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], stepType(ArkNullTraitType, yieldType)))
+  return new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], stepType(ArkVoidTraitType, yieldType)))
 }
 
 ArkStringTraitType.methods.set('iter', iterMethodType(ArkStringTraitType))
@@ -889,7 +904,7 @@ export class ArkDir extends ArkStructBase {
 }
 
 export class ArkRef {
-  constructor(public val: ArkVal = ArkNull()) {}
+  constructor(public val: ArkVal = ArkVoid()) {}
 
   get(): ArkVal {
     return this.val
@@ -928,7 +943,7 @@ export function argvList(args: string[]): ArkList {
 
 // The descriptors of the built-in types that may have impls.
 export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
-  [ArkNullTraitType, new ArkBuiltinDescriptor('Null', ArkNullVal)],
+  [ArkVoidTraitType, new ArkBuiltinDescriptor('Void', ArkVoidVal)],
   [ArkBooleanTraitType, new ArkBuiltinDescriptor('Bool', ArkBooleanVal)],
   [ArkNumberTraitType, new ArkBuiltinDescriptor('Num', ArkNumberVal)],
   [ArkStringTraitType, new ArkBuiltinDescriptor('Str', ArkStringVal)],
@@ -950,23 +965,23 @@ export const globals = new Map<string, ArkVal>([
 
   // Ursa's prelude (see also prelude.ursa).
   ['version', ArkString(programVersion)],
-  ['debug', new NativeFn([new ArkTypedId('obj', ArkAnyType)], ArkNullTraitType, (obj) => {
+  ['debug', new NativeFn([new ArkTypedId('obj', ArkAnyType)], ArkVoidTraitType, (obj) => {
     debug(obj)
-    return ArkNull()
+    return ArkVoid()
   })],
-  ['print', new NativeFn(undefined, ArkNullTraitType, (...args: ArkVal[]) => {
-    console.log(...args.map(toJs))
-    return ArkNull()
+  ['print', new NativeFn(undefined, ArkVoidTraitType, (...args: ArkVal[]) => {
+    console.log(...args.map((arg) => (arg === ArkVoid() ? 'void' : toJs(arg))))
+    return ArkVoid()
   })],
-  ['write', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkNullTraitType, (str: ArkStringVal) => {
+  ['write', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkVoidTraitType, (str: ArkStringVal) => {
     writeString(str.val)
-    return ArkNull()
+    return ArkVoid()
   })],
   ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkDirTraitType, (path: ArkStringVal) => new ArkDir(new FsMap(path.val)))],
   // FIXME: type
-  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkNullTraitType, function* gen(ms) {
+  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, function* gen(ms) {
     yield* sleep((ms as ArkNumberVal).val)
-    return ArkNull()
+    return ArkVoid()
   })],
   ['action', new NativeFn(
     [new ArkTypedId('resolve', new ArkFnType(undefined, ArkAnyType)), new ArkTypedId('reject', new ArkFnType(undefined, ArkAnyType))],
@@ -978,6 +993,15 @@ export const globals = new Map<string, ArkVal>([
       return fromJs(result)
     },
   )],
+
+  // Convert a JavaScript value that may be null or undefined to an Option,
+  // and back.
+  ['fromNullable', new NativeFn([new ArkTypedId('val', ArkAnyType)], optionType(ArkAnyType), (val) => (
+    toOption(val === ArkVoid() || val instanceof ArkJsNullVal ? undefined : val)
+  ))],
+  ['toNullable', new NativeFn([new ArkTypedId('option', optionType(ArkAnyType))], ArkAnyType, (option) => (
+    ArkEnumDescriptor.isVariant(option, 'Option.Some') ? (option as ArkStruct).get('value') : ArkJsNull()
+  ))],
 
   // JavaScript bindings—globals (with "use").
   ['js', new ArkStruct(ArkAnonymousStruct, new Map([[
@@ -1008,8 +1032,11 @@ for (const [k, v] of globals.entries()) {
 class ArkFromJsError extends Error {}
 
 function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal {
-  if (x === null || x === undefined) {
-    return ArkNull()
+  if (x === undefined) {
+    return ArkVoid()
+  }
+  if (x === null) {
+    return ArkJsNull()
   }
   if (typeof x === 'boolean') {
     return ArkBoolean(x)
@@ -1096,7 +1123,7 @@ export function toJs(val: ArkVal): unknown {
 export const globalTypes = new Map<string, ArkType>([
   ['Unknown', ArkUnknownType],
   ['Any', ArkAnyType],
-  ['Null', ArkNullTraitType],
+  ['Void', ArkVoidTraitType],
   ['Bool', ArkBooleanTraitType],
   ['Num', ArkNumberTraitType],
   ['Str', ArkStringTraitType],
@@ -1113,9 +1140,6 @@ export const globalTypes = new Map<string, ArkType>([
   // Gen<T, R> stands for fn(T): Step<T, R>; see the compiler.
   ['Gen', ArkGenAlias],
   ['Fn', new ArkFnType(undefined, ArkAnyType)],
-
-  // TODO: implement union types.
-  ['Union', new ArkUnionType(new Set())],
 ])
 
 // Re-export types from type.js for standalone scripts, which import only

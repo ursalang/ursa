@@ -1,1 +1,1 @@
-let m = gen (): Null {}
+let m = gen (): Void {}
