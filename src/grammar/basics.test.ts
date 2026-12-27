@@ -14,6 +14,7 @@ testGroup('Comments', [
 testGroup('Concrete values', [
   ['4', ['4']],
   [String.raw`"hello \u00e9"`, ['"hello \\u00e9"']],
+  [String.raw`b"PNG\x89"`, [String.raw`b"PNG\x89"`]],
 ])
 
 testGroup('Intrinsics', [

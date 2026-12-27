@@ -5,6 +5,7 @@
 ; tool of this.
 [
   (raw_string_literal)
+  (byte_string)
   (string)
 ] @leaf
 

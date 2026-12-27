@@ -1,0 +1,27 @@
+// Bytes are immutable byte strings.
+let signature = b"\x89PNG\r\n"
+print(signature.len(), signature.get(0), signature.slice(1, 4) == "PNG".toBytes())
+
+// Bytes can be made from numbers and joined, and are compared by value.
+let header = signature + bytes([26, 10])
+print(header == b"\x89PNG\r\n\x1a\n")
+
+// Not all bytes are text.
+let show = fn(b: Bytes): Str {
+    match b.toStr() {
+        Some { value } => "text: " + value
+        None => "binary"
+    }
+}
+print(show("naïve".toBytes()))
+print(show(header))
+
+let sum = fn(b: Bytes): Num {
+    var total = 0
+    for byte in b.iter() {
+        total := total + byte
+    }
+    total
+}
+print(sum(b"\x01\x02\xff"))
+header.slice(0, 2)

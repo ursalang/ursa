@@ -17,6 +17,7 @@ Ursa {
     | bool
     | string
     | literalString
+    | byteString
     | number
     | Map
     | Struct
@@ -269,6 +270,9 @@ Ursa {
     = "\n" | "\r" | "\x0B" | "\x0C" | "\u2028" | "\u2029"
   lineTerminatorSequence
     = "\n" | "\r" ~"\n" | "\x0B" | "\x0C" | "\u2028" | "\u2029" | "\r\n"
+
+  // The compiler checks that the characters are bytes, to give a clear error.
+  byteString (a byte string) = "b" string
 
   literalString (a literal string)
     = "r\"" (~"\"" any)* "\""

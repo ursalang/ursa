@@ -46,6 +46,8 @@ testErrors('Expressions used in the wrong place', [
 
 testErrors('Malformed expressions', [
   [['str', 1], "Invalid 'str' str,1"],
+  [['byte-string', 1, 256], "Invalid 'byte-string' byte-string,1,256"],
+  [['byte-string', 'a'], "Invalid 'byte-string' byte-string,a"],
   [['let', 1], "Invalid 'let'"],
   [['let', [['let', 'a', 'Num', 1]], 'a'], 'Invalid let variable binding let,a,Num,1'],
   [['let', [['const', 'a', 'Nope', 1]], 'a'], 'Unknown type Nope'],

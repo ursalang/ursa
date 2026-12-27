@@ -43,6 +43,7 @@ import {
   ['Structs and methods', 'test/structs'],
   ['Traits', 'test/traits'],
   ['Enums and match', 'test/enums'],
+  ['Byte strings', 'test/bytes'],
   ['Type annotations', 'test/type-annotations'],
   ['Type aliases', 'test/type-aliases'],
   ['Variant tests with is, and else in match', 'test/is'],
@@ -55,6 +56,7 @@ import {
   ["Test error on 'yield' outside generator", 'test/bad-yield'],
   ['Test errors on bad argument types', 'test/bad-argument-types'],
   ['Test error on bad list index', 'test/bad-index'],
+  ['Test error on number that is not a byte', 'test/bad-byte'],
 
   // Rosetta code examples
   ['Accumulator factory', 'rosettacode/Accumulator factory'],

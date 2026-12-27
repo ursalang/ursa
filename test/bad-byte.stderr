@@ -1,0 +1,11 @@
+Error: Line 3, col 5:
+  2 | let make = fn(n: Num): Bytes {
+> 3 |     bytes([1, n])
+          ^~~~~
+  4 | }
+
+bytes: 256 is not a whole number from 0 to 255
+
+Traceback (most recent call last)
+  line 6
+    make(256), at top level

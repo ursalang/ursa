@@ -32,8 +32,8 @@ import {
 import {
   jsGlobals, ArkBoolean, ArkBooleanVal, ArkList, ArkMap, ArkVoid,
   ArkNumber, ArkVoidVal, ArkNumberVal, ArkStruct, ArkString,
-  ArkStringVal, ArkVal, NativeFn, ArkOperation, ArkTypedId,
-  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkStringVal, ArkBytes, ArkVal, NativeFn, ArkOperation, ArkTypedId,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
   ArkUndefined, ArkCallable, ArkStructDescriptor, ArkEnumDescriptor, ArkAnonymousStruct,
   checkCallable, genRun, ProgramImpls, ArkJsRef, type ArkRef,
@@ -75,6 +75,8 @@ function typeToJs(ty: ArkType): string {
       return 'ArkNumberTraitType'
     case ArkStringTraitType:
       return 'ArkStringTraitType'
+    case ArkBytesTraitType:
+      return 'ArkBytesTraitType'
     case ArkListTraitType:
       return 'ArkListTraitType'
     case ArkMapTraitType:
@@ -131,6 +133,8 @@ export const runtimeContext: Record<string, unknown> = {
   ArkNumberTraitType,
   ArkString,
   ArkStringTraitType,
+  ArkBytes,
+  ArkBytesTraitType,
   ArkStruct,
   ArkStructTraitType,
   ArkStructDescriptor,
@@ -307,6 +311,8 @@ export function flatToJs(insts: ArkInsts, file: string | null = null): CodeWithS
         return `ArkNumber(${val.val})`
       } else if (val instanceof ArkStringVal) {
         return `ArkString(${util.inspect(val.val)})`
+      } else if (val instanceof ArkBytes) {
+        return `new ArkBytes(Uint8Array.of(${val.val.join(', ')}))`
       } else {
         /* c8 ignore next 3 */
         debug(val)

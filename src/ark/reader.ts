@@ -9,7 +9,7 @@ import {
   debug,
 } from './util.js'
 import {
-  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, type ArkStruct, ArkUndefined,
+  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes, isByte, type ArkStruct, ArkUndefined,
   globalTypes, ArkStructTraitType,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
@@ -150,6 +150,13 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             throw new ArkCompilerError(`Invalid 'str' ${value}`)
           }
           return new ArkLiteral(ArkString(value[1]))
+        case 'byte-string': {
+          const bytes = value.slice(1)
+          if (bytes.some((b) => !isByte(b))) {
+            throw new ArkCompilerError(`Invalid 'byte-string' ${value}`)
+          }
+          return new ArkLiteral(new ArkBytes(Uint8Array.from(bytes as number[])))
+        }
         case 'let': {
           if (value.length !== 3 || !(value[1] instanceof Array)) {
             throw new ArkCompilerError("Invalid 'let'")

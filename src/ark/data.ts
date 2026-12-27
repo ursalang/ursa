@@ -14,7 +14,7 @@ import {
 import {ArkError, ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
-import {debug} from './util.js'
+import {debug, decodeUtf8} from './util.js'
 import {type ArkState} from './interpreter.js'
 
 // A hack that works for us, as browsers do not have util/types library, and
@@ -869,6 +869,75 @@ ArkMapTraitType.methods.set('iter', iterMethodType(new ArkInstantiatedType(ArkLi
 ArkMapTraitType.methods.set('keys', iterMethodType(MapKeyType))
 ArkMapTraitType.methods.set('values', iterMethodType(MapValueType))
 
+// A byte string. Like a Str, it is never changed.
+export const ArkBytesTraitType = new ArkTraitType('Bytes', new Map(), new Set([ArkStructTraitType, ArkEqTraitType]))
+ArkBytesTraitType.methods = new Map([
+  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkSelfType))],
+  ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkNumberTraitType))],
+  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
+  ['toStr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], optionType(ArkStringTraitType)))],
+  ['iter', iterMethodType(ArkNumberTraitType)],
+])
+
+function sameBytes(left: ArkBytes, right: ArkVal): boolean {
+  return right instanceof ArkBytes
+    && left.val.length === right.val.length
+    && left.val.every((byte, i) => byte === right.val[i])
+}
+
+export class ArkBytes extends ArkConcreteVal<Uint8Array> {
+  type = ArkBytesTraitType
+
+  static methods: Map<string, ArkCallable> = new Map([...ArkConcreteVal.methods])
+
+  static {
+    ArkBytes.addMethods([
+      ['equals', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBooleanTraitType, (thisVal: ArkBytes, right: ArkVal) => ArkBoolean(sameBytes(thisVal, right)))],
+      ['notEquals', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBooleanTraitType, (thisVal: ArkBytes, right: ArkVal) => ArkBoolean(!sameBytes(thisVal, right)))],
+      ['add', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBytesTraitType, (thisVal: ArkBytes, right: ArkBytes) => {
+        const sum = new Uint8Array(thisVal.val.length + right.val.length)
+        sum.set(thisVal.val)
+        sum.set(right.val, thisVal.val.length)
+        return new ArkBytes(sum)
+      })],
+      ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkBytes) => ArkNumber(thisVal.val.length))],
+      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkBytes, index: ArkNumberVal) => ArkNumber(element(thisVal.val, index)))],
+      ['slice', new NativeFn(
+        [new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)],
+        ArkBytesTraitType,
+        (thisVal: ArkBytes, from: ArkNumberVal, to: ArkNumberVal) => new ArkBytes(thisVal.val.slice(from.val, to.val)),
+      )],
+      ['toStr', new NativeFn([], optionType(ArkStringTraitType), (thisVal: ArkBytes) => {
+        const str = decodeUtf8(thisVal.val)
+        return toOption(str === undefined ? undefined : ArkString(str))
+      })],
+      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkBytes) => stepsOf(Array.from(thisVal.val, (byte) => ArkNumber(byte))))],
+    ])
+  }
+}
+
+// Avoid a forward reference to ArkBytes
+ArkStringVal.addMethods([
+  ['toBytes', new NativeFn([], ArkBytesTraitType, (thisVal: ArkStringVal) => new ArkBytes(new TextEncoder().encode(thisVal.val)))],
+])
+ArkStringTraitType.methods.set('toBytes', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBytesTraitType)))
+
+export function isByte(val: unknown): val is number {
+  return Number.isSafeInteger(val) && (val as number) >= 0 && (val as number) <= 255
+}
+
+// Make Bytes from a list of numbers.
+function listToBytes(list: ArkList): ArkBytes {
+  return new ArkBytes(Uint8Array.from(list.list, (elem) => {
+    const byte = toJs(elem)
+    if (!isByte(byte)) {
+      throw new ArkNativeError(`bytes: ${String(byte)} is not a whole number from 0 to 255`)
+    }
+    return byte
+  }))
+}
+
 // The values that a directory holds: a file, with its contents, or a
 // subdirectory, with its entries.
 const [ArkDirValueType, ArkDirValueDescriptor] = makeEnum('DirValue', [], [
@@ -1038,6 +1107,7 @@ export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
   [ArkBooleanTraitType, new ArkBuiltinDescriptor('Bool', ArkBooleanVal)],
   [ArkNumberTraitType, new ArkBuiltinDescriptor('Num', ArkNumberVal)],
   [ArkStringTraitType, new ArkBuiltinDescriptor('Str', ArkStringVal)],
+  [ArkBytesTraitType, new ArkBuiltinDescriptor('Bytes', ArkBytes)],
   [ArkListTraitType, new ArkBuiltinDescriptor('List', ArkList)],
   [ArkMapTraitType, new ArkBuiltinDescriptor('Map', ArkMap)],
   [ArkDirTraitType, new ArkBuiltinDescriptor('Dir', ArkDir)],
@@ -1068,6 +1138,7 @@ export const globals = new Map<string, ArkVal>([
     writeString(str.val)
     return ArkVoid()
   })],
+  ['bytes', new NativeFn([new ArkTypedId('list', new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType]))], ArkBytesTraitType, listToBytes)],
   ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkDirTraitType, (path: ArkStringVal) => new ArkDir(new FsMap(path.val)))],
   // FIXME: type
   ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, function* gen(ms) {
@@ -1144,6 +1215,9 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
       async (...args) => fromJs(await fn(...args.map(toJs))),
     )
   }
+  if (x instanceof Uint8Array) {
+    return new ArkBytes(Uint8Array.from(x))
+  }
   if (x instanceof Array) {
     return new ArkList(x.map((e) => fromJs(e)))
   }
@@ -1161,7 +1235,10 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
 }
 
 export function toJs(val: ArkVal): unknown {
-  if (val instanceof ArkConcreteVal) {
+  if (val instanceof ArkBytes) {
+    // JavaScript could change the array, so give it a copy.
+    return val.val.slice()
+  } else if (val instanceof ArkConcreteVal) {
     return val.val
   } else if (val instanceof ArkStruct) {
     const obj: {[key: string]: unknown} = {}
@@ -1208,6 +1285,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Bool', ArkBooleanTraitType],
   ['Num', ArkNumberTraitType],
   ['Str', ArkStringTraitType],
+  ['Bytes', ArkBytesTraitType],
 
   ['Eq', ArkEqTraitType],
   ['List', ArkListTraitType],

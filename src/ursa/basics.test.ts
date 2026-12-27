@@ -14,7 +14,7 @@ import {ArkState} from '../ark/interpreter.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
-  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
   ArkMapTraitType, ArkListTraitType, type ArkStruct, type ArkNumberVal,
 } from '../ark/data.js'
 import {
@@ -2303,6 +2303,50 @@ testGroup('Built-in methods', [
   ['let m = {"a": 1, "b": 2}; m.delete("a"); [m.has("a"), m.has("b")]', [false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
   ['(12).toString()', '12', ArkStringTraitType],
 ])
+
+testGroup('Bytes', [
+  ['b""', new Uint8Array(), ArkBytesTraitType],
+  ['b"aZ"', new Uint8Array([97, 90]), ArkBytesTraitType],
+  [String.raw`b"\x00\xfF\n\"\\\q\\u"`, new Uint8Array([0, 255, 10, 34, 92, 113, 92, 117]), ArkBytesTraitType],
+  ['b"a\\\nb"', new Uint8Array([97, 98]), ArkBytesTraitType],
+  ['bytes([0, 128, 255])', new Uint8Array([0, 128, 255]), ArkBytesTraitType],
+  ['let f = fn(b: Bytes): Num { b.len() }; f(b"abc")', 3, ArkNumberTraitType],
+  ['b"ab" + b"c"', new Uint8Array([97, 98, 99]), ArkBytesTraitType],
+  [String.raw`b"\x80a".get(0)`, 128, ArkNumberTraitType],
+  ['b"abcd".slice(1, 3)', new Uint8Array([98, 99]), ArkBytesTraitType],
+  ['var t = 0; for x in bytes([1, 2, 3]).iter() { t := t + x }; t', 6, ArkNumberTraitType],
+  ['[b"ab" == bytes([97, 98]), b"ab" == b"ac", b"ab" == b"a", b"ab" != b"ab"]', [true, false, false, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['"hé".toBytes()', new Uint8Array([104, 195, 169]), ArkBytesTraitType],
+  ['"hé".toBytes().toStr().unwrapOr("")', 'hé', ArkStringTraitType],
+  [String.raw`b"\xff".toStr().isNone()`, true, ArkBooleanTraitType],
+  ['let same = fn<T: Eq>(x: T, y: T): Bool { x == y }; same(b"a", b"a")', true, ArkBooleanTraitType],
+  ['trait Size { size: fn(self): Num }; impl Size for Bytes { size: fn(self) { self.len() } }; b"abc".size()', 3, ArkNumberTraitType],
+])
+
+testRelaxedGroup('Bytes and JavaScript', [
+  ['use jslib.buffer; let b = buffer.transcode(b"a", "latin1", "utf16le"); b == bytes([97, 0])', true, ArkBooleanTraitType],
+])
+
+testCompileError('Comparing Bytes with Str', 'b"a" == "a"', `\
+Line 1, col 9:
+> 1 | b"a" == "a"
+              ^~~
+
+Expecting Bytes found Str`)
+
+testCompileError('Byte string with a character that is not ASCII', 'b"é"', `\
+Line 1, col 1:
+> 1 | b"é"
+      ^~~~
+
+A byte string may contain only ASCII characters and escapes other than \`\\u'; use \`\\xHH' for other bytes`)
+
+testCompileError('Byte string with a Unicode escape', String.raw`b"\u0041"`, `\
+Line 1, col 1:
+> 1 | b"\\u0041"
+      ^~~~~~~~~
+
+A byte string may contain only ASCII characters and escapes other than \`\\u'; use \`\\xHH' for other bytes`)
 
 testGroup('Prelude', [
   ['[sqrt(4), exp(0), log(1), sin(0), cos(0), tan(0)]', [2, 1, 0, 0, 1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],

@@ -1,0 +1,6 @@
+// It is an error to make Bytes from a number that is not a byte.
+let make = fn(n: Num): Bytes {
+    bytes([1, n])
+}
+print(make(255))
+make(256)

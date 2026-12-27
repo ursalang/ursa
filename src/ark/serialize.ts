@@ -4,8 +4,8 @@
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkVoid, NativeStruct, ArkDir,
-  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkVoid, NativeStruct, ArkDir, ArkBytes,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
   ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
 } from './data.js'
 import {
@@ -43,6 +43,8 @@ function typeToStr(ty: ArkType): string {
       return 'Num'
     case ArkStringTraitType:
       return 'Str'
+    case ArkBytesTraitType:
+      return 'Bytes'
     case ArkListTraitType: // TODO Generics
       return 'List'
     case ArkMapTraitType: // TODO Generics
@@ -80,6 +82,9 @@ export function valToJs(val: ArkVal | ArkExp) {
     }
     if (val === ArkVoid()) {
       return null
+    }
+    if (val instanceof ArkBytes) {
+      return ['byte-string', ...val.val]
     }
     if (val instanceof ArkConcreteVal) {
       const rawVal: unknown = val.val

@@ -11,7 +11,7 @@ import {
   debug,
 } from '../ark/util.js'
 import {
-  type ArkVal, ArkVoid, ArkBoolean, ArkNumber, ArkString,
+  type ArkVal, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes,
   builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, globalTypeNames, stepType,
 } from '../ark/data.js'
 import {
@@ -2153,6 +2153,22 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     // FIXME: Parse string properly
     // eslint-disable-next-line no-eval
     return new ArkLiteral(ArkString(eval(this.sourceString) as string), this.source)
+  },
+
+  byteString(_b, string) {
+    // Match escapes whole, so that the `u' of `\\u' is not taken for one.
+    for (const [match] of string.sourceString.matchAll(/\\?./gsu)) {
+      if (match === '\\u' || match.codePointAt(match.length - 1)! > 0x7F) {
+        this.args.a.errors.push(new ArkCompilerError(
+          'A byte string may contain only ASCII characters and escapes other than `\\u\'; use `\\xHH\' for other bytes',
+          this.source,
+        ))
+        break
+      }
+    }
+    // eslint-disable-next-line no-eval
+    const str = eval(string.sourceString) as string
+    return new ArkLiteral(new ArkBytes(Uint8Array.from(str, (c) => c.codePointAt(0)!)), this.source)
   },
 
   literalString(_open, str, _close) {

@@ -544,7 +544,7 @@ test('Print and debug a value', async (t) => {
 })
 
 test('Compile Ark JSON to Ark JSON', async (t) => {
-  const source = '["let",[["const","f","Fn",["fn",[["d","Dir"],["u","Unknown"]],"Num",3]]],4]'
+  const source = '["let",[["const","f","Fn",["fn",[["b","Bytes"],["d","Dir"],["u","Unknown"]],"Num",3]]],["byte-string",0,255]]'
   const {stdout} = await run(['--syntax=json', 'compile', '--output=-', '-'], {input: source})
   t.is(stdout, source)
 })
