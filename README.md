@@ -69,6 +69,8 @@ To run the tests:
 npm test
 ```
 
+The tests of the REPL need Python 3, to run it in a terminal.
+
 To check that the tests cover all the code, as CI does:
 
 ```sh

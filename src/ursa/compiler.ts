@@ -2,7 +2,7 @@
 // © Reuben Thomas 2023-2025
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {type Interval} from 'ohm-js'
+import {type Interval, type MatchResult} from 'ohm-js'
 
 import grammar, {
   type Node, type NonterminalNode, type IterationNode, type ThisNode,
@@ -36,6 +36,8 @@ import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {type Session} from '../ark/session.js'
 import {mentionsSelf, substitute, typecheck} from '../ark/type-check.js'
+
+type FailedMatchResult = MatchResult & {getRightmostFailurePosition(): number}
 
 type ParserOperations = {
   toExp(a: ParserArgs): ArkExp
@@ -2193,6 +2195,24 @@ semantics.addOperation<ArkLvalue>('toLval(a)', {
     return exp.toLval(this.args.a)
   },
 })
+
+// A copy of the grammar whose rules have no descriptions, because a rule that
+// has one reports any failure inside it as being at its start.
+const undescribedGrammar = Object.create(grammar) as typeof grammar
+undescribedGrammar.rules = Object.create(grammar.rules) as typeof grammar.rules
+for (const [name, rule] of Object.entries(grammar.rules)) {
+  undescribedGrammar.rules[name] = {...rule, description: undefined as unknown as string}
+}
+
+// Whether the given source is not valid, but could be if more lines were added:
+// that is, whether the parser gets to the end of its last line. A failure in a
+// comment between tokens is not reported, so also try ending a comment.
+export function isIncomplete(source: string): boolean {
+  return grammar.match(source).failed() && [`${source}\n`, `${source}*/\n`].some((input) => {
+    const matchResult = undescribedGrammar.match(input)
+    return matchResult.failed() && (matchResult as FailedMatchResult).getRightmostFailurePosition() === input.length
+  })
+}
 
 export function compile(
   expr: string,

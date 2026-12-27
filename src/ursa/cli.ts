@@ -2,8 +2,13 @@
 // © Reuben Thomas 2023-2025
 // Released under the GPL version 3, or (at your option) any later version.
 
+import {once} from 'events'
 import path from 'path'
 import * as readline from 'readline'
+// eslint-disable-next-line n/no-deprecated-api -- Recoverable is only deprecated without `new'.
+import {Recoverable, start as startRepl, type ReplOptions} from 'repl'
+import {Readable} from 'stream'
+import {setImmediate} from 'timers/promises'
 import {fileURLToPath} from 'url'
 
 import {ArgumentParser, RawDescriptionHelpFormatter} from 'argparse'
@@ -24,7 +29,7 @@ import {ArkState} from '../ark/interpreter.js'
 import {compile as arkCompile} from '../ark/reader.js'
 import {Session} from '../ark/session.js'
 import {serializeVal} from '../ark/serialize.js'
-import {runWithTraceback, compile as ursaCompile} from './compiler.js'
+import {runWithTraceback, compile as ursaCompile, isIncomplete} from './compiler.js'
 import {format} from './fmt.js'
 import {
   arkToJs, evalArkJs, preludeJs, runtimeContext,
@@ -184,59 +189,140 @@ function compile(
   return compiled
 }
 
+const prompt = '> '
+const continuationPrompt = '| '
+
+// Read entries from a terminal with Node's REPL, which provides editing of
+// multi-line entries, and history.
+async function readTerminal(isIncomplete: (source: string) => boolean, evaluate: (source: string) => Promise<void>) {
+  const evaluated: string[] = []
+  let evaluation: Promise<void> | undefined
+  // Node's REPL does not wait for one entry to be evaluated before reading
+  // more, so hold back the input that follows each line until it has been.
+  async function* readLines() {
+    process.stdin.setEncoding('utf-8')
+    try {
+      for await (const chunk of process.stdin) {
+        for (const line of (chunk as string).split(/(?<=\n|\r(?!\n))/)) {
+          yield line
+          await setImmediate() // Let the REPL act on the line.
+          await evaluation
+        }
+      }
+    } catch {} // Standard input is destroyed below.
+  }
+  const input = Object.assign(Readable.from(readLines()), {
+    setRawMode(mode: boolean) {
+      process.stdin.setRawMode(mode)
+    },
+  })
+  const errors: unknown[] = []
+  // The types lack `historySize'.
+  const options: ReplOptions & {historySize: number} = {
+    prompt,
+    input,
+    output: process.stdout,
+    terminal: true,
+    historySize: Infinity,
+    // Node's colors and completion are for JavaScript; make Tab indent instead.
+    useColors: false,
+    preview: false,
+    completer: () => [['    '], ''],
+    // This is only used for errors in entries made with `.editor' or `.load'.
+    writer: (error: Error) => error.message,
+    eval(line, _context, _file, callback) {
+      // Node separates the lines of an entry with `\r', and ends it with `\n'.
+      const source = line.replace(/\n$/, '').replaceAll('\r', '\n')
+      if (isIncomplete(source)) {
+        callback(new Recoverable(new SyntaxError('Incomplete input')), undefined)
+        return
+      }
+      evaluated.push(source)
+      const evaluateEntry = async () => {
+        // Make Ctrl-C send a signal, to interrupt the evaluation.
+        process.stdin.setRawMode(false)
+        await evaluate(source)
+        process.stdin.setRawMode(true);
+        (callback as (error: Error | null) => void)(null)
+      }
+      evaluation = evaluateEntry().catch((error: unknown) => {
+        errors.push(error)
+        server.close()
+      })
+    },
+  }
+  const server = startRepl(options)
+  server.defineCommand('clear', {help: 'Alias for .break', action: server.commands.break!.action})
+  server.defineCommand('load', {help: 'Load Ursa code from a file into the REPL session', action: server.commands.load!.action})
+  // Node's `.save' does not save multi-line entries correctly.
+  server.defineCommand('save', {
+    help: server.commands.save!.help,
+    action(file) {
+      try {
+        fs.writeFileSync(file, `${evaluated.join('\n')}\n`)
+        console.log(`Session saved to: ${file}`)
+      } catch (error) {
+        console.error((error as Error).message)
+      }
+      server.displayPrompt()
+    },
+  })
+  if (fs.existsSync(historyFile)) {
+    const entries = fs.readFileSync(historyFile, {encoding: 'utf-8'}).split('\n').filter((entry) => entry !== '');
+    (server as unknown as {history: string[]}).history = entries.reverse()
+  }
+  server.on('history', (history: string[]) => {
+    // Remove any older duplicate of the new entry.
+    const duplicate = history.indexOf(history[0], 1)
+    if (duplicate !== -1) {
+      history.splice(duplicate, 1)
+    }
+    fs.ensureDirSync(path.dirname(historyFile))
+    fs.writeFileSync(historyFile, `${history.toReversed().join('\n')}\n`)
+  })
+  await once(server, 'exit')
+  process.stdin.destroy()
+  if (errors.length > 0) {
+    throw errors[0]
+  }
+}
+
+// Read entries from standard input when it or the output is not a terminal.
+async function readStdin(isIncomplete: (source: string) => boolean, evaluate: (source: string) => Promise<void>) {
+  let entry = ''
+  process.stdout.write(prompt)
+  for await (const line of readline.createInterface({input: process.stdin})) {
+    entry += line
+    if (isIncomplete(entry)) {
+      entry += '\n'
+      process.stdout.write(continuationPrompt)
+    } else {
+      await evaluate(entry)
+      entry = ''
+      process.stdout.write(prompt)
+    }
+  }
+  if (entry !== '') {
+    // Report the error in the unfinished entry.
+    await evaluate(entry.trimEnd())
+    process.stdout.write(prompt)
+  }
+}
+
 async function repl(args: Args, frame = new ArkState().frame, session = new Session()): Promise<ArkVal> {
   console.log(`Welcome to Ursa ${programVersion}.`)
-  let history: string[] = []
-  if (fs.existsSync(historyFile)) {
-    history = fs.readFileSync(historyFile, {encoding: 'utf-8'}).split('\n').reverse()
-  }
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    prompt: '> ',
-    history,
-    historySize: Infinity,
-    removeHistoryDuplicates: true,
-  })
-  /* c8 ignore start -- readline has no history unless it is on a terminal. */
-  rl.on('history', (history: string[]) => {
-    const reversedHistory: string[] = history.toReversed()
-    fs.ensureDirSync(path.dirname(historyFile))
-    fs.writeFileSync(historyFile, `${reversedHistory.join('\n')}\n`)
-  })
-  /* c8 ignore stop */
-  rl.on('SIGCONT', () => rl.resume())
-  // readline throws if used after it is closed, which happens as soon as
-  // input ends, even if lines are still being processed; so keep track of
-  // whether it is closed.
-  let rlClosed = false
-  rl.on('close', () => {
-    rlClosed = true
-  })
-  rl.prompt()
   let result: ArkVal = ArkVoid()
-  /* c8 ignore start -- readline only sees Ctrl-C on a terminal. */
-  const rlSigintHandler = () => {
-    process.removeAllListeners('SIGINT')
-    process.kill(process.pid, 'SIGINT')
-  }
-  /* c8 ignore stop */
-  rl.on('SIGINT', rlSigintHandler)
-  for await (const line of rl) {
-    // Interrupting a line stops it, and returns to the prompt.
+  const evaluate = async (source: string) => {
+    // Interrupting an entry stops it, and returns to the prompt.
     const interrupt = new AbortController()
     const interruptHandler = () => {
       interrupt.abort()
     }
+    process.once('SIGINT', interruptHandler)
     const undoDeclarations = session.checkpoint()
     try {
       // Interactive mode is relaxed unless --strict is given.
-      const exp = compile({...args, relaxed: args.relaxed ?? true}, line, session)
-      if (process.stdin.isTTY) {
-        /* c8 ignore next 2 */
-        process.stdin.setRawMode(false)
-      }
-      process.once('SIGINT', interruptHandler)
+      const exp = compile({...args, relaxed: args.relaxed ?? true}, source, session)
       result = await runWithTraceback(new ArkState(expToInst(exp, session.programImpls), frame), interrupt.signal)
       if (result !== ArkVoid()) {
         debug(toJs(result))
@@ -254,17 +340,9 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
     } finally {
       process.removeListener('SIGINT', interruptHandler)
     }
-    if (process.stdin.isTTY) {
-      /* c8 ignore next 2 */
-      process.stdin.setRawMode(true)
-    }
-    if (rlClosed) {
-      // Still print the prompt after the last line has been processed.
-      process.stdout.write(rl.getPrompt())
-    } else {
-      rl.prompt()
-    }
   }
+  const read = process.stdin.isTTY && process.stdout.isTTY ? readTerminal : readStdin
+  await read((source) => args.syntax === 'ursa' && isIncomplete(source), evaluate)
   return result
 }
 

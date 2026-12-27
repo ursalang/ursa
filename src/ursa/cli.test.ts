@@ -5,11 +5,14 @@
 import fs from 'fs-extra'
 import path from 'path'
 import {setTimeout} from 'timers/promises'
+import {stripVTControlCharacters} from 'util'
 import test, {type ExecutionContext} from 'ava'
 import tmp from 'tmp'
 import {execa} from 'execa'
 
-import {ursaTest, run} from '../testutil.js'
+import grammar from '../grammar/ursa.ohm-bundle.js'
+import {ursaTest, run, ursaCommand} from '../testutil.js'
+import {isIncomplete} from './compiler.js'
 import {format, lockName, staleLockMs} from './fmt.js'
 import version from '../version.js'
 
@@ -221,6 +224,199 @@ test('REPL: A line that is interrupted declares nothing', async (t) => {
   const {stdout, stderr} = await proc
   t.is(stdout, `Welcome to Ursa ${version}.\n> > start\ninterrupted!\n> 1\n> > 3\n> `)
   t.regex(stderr as string, /Undefined symbol y/)
+})
+
+test('Incomplete input', (t) => {
+  for (const source of [
+    '4 +',
+    'let x =',
+    'let x',
+    'x.',
+    'not',
+    'f(1,',
+    '[1',
+    '{"a":',
+    'if true {',
+    'if true {1} else',
+    'match a {',
+    'let f = fn(x',
+    'let f = fn(x: Num): Num {',
+    'let f = fn(): Num {\n  1 +',
+    'struct P',
+    'struct P { x: Num;',
+    'enum E { A',
+    '4 + // comment',
+    '/* comment',
+    '[1, /* comment',
+    'r"a',
+    'r#"a"',
+    '"a\\',
+  ]) {
+    t.true(isIncomplete(source), source)
+  }
+  for (const source of [
+    '', '4', '// comment', 'if true {1}', 'let x = 1', '4 4', '4 + )', 'let 3', '[1 }', '}', '"a', 'f("a', '{4 4', '4 +\n)',
+  ]) {
+    t.false(isIncomplete(source), source)
+  }
+})
+
+test('Programs cut off at the end of a line are complete or incomplete, not wrong', (t) => {
+  for (const file of ['enums', 'generators', 'is', 'type-annotations', 'fac-fn-let']) {
+    const lines = fs.readFileSync(`test/${file}.ursa`, {encoding: 'utf-8'}).split('\n')
+    for (let i = 1; i < lines.length; i += 1) {
+      const source = lines.slice(0, i).join('\n')
+      t.true(isIncomplete(source) || grammar.match(source).succeeded(), source)
+    }
+  }
+})
+
+test('REPL: Multi-line entries from standard input', async (t) => {
+  const {stdout, stderr} = await run([], {input: 'let f = fn(x: Num): Num {\n  x + 1\n}\nf(\n41)\nif true {\n4 4\n2\n4 +'})
+  t.is(stdout, `Welcome to Ursa ${version}.\n> | | > | 42\n> | > 2\n> | > `)
+  t.regex(stderr as string, /^Line 1, col 9:[\s\S]*\nLine 1, col 4:\n> 1 \| 4 \+\n/)
+})
+
+// Run the REPL on a terminal, which Python can make without extra packages.
+// Each step gives the keys to type, and the text to wait for after that.
+async function runInTerminal(
+  t: ExecutionContext,
+  steps: Array<[keys: string, expected: string]>,
+  {history = '', env = {}}: {history?: string, env?: Record<string, string>} = {},
+) {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(() => tmpDir.removeCallback())
+  const historyFile = path.join(tmpDir.name, 'history')
+  fs.writeFileSync(historyFile, history)
+  const terminal = execa('python3', [
+    '-c', 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))', ursaCommand,
+  ], {
+    env: {TERM: 'xterm', URSA_HISTORY: historyFile, ...env}, reject: false, timeout: 60_000,
+  })
+  let rawOutput = ''
+  let output = ''
+  terminal.stdout.on('data', (data) => {
+    rawOutput += String(data)
+    output = stripVTControlCharacters(rawOutput).replaceAll('\r', '')
+  })
+  let running = true
+  void terminal.finally(() => {
+    running = false
+  })
+  let position = 0
+  const waitFor = async (expected: string) => {
+    while (!output.includes(expected, position)) {
+      if (!running) {
+        throw new Error(`"${expected}" not found in ${JSON.stringify(output.slice(position))}`)
+      }
+      await setTimeout(10)
+    }
+    position = output.indexOf(expected, position) + expected.length
+  }
+  await waitFor('> ')
+  for (const [keys, expected] of steps) {
+    terminal.stdin.write(keys)
+    await waitFor(expected)
+  }
+  const {exitCode} = await terminal
+  return {output, exitCode, history: fs.readFileSync(historyFile, {encoding: 'utf-8'})}
+}
+const up = '\u{1B}[A'
+const down = '\u{1B}[B'
+const end = '\u{1B}[F'
+const ctrlC = '\u{3}'
+const ctrlD = '\u{4}'
+
+test('Terminal: Edit a multi-line entry', async (t) => {
+  const {exitCode, history} = await runInTerminal(t, [
+    ['{\r', '| '],
+    // Typing a tab indents; one that is pasted with other text is kept.
+    ['\t', '    '],
+    ['4\r', '| '],
+    // Go back to change the 4 to 42.
+    ['\t', '    '],
+    [`+ 1${up}`, '+ 1'],
+    [`2${down}${end}\r`, '+ 1\n| '],
+    ['}\r', '43\n> '],
+    [`${up}${up}${up}`, '{'],
+    [`${ctrlC}7\r`, '7\n> '],
+    [ctrlD, ''],
+  ])
+  t.is(exitCode, 0)
+  t.is(history, '}\r    + 1\r    42\r{\n7\n')
+})
+
+test('Terminal: Recall entries', async (t) => {
+  const {history} = await runInTerminal(t, [
+    [`${up}\r`, '}\n25\n> '],
+    // Up moves through the lines of an entry before going to the previous one.
+    [up.repeat(4), '> 4 + 5'],
+    ['\r', '9\n> '],
+    [`${up}${up}\r`, '}\n25\n> '],
+    ['.exit\r', ''],
+  ], {history: '4 + 5\n}\r  25\r{\n'})
+  // Duplicates are removed.
+  t.is(history, '4 + 5\n}\r  25\r{\n.exit\n')
+})
+
+test('Terminal: Paste several entries', async (t) => {
+  const {output} = await runInTerminal(t, [
+    ['let f = fn(): Num {\r  sleep(100); 6\r}\rlet a = f()\rlet g = fn(): Num {\r  a * 7\r}\rg()\r', '42\n> '],
+    [ctrlD, ''],
+  ])
+  t.true(output.includes(`\
+> let f = fn(): Num {
+|   sleep(100); 6
+| }
+> let a = f()
+> let g = fn(): Num {
+|   a * 7
+| }
+> g()
+42
+> `), output)
+})
+
+test('Terminal: Ctrl-C', async (t) => {
+  const {output, exitCode} = await runInTerminal(t, [
+    // Interrupt a running program.
+    ['print("start"); loop {}\r', 'start\n'],
+    [ctrlC, 'interrupted!\n> '],
+    // Abandon an entry.
+    ['if true {\r', '| '],
+    [ctrlC, '> '],
+    ['1 + 2\r', '3\n> '],
+    // Quit.
+    [ctrlC, '> '],
+    [ctrlC, ''],
+  ])
+  t.is(exitCode, 0)
+  t.notRegex(output, /Line \d/)
+})
+
+test('Terminal: Commands', async (t) => {
+  const {name} = tmp.fileSync()
+  t.teardown(() => fs.removeSync(name))
+  fs.writeFileSync(name, 'let f = fn(x: Num): Num {\n    x + 1\n}\n')
+  await runInTerminal(t, [
+    [`.load ${name}\r`, '}\n\n| > '],
+    ['f(\r', '| '],
+    ['41)\r', '42\n> '],
+    [`.save ${name}\r`, `Session saved to: ${name}\n> `],
+    ['.save /\r', 'EISDIR'],
+    ['.editor\r', 'to cancel)\n'],
+    ['4 +\r', '4 +\n'],
+    [ctrlD, 'Uncaught Incomplete input\n> '],
+    ['.help\r', 'Load Ursa code'],
+    [ctrlD, ''],
+  ])
+  t.is(fs.readFileSync(name, {encoding: 'utf-8'}), 'let f = fn(x: Num): Num {\n    x + 1\n}\n\nf(\n41)\n')
+})
+
+test('Terminal: Debugging', async (t) => {
+  const {output, exitCode} = await runInTerminal(t, [['x\r', 'Undefined symbol x']], {env: {DEBUG: '1'}})
+  t.regex(output, /Undefined symbol x\n +at /)
+  t.is(exitCode, 1)
 })
 
 test('eval command', async (t) => {
