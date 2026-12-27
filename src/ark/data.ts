@@ -938,30 +938,33 @@ function listToBytes(list: ArkList): ArkBytes {
   }))
 }
 
-// The values that a directory holds: a file, with its contents, or a
-// subdirectory, with its entries.
-const [ArkDirValueType, ArkDirValueDescriptor] = makeEnum('DirValue', [], [
-  ['File', [['contents', ArkStringTraitType]]],
+// DirValue<T>: the values that a directory holds: a file, with its contents,
+// of type T, or a subdirectory, with its entries.
+const DirContentsType = new ArkTypeVar(undefined, 'T')
+const [ArkDirValueType, ArkDirValueDescriptor] = makeEnum('DirValue', [DirContentsType], [
+  ['File', [['contents', DirContentsType]]],
   ['Subdir', [['entries', ArkUnknownType]]],
 ])
-const DirMapType = new ArkInstantiatedType(ArkMapTraitType, [ArkStringTraitType, ArkDirValueType])
+const DirValueType = new ArkInstantiatedType(ArkDirValueType, [DirContentsType])
+const DirMapType = new ArkInstantiatedType(ArkMapTraitType, [ArkStringTraitType, DirValueType])
 ArkDirValueType.variants.get('Subdir')!.members.get('entries')!.type = DirMapType
 export {ArkDirValueDescriptor}
 
-// A directory on disk, as a map from names to file contents (strings) and
-// subdirectories. See FsMap.
-export const ArkDirTraitType = new ArkTraitType('Dir', new Map(), new Set([ArkStructTraitType]))
+// Dir<T>: a directory on disk, as a map from names to file contents, of type
+// T (Str or Bytes), and subdirectories. See FsMap.
+export const ArkDirTraitType = new ArkTraitType('Dir', new Map(), new Set([ArkStructTraitType]), [DirContentsType])
 ArkDirTraitType.methods = new Map([
-  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], optionType(ArkStringTraitType)))],
+  ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], optionType(DirContentsType)))],
   ['dir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
-    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirValueType)],
     ArkSelfType,
   ))],
   ['mkdir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
   ['has', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
   ['isDir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
+  ['bytes', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], new ArkInstantiatedType(ArkDirTraitType, [ArkBytesTraitType])))],
   ['toMap', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], DirMapType))],
   ['keys', iterMethodType(ArkStringTraitType)],
   ['iter', iterMethodType(ArkStringTraitType)],
@@ -971,7 +974,7 @@ ArkDirTraitType.methods = new Map([
 // FsMap checks the names.
 function valueTreeFromArk(val: ArkVal): ValueTree {
   if (ArkEnumDescriptor.isVariant(val, 'DirValue.File')) {
-    return ((val as ArkStruct).get('contents') as ArkStringVal).val
+    return ((val as ArkStruct).get('contents') as ArkStringVal | ArkBytes).val
   }
   if (ArkEnumDescriptor.isVariant(val, 'DirValue.Subdir')) {
     const res = new Map<string, ValueTree>()
@@ -986,12 +989,17 @@ function valueTreeFromArk(val: ArkVal): ValueTree {
   throw new FsMapError('only DirValues can be stored in the file system')
 }
 
+// Convert the contents of a file to a value.
+function contentsToArk(contents: string | Uint8Array): ArkVal {
+  return typeof contents === 'string' ? ArkString(contents) : new ArkBytes(contents)
+}
+
 // Convert a ValueTree read from the file system to a DirValue.
 function valueTreeToArk(value: ValueTree): ArkVal {
-  if (typeof value === 'string') {
+  if (!(value instanceof Map)) {
     return new ArkStruct(
       ArkDirValueDescriptor.variantDescriptors.get('File')!,
-      new Map([['contents', ArkString(value)]]),
+      new Map([['contents', contentsToArk(value)]]),
       ArkDirValueType,
     )
   }
@@ -1014,9 +1022,9 @@ export class ArkDir extends ArkStructBase {
   static {
     const keys = new NativeFn([], ArkAnyType, (thisVal: ArkDir) => stepsOf([...thisVal.dir.keys()].map((k) => ArkString(k))))
     ArkDir.addMethods([
-      ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkStringTraitType), (thisVal: ArkDir, name: ArkStringVal) => {
+      ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkAnyType), (thisVal: ArkDir, name: ArkStringVal) => {
         const contents = thisVal.dir.getFile(name.val)
-        return toOption(contents === undefined ? undefined : ArkString(contents))
+        return toOption(contents === undefined ? undefined : contentsToArk(contents))
       })],
       ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
       ['set', new NativeFn(
@@ -1036,6 +1044,7 @@ export class ArkDir extends ArkStructBase {
       ['isDir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.isDir(name.val)))],
       ['keys', keys],
       ['iter', keys],
+      ['bytes', new NativeFn([], ArkDirTraitType, (thisVal: ArkDir) => new ArkDir(new FsMap(thisVal.dir.directory, true)))],
       ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => dirMapToArk(thisVal.dir.toStruct()))],
     ])
   }
@@ -1139,7 +1148,11 @@ export const globals = new Map<string, ArkVal>([
     return ArkVoid()
   })],
   ['bytes', new NativeFn([new ArkTypedId('list', new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType]))], ArkBytesTraitType, listToBytes)],
-  ['fs', new NativeFn([new ArkTypedId('path', ArkStringTraitType)], ArkDirTraitType, (path: ArkStringVal) => new ArkDir(new FsMap(path.val)))],
+  ['fs', new NativeFn(
+    [new ArkTypedId('path', ArkStringTraitType)],
+    new ArkInstantiatedType(ArkDirTraitType, [ArkStringTraitType]),
+    (path: ArkStringVal) => new ArkDir(new FsMap(path.val)),
+  )],
   // FIXME: type
   ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, function* gen(ms) {
     yield* sleep((ms as ArkNumberVal).val)

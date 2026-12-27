@@ -2348,6 +2348,20 @@ Line 1, col 1:
 
 A byte string may contain only ASCII characters and escapes other than \`\\u'; use \`\\xHH' for other bytes`)
 
+testCompileError('Bytes stored in a directory of text', 'let f = fn(d: Dir<Str>) { d.set("a", File {contents = b"x"}) }', `\
+Line 1, col 55:
+> 1 | let f = fn(d: Dir<Str>) { d.set("a", File {contents = b"x"}) }
+                                                            ^~~~
+
+Member \`contents' of variant DirValue.File should be Str, but is Bytes`)
+
+testCompileError('Text stored in a directory of bytes', 'let f = fn(d: Dir<Str>) { d.bytes().set("a", File {contents = "x"}) }', `\
+Line 1, col 63:
+> 1 | let f = fn(d: Dir<Str>) { d.bytes().set("a", File {contents = "x"}) }
+                                                                    ^~~
+
+Member \`contents' of variant DirValue.File should be Bytes, but is Str`)
+
 testGroup('Prelude', [
   ['[sqrt(4), exp(0), log(1), sin(0), cos(0), tan(0)]', [2, 1, 0, 0, 1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['infinity > 1000000000', true, ArkBooleanTraitType],

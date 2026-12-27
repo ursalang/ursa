@@ -530,7 +530,7 @@ test('Output of values that have no Ark form', async (t) => {
     const {stdout} = await run(['--relaxed', 'eval', '--output=-', source], {})
     return JSON.parse(stdout as string) as unknown
   }
-  t.deepEqual(await output('fs("/tmp")'), {directory: '/tmp'})
+  t.deepEqual(await output('fs("/tmp")'), {directory: '/tmp', isBinary: false})
   t.deepEqual(await output('launch print'), ['promise'])
   t.is(await output('print'), '[object Object]')
   t.deepEqual(await output('use js.JSON; JSON.parse("{\\"a\\": 1}")'), {a: 1})

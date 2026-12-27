@@ -114,6 +114,41 @@ test('Read files and subdirectories by kind', (t) => {
   t.throws(() => sub.getDir('nonexistent'), {instanceOf: FsMapError, message: /is not a directory/})
 })
 
+test('Read and write files as bytes', (t) => {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tmpDir.removeCallback)
+  const bytes = Uint8Array.of(0, 255, 128)
+  const dirMap = new FsMap(tmpDir.name, true)
+  const value = new Map<string, ValueTree>([['x', bytes], ['y', new Map([['z', bytes]])]])
+  dirMap.set('a', value)
+  t.deepEqual(new Uint8Array(fs.readFileSync(path.join(tmpDir.name, 'a', 'x'))), bytes)
+  t.deepEqual(dirMap.toStruct(), new Map([['a', value]]))
+  const textMap = new FsMap(tmpDir.name)
+  t.throws(() => textMap.getDir('a').get('x'), {instanceOf: FsMapError, message: /x' is not valid UTF-8$/})
+  t.throws(() => textMap.toStruct(), {instanceOf: FsMapError, message: /is not valid UTF-8$/})
+})
+
+test('A byte order mark is kept', (t) => {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tmpDir.removeCallback)
+  const dirMap = new FsMap(tmpDir.name)
+  dirMap.set('a', '\u{FEFF}abc')
+  t.is(dirMap.get('a'), '\u{FEFF}abc')
+})
+
+test('Delete symbolic links, but not what they point to', (t) => {
+  const tmpDir = tmp.dirSync({unsafeCleanup: true})
+  t.teardown(tmpDir.removeCallback)
+  const dirMap = new FsMap(tmpDir.name)
+  dirMap.set('dir', new Map([['x', 'abc']]))
+  fs.symlinkSync('nonexistent', path.join(tmpDir.name, 'dangling'))
+  fs.symlinkSync('dir', path.join(tmpDir.name, 'link'))
+  t.true(dirMap.delete('dangling'))
+  t.false(dirMap.delete('dangling'))
+  t.true(dirMap.delete('link'))
+  t.deepEqual(dirMap.toStruct(), new Map([['dir', new Map([['x', 'abc']])]]))
+})
+
 test('Invalid file names are errors', (t) => {
   const tmpDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tmpDir.removeCallback)
@@ -128,7 +163,7 @@ test('Invalid file names are errors', (t) => {
   t.deepEqual(fs.readdirSync(tmpDir.name), [])
 })
 
-test('Only strings and maps with string keys can be stored', (t) => {
+test('Only strings, byte arrays and maps with string keys can be stored', (t) => {
   const tmpDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tmpDir.removeCallback)
   const dirMap = new FsMap(tmpDir.name)

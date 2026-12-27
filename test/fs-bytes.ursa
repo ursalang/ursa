@@ -1,0 +1,41 @@
+// Use a directory of binary files.
+let root = fs(argv.get(1))
+let bin = root.bytes()
+let pixels = {"red": File { contents = b"\xff\x00\x00" }, "more": Subdir { entries = {"blue": File { contents = bytes([0, 0, 255]) }} }}
+bin.set("pixels", Subdir { entries = pixels })
+// The same directory can hold text.
+root.set("readme", File { contents = "Some pixels" })
+
+let copy = fn(from: Dir<Bytes>, to: Dir<Bytes>) {
+    for name in from.keys() {
+        if from.isDir(name) {
+            copy(from.dir(name), to.mkdir(name))
+        } else {
+            to.set(name, File { contents = from.get(name).unwrapOr(b"") })
+        }
+    }
+}
+copy(bin.dir("pixels"), bin.mkdir("copy"))
+print(bin.dir("copy").get("red").unwrapOr(b"") == b"\xff\x00\x00")
+
+// A function can work on directories of either kind.
+let count = fn<T>(d: Dir<T>): Num {
+    var n = 0
+    for name in d.keys() {
+        if d.isDir(name) {
+            n := n + count(d.dir(name))
+        } else {
+            n := n + 1
+        }
+    }
+    n
+}
+print(count(root), count(bin))
+
+let tree = bin.toMap()
+for name in tree.keys() {
+    match tree.get(name).unwrapOr(Subdir { entries = {} }) {
+        File { contents } => print(name, contents.len(), contents.toStr().isSome())
+        Subdir { entries } => print(name, entries.has("red"))
+    }
+}

@@ -2,18 +2,21 @@
 // © Reuben Thomas 2023-2026
 // Released under the MIT license.
 //
-// A directory is a map whose keys are file names. A string is stored as a
-// file containing it, and a map with string keys as a directory whose
-// entries are its keys, recursively. Reading a directory gives back an
-// `FsMap`, and reading a file gives its contents as a string.
+// A directory is a map whose keys are file names. A string or byte array is
+// stored as a file containing it, and a map with string keys as a directory
+// whose entries are its keys, recursively. Reading a directory gives back an
+// `FsMap`, and reading a file gives its contents as a string, or, if the
+// `FsMap` is binary, as a byte array.
 
 import fs from 'fs'
 import path from 'path'
 
 import {ArkNativeError} from './error.js'
+import {decodeUtf8} from './util.js'
 
 export type ValueTree =
   | string
+  | Uint8Array
   | Map<string, ValueTree>
 
 export class FsMapError extends ArkNativeError {}
@@ -34,7 +37,7 @@ function checkKey(key: unknown): asserts key is string {
 
 // Throw an error unless `value` can be stored in the file system.
 function checkValue(value: unknown): asserts value is ValueTree {
-  if (typeof value === 'string') {
+  if (typeof value === 'string' || value instanceof Uint8Array) {
     return
   }
   if (value instanceof Map) {
@@ -44,24 +47,24 @@ function checkValue(value: unknown): asserts value is ValueTree {
     }
     return
   }
-  throw new FsMapError('only strings, and maps whose keys are strings, can be stored in the file system')
+  throw new FsMapError('only strings, byte arrays, and maps whose keys are strings, can be stored in the file system')
 }
 
 function writeValue(fspath: string, value: ValueTree) {
-  if (typeof value === 'string') {
-    fs.writeFileSync(fspath, value)
-  } else {
+  if (value instanceof Map) {
     fs.mkdirSync(fspath)
     for (const [key, subval] of value) {
       writeValue(path.join(fspath, key), subval)
     }
+  } else {
+    fs.writeFileSync(fspath, value)
   }
 }
 
 export class FsMap {
   directory: string
 
-  constructor(fspath: string) {
+  constructor(fspath: string, private readonly isBinary = false) {
     fspath = path.resolve(fspath)
     if (!fs.statSync(fspath, {throwIfNoEntry: false})?.isDirectory()) {
       throw new FsMapError(`\`${fspath}' does not exist or is not a directory`)
@@ -74,23 +77,31 @@ export class FsMap {
     return path.join(this.directory, key)
   }
 
-  get(key: string): FsMap | string | undefined {
+  get(key: string): FsMap | string | Uint8Array | undefined {
     const fspath = this.path(key)
     const stats = fs.statSync(fspath, {throwIfNoEntry: false})
     if (stats === undefined) {
       return undefined
     }
     if (stats.isFile()) {
-      return fs.readFileSync(fspath, {encoding: 'utf-8'})
+      const bytes = fs.readFileSync(fspath)
+      if (this.isBinary) {
+        return new Uint8Array(bytes)
+      }
+      const contents = decodeUtf8(bytes)
+      if (contents === undefined) {
+        throw new FsMapError(`\`${fspath}' is not valid UTF-8`)
+      }
+      return contents
     }
     if (stats.isDirectory()) {
-      return new FsMap(fspath)
+      return new FsMap(fspath, this.isBinary)
     }
     throw new FsMapError(`\`${fspath}' is not a file or directory`)
   }
 
   // Read a file; undefined if there is no such entry.
-  getFile(key: string): string | undefined {
+  getFile(key: string): string | Uint8Array | undefined {
     const value = this.get(key)
     if (value instanceof FsMap) {
       throw new FsMapError(`\`${key}' is a directory`)
@@ -131,7 +142,8 @@ export class FsMap {
 
   delete(key: string): boolean {
     const fspath = this.path(key)
-    if (!fs.existsSync(fspath)) {
+    // Don't follow links, so that a dangling link can be deleted.
+    if (fs.lstatSync(fspath, {throwIfNoEntry: false}) === undefined) {
       return false
     }
     fs.rmSync(fspath, {recursive: true})
