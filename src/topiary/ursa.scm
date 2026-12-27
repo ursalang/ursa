@@ -132,6 +132,7 @@
 [
   "struct"
   "trait"
+  "typealias"
   "pub"
 ] @append_space
 
