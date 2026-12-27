@@ -6,7 +6,7 @@ import {ArkLet, ArkSequence, type ArkExp} from './code.js'
 import {Environment, type Location} from './compiler-utils.js'
 import {globalTypes, ProgramImpls} from './data.js'
 import {
-  ArkStructType, type ArkType, type ArkTypeVar, type BuiltinImpls, type SavedTypeVar, undoTypeVars,
+  ArkStructType, type ArkType, type ArkTypeAlias, type ArkTypeVar, type BuiltinImpls, type SavedTypeVar, undoTypeVars,
 } from './type.js'
 
 export class Session {
@@ -15,7 +15,7 @@ export class Session {
   env = new Environment()
 
   // The types in scope, by name; undefined means just the global types.
-  types: Map<string, ArkType> | undefined
+  types: Map<string, ArkType | ArkTypeAlias> | undefined
 
   // What the type checker knows about the types of those variables: the type
   // variables of polymorphic functions, to be instantiated at each use.

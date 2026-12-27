@@ -70,7 +70,7 @@ import {
   ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
-  typeName, prune, isGeneric, type SavedTypeVar, undoTypeVars,
+  typeName, prune, isGeneric, type ArkTypeAlias, type SavedTypeVar, undoTypeVars,
   type ArkType, ArkFnType, ArkUnknownType, ArkNonterminatingType, ArkAnyType,
   ArkSelfType, ArkStructType, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
@@ -174,22 +174,27 @@ function mapType(ty_: ArkType, f: (ty: ArkType) => ArkType | undefined): ArkType
   if (mapped !== undefined) {
     return mapped
   }
+  let res: ArkFnType | ArkInstantiatedType
   if (ty instanceof ArkFnType) {
-    return new ArkFnType(
+    res = new ArkFnType(
       ty.params?.map((p) => new ArkTypedId(p.name, mapType(p.type, f))),
       mapType(ty.returnType, f),
       // Keep the type parameters that are still type variables.
       ty.typeParameters.map((p) => prune(mapType(p, f)))
         .filter((p) => p instanceof ArkTypeVar),
     )
-  }
-  if (ty instanceof ArkInstantiatedType) {
-    return new ArkInstantiatedType(
+  } else if (ty instanceof ArkInstantiatedType) {
+    res = new ArkInstantiatedType(
       ty.baseType,
       [...ty.typeArguments.values()].map((t) => mapType(t, f)),
     )
+  } else {
+    return ty
   }
-  return ty
+  if (ty.alias !== undefined) {
+    res.alias = {name: ty.alias.name, args: ty.alias.args.map((t) => mapType(t, f))}
+  }
+  return res
 }
 
 // Call `f` on each unbound type variable in a type, including those in the
@@ -239,6 +244,26 @@ function typeEnvironment(ty: ArkType): Map<ArkTypeVar, ArkType> {
 // Substitute types for type variables in a type.
 export function substitute(ty: ArkType, env: Map<ArkTypeVar, ArkType>): ArkType {
   return mapType(ty, (t) => (t instanceof ArkTypeVar ? env.get(t) : undefined))
+}
+
+// The type that a use of an alias stands for, given the type of the alias. Type
+// arguments that are not given, either to the alias or in its type, are to be
+// inferred, separately for each use.
+export function expandAlias(alias: ArkTypeAlias, aliasType: ArkType, typeArgs?: ArkType[]): ArkType {
+  const args = typeArgs ?? alias.typeParameters.map((p) => new ArkTypeVar(undefined, p.name))
+  const env = new Map(alias.typeParameters.map((p, i) => [p, args[i]]))
+  const ty = mapType(aliasType, (t) => {
+    if (t instanceof ArkTypeVar && !t.isRigid && !env.has(t)) {
+      env.set(t, new ArkTypeVar(undefined, t.name))
+    }
+    return t instanceof ArkTypeVar ? env.get(t) : undefined
+  })
+  // Other types are shared by all their uses, so cannot record the alias.
+  // A type parameter may stand for a type that has its own.
+  if ((ty instanceof ArkFnType || ty instanceof ArkInstantiatedType) && !args.includes(ty)) {
+    ty.alias = {name: alias.name, args}
+  }
+  return ty
 }
 
 // Substitute the type of the receiver for Self, and the types given by `env`

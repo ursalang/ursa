@@ -44,6 +44,7 @@ import {
   ['Traits', 'test/traits'],
   ['Enums and match', 'test/enums'],
   ['Type annotations', 'test/type-annotations'],
+  ['Type aliases', 'test/type-aliases'],
   ['Variant tests with is, and else in match', 'test/is'],
 
   // Compiler error tests

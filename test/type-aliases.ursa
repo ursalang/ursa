@@ -1,0 +1,44 @@
+// Type aliases.
+
+typealias Handler = fn(req: Str, count: Num): Bool
+typealias Table<V> = Map<Str, List<V>>
+
+// An alias is the same type as the one it stands for.
+let handler: Handler = fn(req: Str, count: Num): Bool {
+    req.len() > count
+}
+let handlers: List<fn(req: Str, count: Num): Bool> = [handler]
+print(handlers.get(0)("hello", 3))
+
+// Type arguments that are left out are inferred.
+let numbers: Table<Num> = {"primes": [2, 3, 5]}
+let words: Table = {"greetings": ["hello"]}
+for i in numbers.iter() {
+    print(i)
+}
+for i in words.iter() {
+    print(i)
+}
+
+// An alias of a struct or enum may be used in expressions.
+struct Point {
+    x: Num
+    y: Num
+}
+impl Point {
+    new: fn(x: Num, y: Num): Point {
+        P {x = x; y = y}
+    }
+}
+typealias P = Point
+print(P.new(1, 2).x + P {x = 3; y = 4}.y)
+
+typealias NumOption = Option<Num>
+let show = fn(o: NumOption) {
+    match o {
+        NumOption.Some {value} => print(value)
+        NumOption.None => print("nothing")
+    }
+}
+show(NumOption.Some {value = 1})
+show(NumOption.None)

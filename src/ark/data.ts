@@ -9,7 +9,7 @@ import {
 import {
   ArkFnType, type ArkType, ArkTraitType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
-  ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkGenAlias,
+  ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkTypeAlias,
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
@@ -808,7 +808,7 @@ export function stepType(sendType: ArkType, yieldType: ArkType): ArkInstantiated
 }
 
 // The type Gen<T, R>, that is, fn(T): Step<T, R>.
-export function genType(sendType: ArkType, yieldType: ArkType): ArkFnType {
+function genType(sendType: ArkType, yieldType: ArkType): ArkFnType {
   return new ArkFnType([new ArkTypedId('x', sendType)], stepType(sendType, yieldType))
 }
 
@@ -1217,9 +1217,13 @@ export const globalTypes = new Map<string, ArkType>([
   ['Option', ArkOptionType],
   ['Result', ArkResultType],
   ['Step', ArkStepType],
-  // Gen<T, R> stands for fn(T): Step<T, R>; see the compiler.
-  ['Gen', ArkGenAlias],
   ['Fn', new ArkFnType(undefined, ArkAnyType)],
+])
+
+// The names of types that are in scope in every program.
+export const globalTypeNames = new Map<string, ArkType | ArkTypeAlias>([
+  ...globalTypes,
+  ['Gen', new ArkTypeAlias('Gen', [StepSendType, StepYieldType], () => genType(StepSendType, StepYieldType))],
 ])
 
 // Re-export types from type.js for standalone scripts, which import only

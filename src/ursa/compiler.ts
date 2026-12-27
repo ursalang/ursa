@@ -12,12 +12,12 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkVoid, ArkBoolean, ArkNumber, ArkString,
-  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, stepType, genType,
+  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, globalTypeNames, stepType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar,
   ArkInstantiatedType, ArkTraitType, ArkStructType, ArkEnumType, Impl, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, ArkMemberType, ArkMethodType,
-  isGeneric, ArkGenAlias,
+  isGeneric, ArkTypeAlias,
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
@@ -35,7 +35,9 @@ import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {type Session} from '../ark/session.js'
-import {mentionsSelf, substitute, typecheck} from '../ark/type-check.js'
+import {
+  expandAlias, mentionsSelf, substitute, typecheck,
+} from '../ark/type-check.js'
 
 type FailedMatchResult = MatchResult & {getRightmostFailurePosition(): number}
 
@@ -56,9 +58,10 @@ type ParserArgs = {
   inGenerator?: boolean
   // Type variables bound by the type parameters of enclosing functions.
   typeVars?: Map<string, ArkTypeVar>
-  // The types in scope, by name: the global types, and the structs
-  // declared in enclosing blocks. Undefined means just the global types.
-  types?: Map<string, ArkType>
+  // The types in scope, by name: the global types, and the structs, enums,
+  // traits and aliases declared in enclosing blocks. Undefined means just the
+  // global types.
+  types?: Map<string, ArkType | ArkTypeAlias>
   // The impls and traits declared in enclosing blocks, by the start of
   // their source.
   decls?: Map<number, DeclInfo>
@@ -87,7 +90,7 @@ type ParserArgs = {
 // What is in scope at the end of the top level of a program.
 type TopScope = {
   env: Environment
-  types?: Map<string, ArkType>
+  types?: Map<string, ArkType | ArkTypeAlias>
 }
 
 // Options for `compile`.
@@ -205,19 +208,32 @@ function annotatedType(a: ParserArgs, typeAnnotation: ParserNode): ArkType {
   return ty
 }
 
-// Add the type parameters of a function, if any, to the type variables in
-// scope.
-function withTypeParams(a: ParserArgs, typeParams: ParserIterationNode): ParserArgs {
+// The type variables for the type parameters of a declaration, if any,
+// without their bounds.
+function newTypeVars(typeParams: ParserIterationNode): ArkTypeVar[] {
+  return (typeParams.children.at(0)?.children[1].asIteration().children ?? []).map((p) => {
+    const typeVar = new ArkTypeVar(undefined, p.children[0].sourceString)
+    typeVar.isRigid = true
+    return typeVar
+  })
+}
+
+// Add the type parameters of a declaration, if any, to the type variables in
+// scope, and find their bounds.
+function withTypeParams(
+  a: ParserArgs,
+  typeParams: ParserIterationNode,
+  newVars: ArkTypeVar[] = newTypeVars(typeParams),
+): ParserArgs {
   if (typeParams.children.length === 0) {
     return a
   }
   const typeVars = new Map(a.typeVars)
   const innerA = {...a, typeVars}
   const paramList = typeParams.children[0].children[1].asIteration().children
-  for (const p of paramList) {
+  for (const [i, p] of paramList.entries()) {
     const name = p.children[0].sourceString
-    const typeVar = new ArkTypeVar(undefined, name)
-    typeVar.isRigid = true
+    const typeVar = newVars[i]
     // A bound may refer to earlier type parameters.
     if (p.children[1].children.length > 0) {
       const boundNode = p.children[1].children[0].children[1]
@@ -300,7 +316,7 @@ function maybeVal(a: ParserArgs, exp: ParserIterationNode): ArkExp {
 
 // The user-defined types in a type environment, cached so that the
 // property accesses and method invocations in a scope share one object.
-const typeScopes = new WeakMap<Map<string, ArkType>, ArkTypeScope>()
+const typeScopes = new WeakMap<Map<string, ArkType | ArkTypeAlias>, ArkTypeScope>()
 
 function typeScope(a: ParserArgs): ArkTypeScope {
   if (a.types === undefined) {
@@ -399,6 +415,9 @@ function makeTypeArgs(a: ParserArgs, source: Interval): ArkTypeArgs {
     }
   }
   for (const [name, ty] of [...a.types ?? [], ...a.typeVars ?? []]) {
+    if (ty instanceof ArkTypeAlias) {
+      continue
+    }
     const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
     if (base instanceof ArkTypeVar) {
       if (isReified(base)) {
@@ -428,8 +447,9 @@ function isTypeFn(a: ParserArgs, exp: ParserNode): boolean {
   return typeParams.children.length > 0
     && typeParams.children[0].children[1].asIteration().children.some((p) => {
       const bound = /^\w+/.exec(p.children[1].children.at(0)?.children[1].sourceString ?? '')
-      const trait = bound === null ? undefined : a.types?.get(bound[0])
-      return trait instanceof ArkTraitType && trait.allFunctions().size > 0
+      const boundType = bound === null ? undefined : lookupType(a, bound[0])
+      const trait = boundType === undefined ? undefined : boundTrait(boundType)
+      return trait !== undefined && trait.allFunctions().size > 0
     })
 }
 
@@ -623,9 +643,13 @@ function declareImpl(
 ) {
   const [_impl, typeParams, target, forClause, _open, methods] = impl.children
   const structNode = forClause.children.length > 0 ? forClause.children[0].children[1] : target
-  const structType = (a.types ?? globalTypes).get(structNode.children[0].sourceString)
+  const structType = (a.types ?? globalTypeNames).get(structNode.children[0].sourceString)
   if (structType === undefined) {
     structNode.toType(a) // Report the bad type.
+    return
+  }
+  if (structType instanceof ArkTypeAlias) {
+    a.errors.push(new ArkCompilerError(`An impl cannot be for a type alias: write it for the type that ${structType.name} stands for`, structNode.source))
     return
   }
   const isBuiltin = builtinDescriptors.has(structType)
@@ -950,13 +974,24 @@ function compileTraitDecl(a: ParserArgs, decl: ParserNode): LetBinding {
   )])
 }
 
+function typeKind(ty: ArkStructType | ArkTraitType): string {
+  return ty instanceof ArkStructType ? structKind(ty) : 'Trait'
+}
+
 // A reference to the descriptor of a struct or trait.
 function descriptorRef(a: ParserArgs, ty: ArkStructType | ArkTraitType, source: Interval): ArkExp {
-  const name = ty.name
+  const {name} = ty
+  // An alias may name a type that is hidden by another of the same name, whose
+  // descriptor would be found instead.
+  const named = (a.types ?? globalTypeNames).get(name)
+  if (named !== ty && (named instanceof ArkStructType || named instanceof ArkTraitType)) {
+    a.errors.push(new ArkCompilerError(`${typeKind(ty)} ${name} cannot be used here: it is hidden by another type named ${name}`, source))
+    return new ArkLiteral(ArkVoid())
+  }
   try {
     return symRefWithSource(a.env, descriptorName(name), source)
   } catch {
-    a.errors.push(new ArkCompilerError(`${ty instanceof ArkStructType ? structKind(ty) : 'Trait'} ${name} used before its declaration`, source))
+    a.errors.push(new ArkCompilerError(`${typeKind(ty)} ${name} used before its declaration`, source))
     return new ArkLiteral(ArkVoid())
   }
 }
@@ -1019,23 +1054,44 @@ function declareMembers(a: ParserArgs, members: ParserNode, structType: ArkStruc
   }
 }
 
-// Declare the structs, enums, traits and impls declared in a block, so that they
-// are in scope in the whole block, whatever the order of the declarations;
-// this allows recursive and mutually recursive structs.
+// Make a type alias from its declaration.
+function makeAlias(a: ParserArgs, decl: ParserNode): ArkTypeAlias {
+  const [_typealias, ident, typeParams, _eq, typeNode] = decl.children
+  const typeVars = newTypeVars(typeParams)
+  return new ArkTypeAlias(ident.sourceString, typeVars, () => {
+    const bounded = typeParams.children.at(0)?.children[1].asIteration().children.find(
+      (p) => p.children[1].children.length > 0,
+    )
+    if (bounded !== undefined) {
+      a.errors.push(new ArkCompilerError('The type parameters of a type alias cannot have bounds', bounded.source))
+      return ArkUnknownType
+    }
+    return typeNode.toType({
+      ...withTypeParams(a, typeParams, typeVars),
+      // If the alias is of a trait, what matters is where the alias is used.
+      inBound: typeNode.children[0].ctorName === 'NamedType',
+    })
+  })
+}
+
+// Declare the structs, enums, traits, type aliases and impls declared in a
+// block, so that they are in scope in the whole block, whatever the order of
+// the declarations; this allows recursive and mutually recursive structs.
 function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): ParserArgs {
   const statements = exps.map((e) => e.children[0])
   const structDecls = statements.filter((e) => e.ctorName === 'StructDecl')
   const enumDecls = statements.filter((e) => e.ctorName === 'EnumDecl')
   const traitDecls = statements.filter((e) => e.ctorName === 'TraitDecl')
+  const aliasDecls = statements.filter((e) => e.ctorName === 'TypeAlias')
   const implDecls = statements.filter((e) => e.ctorName === 'Implementation')
   if (structDecls.length === 0 && enumDecls.length === 0 && traitDecls.length === 0
-    && implDecls.length === 0) {
+    && aliasDecls.length === 0 && implDecls.length === 0) {
     return a
   }
-  const types = new Map(a.types ?? globalTypes)
+  const types = new Map(a.types ?? globalTypeNames)
   const innerA = {...a, types, decls: new Map(a.decls)}
   const names = new Set<string>()
-  const declare = (decl: ParserNode, kind: string, ty: ArkStructType | ArkTraitType) => {
+  const declare = <T extends ArkStructType | ArkTraitType | ArkTypeAlias>(decl: ParserNode, kind: string, ty: T): T => {
     const ident = decl.children[1]
     const name = ident.sourceString
     if (names.has(name)) {
@@ -1046,25 +1102,27 @@ function declareTypes(a: ParserArgs, exps: ParserNode[], block: Interval): Parse
     return ty
   }
   const structs: [ParserNode, ArkStructType][] = structDecls.map(
-    (decl) => [decl, declare(decl, 'struct', new ArkStructType(decl.children[1].sourceString, new Map())) as ArkStructType],
+    (decl) => [decl, declare(decl, 'struct', new ArkStructType(decl.children[1].sourceString, new Map()))],
   )
   const enums: [ParserNode, ArkEnumType][] = enumDecls.map(
-    (decl) => [decl, declare(decl, 'enum', new ArkEnumType(decl.children[1].sourceString)) as ArkEnumType],
+    (decl) => [decl, declare(decl, 'enum', new ArkEnumType(decl.children[1].sourceString))],
   )
   const traits: [ParserNode, ArkTraitType][] = traitDecls.map(
-    (decl) => [decl, declare(decl, 'trait', new ArkTraitType(decl.children[1].sourceString)) as ArkTraitType],
+    (decl) => [decl, declare(decl, 'trait', new ArkTraitType(decl.children[1].sourceString))],
   )
+  const aliases = aliasDecls.map((decl) => declare(decl, 'type alias', makeAlias(innerA, decl)))
   // Now that all the names are declared, declare the type parameters,
-  // whose bounds may refer to them.
-  for (const [decl, ty] of [...structs, ...enums, ...traits]) {
-    const typeParams = decl.children[2]
-    const paramA = withTypeParams(innerA, typeParams)
-    if (typeParams.children.length > 0) {
-      ty.typeParameters = typeParams.children[0].children[1].asIteration().children.map(
-        (p) => paramA.typeVars!.get(p.children[0].sourceString)!,
-      )
-    }
-    declTypeVars.set(ty, paramA.typeVars)
+  // whose bounds may refer to the names, and may give them type arguments.
+  const generics = [...structs, ...enums, ...traits]
+  for (const [decl, ty] of generics) {
+    ty.typeParameters = newTypeVars(decl.children[2])
+  }
+  for (const [decl, ty] of generics) {
+    declTypeVars.set(ty, withTypeParams(innerA, decl.children[2], ty.typeParameters).typeVars)
+  }
+  // Report errors in aliases even if they are not used.
+  for (const alias of aliases) {
+    alias.getType()
   }
   for (const [decl, structType] of structs) {
     declareMembers({...innerA, typeVars: declTypeVars.get(structType)}, decl.children[4], structType, 'struct')
@@ -1179,13 +1237,23 @@ function compileDefaults(
   return defaults
 }
 
-// The enum named by an identifier, if any.
-function enumNamed(a: ParserArgs, name: string): ArkEnumType | undefined {
-  if (a.typeVars?.has(name)) {
-    return undefined
+// The type that a name stands for, if any.
+function lookupType(a: ParserArgs, name: string): ArkType | undefined {
+  const ty = a.typeVars?.get(name) ?? (a.types ?? globalTypeNames).get(name)
+  if (!(ty instanceof ArkTypeAlias)) {
+    return ty
   }
-  const ty = (a.types ?? globalTypes).get(name)
-  return ty instanceof ArkEnumType ? ty : undefined
+  const aliasType = ty.getType()
+  return aliasType && expandAlias(ty, aliasType)
+}
+
+// The enum named by an identifier, if any, and, if the identifier is an alias
+// of an instance of a generic enum, the instance.
+function enumNamed(a: ParserArgs, name: string): {enumType?: ArkEnumType, instance?: ArkInstantiatedType} {
+  const ty = lookupType(a, name)
+  const instance = ty instanceof ArkInstantiatedType ? ty : undefined
+  const base = instance?.baseType ?? ty
+  return base instanceof ArkEnumType ? {enumType: base, instance} : {}
 }
 
 // Compile a literal of a variant of an enum, such as `Shape.Circle {…}`.
@@ -1196,7 +1264,7 @@ function compileVariantLiteral(
   inits: Map<string, ArkExp>,
 ): ArkExp {
   const [enumIdent, typeArgs, _dot, variantIdent] = nameNode.children
-  const enumType = enumNamed(a, enumIdent.sourceString)
+  const {enumType, instance} = enumNamed(a, enumIdent.sourceString)
   const variantName = variantIdent.sourceString
   const fail = (message: string, source: Interval) => {
     a.errors.push(new ArkCompilerError(message, source))
@@ -1227,7 +1295,7 @@ function compileVariantLiteral(
   const literal = new ArkStructLiteral(variantType, inits, descriptor(), literalNode.source)
   literal.type = typeArgs.children.length > 0
     ? namedType(a, enumIdent, typeArgs.children[0])
-    : enumType
+    : instance ?? enumType
   return literal
 }
 
@@ -1242,7 +1310,7 @@ function bareVariant(
   const name = nameNode.sourceString
   const candidates = new Map<ArkEnumType, ArkExp>()
   let laterEnum: ArkEnumType | undefined
-  for (const ty of new Set((a.types ?? globalTypes).values())) {
+  for (const ty of new Set((a.types ?? globalTypeNames).values())) {
     if (ty instanceof ArkEnumType && ty.variants.has(name)) {
       try {
         candidates.set(ty, symRefWithSource(a.env, descriptorName(ty.name), source))
@@ -1278,7 +1346,7 @@ function compileMatch(a: ParserArgs, node: ParserNode, subject: ParserNode, arms
     let enumType: ArkEnumType | undefined
     if (qualified) {
       const enumIdent = patternNode.children[0]
-      enumType = enumNamed(a, enumIdent.sourceString)
+      enumType = enumNamed(a, enumIdent.sourceString).enumType
       if (enumType === undefined) {
         a.errors.push(new ArkCompilerError(`${enumIdent.sourceString} is not an enum`, enumIdent.source))
       }
@@ -1344,7 +1412,7 @@ function typeFunction(
     if (base.bounds.every((b) => !boundTrait(b)!.allFunctions().has(name))) {
       return undefined
     }
-    const typeArg = typeArgName(typeNode.sourceString)
+    const typeArg = typeArgName(base.name!)
     if (!isVariable(a, typeArg)) {
       a.errors.push(new ArkCompilerError(
         `The functions of ${typeNode.sourceString} cannot be used here: the type it stands for is known only in a function with that type parameter, or a function without \`self' in an impl with it`,
@@ -1380,7 +1448,7 @@ function associatedFnRef(
   property: ParserNode,
 ): ArkExp | undefined {
   const typeName = object.sourceString
-  const ty = a.typeVars?.get(typeName) ?? a.types?.get(typeName)
+  const ty = lookupType(a, typeName)
   if (ty === undefined) {
     return undefined
   }
@@ -1463,7 +1531,7 @@ function unitVariantRef(
   if (!/^[a-z_]\w*$/i.test(object.sourceString)) {
     return undefined
   }
-  const enumType = enumNamed(a, object.sourceString)
+  const {enumType, instance} = enumNamed(a, object.sourceString)
   if (enumType === undefined) {
     return undefined
   }
@@ -1471,7 +1539,7 @@ function unitVariantRef(
   if (!enumType.variants.has(property.sourceString) && isVariable(a, object.sourceString)) {
     return undefined
   }
-  return enumVariantRef(a, exp, enumType, property)
+  return enumVariantRef(a, exp, enumType, property, instance)
 }
 
 // Compile a reference to the value of a unit variant of `enumType', whose
@@ -1602,6 +1670,13 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[], topSco
   const res = []
   for (const [i, exp] of exps.entries()) {
     const ctorName = exp.children[0].ctorName
+    // An alias has no code, but a block that ends with one has a value.
+    if (ctorName === 'TypeAlias') {
+      if (i === exps.length - 1) {
+        res.push(new ArkLiteral(ArkVoid(), exp.source))
+      }
+      continue
+    }
     // A struct, trait or impl cannot use the variables declared after it.
     const declA = {
       ...a,
@@ -1697,7 +1772,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     const type = structName.children[0]
     // A variant named without its enum.
     if (type.children[1].children.length === 0 && !a.typeVars?.has(type.sourceString)
-      && !(a.types ?? globalTypes).has(type.sourceString)) {
+      && !(a.types ?? globalTypeNames).has(type.sourceString)) {
       const variant = bareVariant(a, type, inits, this.source)
       if (variant !== undefined) {
         return variant
@@ -1929,7 +2004,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     let enumType: ArkEnumType | undefined
     if (qualified) {
       const enumIdent = patternNode.children[0]
-      enumType = enumNamed(this.args.a, enumIdent.sourceString)
+      enumType = enumNamed(this.args.a, enumIdent.sourceString).enumType
       if (enumType === undefined) {
         this.args.a.errors.push(new ArkCompilerError(`${enumIdent.sourceString} is not an enum`, enumIdent.source))
       }
@@ -2091,7 +2166,7 @@ function namedType(a: ParserArgs, ident: ParserNode, typeArgs?: ParserNode): Ark
   if (typeVar !== undefined) {
     return typeVar
   }
-  const basicTy = (a.types ?? globalTypes).get(ident.sourceString)
+  const basicTy = (a.types ?? globalTypeNames).get(ident.sourceString)
   if (basicTy === undefined) {
     a.errors.push(new ArkCompilerError(
       ident.sourceString === 'Self'
@@ -2101,51 +2176,46 @@ function namedType(a: ParserArgs, ident: ParserNode, typeArgs?: ParserNode): Ark
     ))
     return ArkUnknownType
   }
-  if (isImplementable(basicTy) && !a.inBound) {
-    a.traitUses.push([basicTy, ident.source])
-  }
   if (basicTy === ArkAnyType && !a.relaxed) {
     a.errors.push(new ArkCompilerError('Any is only allowed in relaxed mode', ident.source))
   }
   const args = typeArgs?.children[1].asIteration().children.map(
     (child) => child.toType({...a, inBound: false}),
   )
-  if (basicTy === ArkGenAlias) {
-    // Gen<T, R> is fn(T): Step<T, R>.
-    if (args !== undefined && args.length !== 2) {
-      a.errors.push(new ArkCompilerError(
-        `Gen takes 2 type arguments, but was given ${args.length}`,
-        typeArgs!.source,
-      ))
-      return ArkUnknownType
-    }
-    const [sendType, yieldType] = args ?? [new ArkTypeVar(undefined, 'T'), new ArkTypeVar(undefined, 'R')]
-    return genType(sendType, yieldType)
-  }
-  if (isGeneric(basicTy)) {
-    // The type arguments of a generic type that has none are inferred.
-    if (args === undefined) {
-      return new ArkInstantiatedType(
-        basicTy,
-        basicTy.typeParameters.map((param) => new ArkTypeVar(undefined, param.name)),
-      )
-    }
-    if (args.length !== basicTy.typeParameters.length) {
-      a.errors.push(new ArkCompilerError(
-        `${ident.sourceString} takes ${basicTy.typeParameters.length} type argument${basicTy.typeParameters.length === 1 ? '' : 's'}, but was given ${args.length}`,
-        typeArgs!.source,
-      ))
-      return ArkUnknownType
-    }
-    return new ArkInstantiatedType(basicTy, args)
-  }
-  if (args !== undefined) {
+  const typeParams = basicTy instanceof ArkTypeAlias || isGeneric(basicTy) ? basicTy.typeParameters : []
+  if (args !== undefined && args.length !== typeParams.length) {
     a.errors.push(new ArkCompilerError(
-      `${ident.sourceString} does not take type arguments`,
+      typeParams.length === 0
+        ? `${ident.sourceString} does not take type arguments`
+        : `${ident.sourceString} takes ${typeParams.length} type argument${typeParams.length === 1 ? '' : 's'}, but was given ${args.length}`,
       typeArgs!.source,
     ))
+    return ArkUnknownType
   }
-  return basicTy
+  if (basicTy instanceof ArkTypeAlias) {
+    const aliasType = basicTy.getType()
+    if (aliasType === undefined) {
+      a.errors.push(new ArkCompilerError(`Type alias ${basicTy.name} refers to itself`, ident.source))
+      return ArkUnknownType
+    }
+    const ty = expandAlias(basicTy, aliasType, args)
+    checkTraitUse(a, ty, ident.source)
+    return ty
+  }
+  checkTraitUse(a, basicTy, ident.source)
+  // The type arguments of a generic type that has none are inferred.
+  return isGeneric(basicTy)
+    ? new ArkInstantiatedType(basicTy, args ?? typeParams.map((param) => new ArkTypeVar(undefined, param.name)))
+    : basicTy
+}
+
+// If a type is a user-defined trait, used as the type of a value, record that,
+// to be checked later.
+function checkTraitUse(a: ParserArgs, ty: ArkType, source: Interval) {
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  if (isImplementable(base) && !a.inBound) {
+    a.traitUses.push([base, source])
+  }
 }
 
 semantics.addOperation<ArkType>('toType(a)', {

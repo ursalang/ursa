@@ -145,6 +145,7 @@ Ursa {
     | StructDecl
     | EnumDecl
     | TraitDecl
+    | TypeAlias
     | Implementation
     | break Exp?      -- break
     | continue        -- continue
@@ -159,7 +160,6 @@ Ursa {
   Block (a block) = "{" Sequence "}"
 
   // Types
-  // TODO: Type declarations (aliases)
   // TODO: Add namespace support: NamedType = Path TypeArgs?
   // TODO: 'where' clauses giving trait bounds
   NamedType = ident TypeArgs?
@@ -168,6 +168,9 @@ Ursa {
   TypeParam = ident TypeAnnotation?
   TypeArgs = "<" ListOf<Type, ","> ","? ">"
   TypeAnnotation = ":" Type
+
+  // Type aliases
+  TypeAlias = typealias ident TypeParams? "=" Type
 
   // Structs
   // TODO: super-struct?
@@ -212,13 +215,14 @@ Ursa {
   return = "return" ~identifierPart
   struct = "struct" ~identifierPart
   trait = "trait" ~identifierPart
+  typealias = "typealias" ~identifierPart
   use = "use" ~identifierPart
   var = "var" ~identifierPart
   yield = "yield" ~identifierPart
 
   keyword = and | await | break | continue | else | enum | fn | for | gen | if | impl
-    | in | is | launch | let | loop | match | not | or | pub | return | struct | trait | use
-    | var | yield
+    | in | is | launch | let | loop | match | not | or | pub | return | struct | trait
+    | typealias | use | var | yield
 
   reservedWord = bool | void | keyword
 

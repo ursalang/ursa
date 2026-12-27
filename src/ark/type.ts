@@ -20,8 +20,6 @@ export const ArkUnknownType = 'Unknown'
 export const ArkNonterminatingType = 'Nonterminating'
 export const ArkAnyType = 'Any'
 export const ArkSelfType = 'Self'
-// `Gen<T, R>`, which the compiler expands to fn(T): Step<T, R>.
-export const ArkGenAlias = 'Gen'
 
 // A type variable, used by type inference.
 // While unbound, `instance` is undefined; once unification binds the
@@ -240,6 +238,40 @@ export class ArkTraitType {
   }
 }
 
+// A type alias: a name for a type, which may have type parameters. The type
+// checker does not see aliases, as the compiler expands them.
+export class ArkTypeAlias {
+  // The type that the alias stands for, or, until it is first needed, a
+  // function that finds it, as it may use aliases declared later.
+  // Undefined while the function is running.
+  private type: ArkType | (() => ArkType) | undefined
+
+  constructor(
+    public name: string,
+    public typeParameters: ArkTypeVar[],
+    findType: () => ArkType,
+  ) {
+    this.type = findType
+  }
+
+  // The type that the alias stands for, or undefined if the alias refers to
+  // itself.
+  getType(): ArkType | undefined {
+    if (typeof this.type === 'function') {
+      const findType = this.type
+      this.type = undefined
+      this.type = findType()
+    }
+    return this.type
+  }
+}
+
+// The use of an alias that gave a type, which is shown in error messages.
+type AliasUse = {
+  name: string
+  args: ArkType[]
+}
+
 // A generic struct or trait type applied to type arguments, such as
 // `List<Num>`. `typeArguments` is the type environment of the instance: it
 // maps each of the base type's type parameters to its argument. The
@@ -248,6 +280,8 @@ export class ArkTraitType {
 // arguments when a member or method of the instance is used.
 export class ArkInstantiatedType {
   public typeArguments: Map<ArkTypeVar, ArkType>
+
+  public alias?: AliasUse
 
   constructor(
     public baseType: ArkStructType | ArkTraitType,
@@ -271,6 +305,8 @@ export function isGeneric(ty: ArkType): ty is ArkStructType | ArkTraitType {
 
 // FIXME: just a trait with one method, 'call'
 export class ArkFnType {
+  public alias?: AliasUse
+
   constructor(
     public params: ArkTypedId[] | undefined,
     public returnType: ArkType,
@@ -280,8 +316,28 @@ export class ArkFnType {
   ) {}
 }
 
+// The name of a type, as shown in error messages. If the type was given by an
+// alias, both are shown, but only the alias if it is inside another type.
 export function typeName(ty_: ArkType): string {
   const ty = prune(ty_)
+  const expanded = expandedTypeName(ty)
+  return isAliased(ty) ? `${shortTypeName(ty)} (${expanded})` : expanded
+}
+
+function isAliased(ty: ArkType): ty is (ArkFnType | ArkInstantiatedType) & {alias: AliasUse} {
+  return (ty instanceof ArkFnType || ty instanceof ArkInstantiatedType) && ty.alias !== undefined
+}
+
+function shortTypeName(ty_: ArkType): string {
+  const ty = prune(ty_)
+  return isAliased(ty) ? ty.alias.name + typeArgsName(ty.alias.args) : expandedTypeName(ty)
+}
+
+function typeArgsName(args: ArkType[]): string {
+  return args.length === 0 ? '' : `<${args.map(shortTypeName).join(', ')}>`
+}
+
+function expandedTypeName(ty: ArkType): string {
   if (ty instanceof ArkTypeVar) {
     return ty.name ?? `T${ty.id}`
   } else if (typeof ty === 'string') {
@@ -291,19 +347,18 @@ export function typeName(ty_: ArkType): string {
   } else if (ty instanceof ArkFnType) {
     const types = []
     for (const t of ty.params ?? []) {
-      types.push(`${t.name}: ${typeName(t.type)}`)
+      types.push(`${t.name}: ${shortTypeName(t.type)}`)
     }
     const params = ty.params === undefined ? '...' : types.join(', ')
     const typeParams = ty.typeParameters.length === 0
       ? ''
       : `<${ty.typeParameters.map((p) => {
-        const bounds = p.bounds.length === 0 ? '' : `: ${p.bounds.map(typeName).join(' + ')}`
-        return `${typeName(p)}${bounds}`
+        const bounds = p.bounds.length === 0 ? '' : `: ${p.bounds.map(shortTypeName).join(' + ')}`
+        return `${shortTypeName(p)}${bounds}`
       }).join(', ')}>`
-    return `fn${typeParams}(${params}): ${typeName(ty.returnType)}`
+    return `fn${typeParams}(${params}): ${shortTypeName(ty.returnType)}`
   } else { // ArkInstantiatedType
-    const args = [...ty.typeArguments.values()].map(typeName)
-    return `${ty.baseType.name}<${args.join(', ')}>`
+    return ty.baseType.name + typeArgsName([...ty.typeArguments.values()])
   }
 }
 

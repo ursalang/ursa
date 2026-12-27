@@ -2808,3 +2808,174 @@ Line 1, col 23:
                             ^~~
 
 A parameter in a function type must have a name and a type, as in \`x: Num'`)
+
+testGroup('Type aliases', [
+  ['typealias A = Num; let x: A = 1; x', 1, ArkNumberTraitType],
+  // An alias can be used before it is declared, and may use another.
+  ['let x: B = [1]; typealias B = List<A>; typealias A = Num; x.get(0)', 1, ArkNumberTraitType],
+  ['typealias F = fn(x: Num): Num; let f: F = fn(x) { x + 1 }; let g: fn(x: Num): Num = f; g(1)', 2, ArkNumberTraitType],
+  // Type arguments that are not given are inferred separately for each use.
+  ['typealias T<V> = List<V>; let a: T = [1]; let b: T = ["a"]; a.get(0) + b.len()', 2, ArkNumberTraitType],
+  ['typealias L = List; let a: L = [1]; let b: L = ["a"]; a.get(0) + b.len()', 2, ArkNumberTraitType],
+  // An alias may stand for one of its type arguments.
+  ['typealias I<T> = T; let x: I<List<Num>> = [1]; x.get(0)', 1, ArkNumberTraitType],
+  // Aliases in inner blocks may use type parameters, and hide other types.
+  ['let f = fn<T>(x: T): List<T> { typealias L = List<T>; let l: L = [x]; l }; f(1).get(0)', 1, ArkNumberTraitType],
+  ['typealias A = Num; { typealias A = Str; let x: A = "a"; x.len() }', 1, ArkNumberTraitType],
+  ['struct P { x: Num }; typealias Q = P; { typealias P = Num; let y: P = 1; Q {x = y}.x }', 1, ArkNumberTraitType],
+  // `type' is not a keyword.
+  ['struct S { type: Num }; let type = S {type = 1}; type.type', 1, ArkNumberTraitType],
+  // A block that ends with an alias has no value.
+  ['typealias A = Num', undefined, ArkVoidTraitType],
+  ['1; { typealias A = Num }', undefined, ArkVoidTraitType],
+])
+
+testGroup('Type aliases in expressions', [
+  ['struct Point { x: Num }; impl Point { new: fn(x: Num): Point { Point {x = x} } }; typealias P = Point; P.new(1).x + P {x = 2}.x', 3, ArkNumberTraitType],
+  ['struct Box<T> { v: T }; impl<T> Box<T> { new: fn(v: T): Box<T> { Box {v = v} } }; typealias NumBox = Box<Num>; typealias B<T> = Box<T>; NumBox.new(1).v + NumBox {v = 2}.v + B<Num>.new(3).v + B.new(4).v', 10, ArkNumberTraitType],
+  ['typealias O = Option<Num>; let f = fn(o: O): Num { match o { O.Some {value} => value; O.None => 0 } }; f(O.Some {value = 1}) + f(O.None)', 1, ArkNumberTraitType],
+  ['typealias O = Option<Num>; let o = O.None; o is O.None', true, ArkBooleanTraitType],
+  ['typealias O = Option; let o: Option<Num> = O.None; (O.None: Option<Num>) == o', true, ArkBooleanTraitType],
+])
+
+testGroup('Type aliases of traits', [
+  ['trait Shape { area: fn(self): Num }; typealias S = Shape; struct Sq { s: Num }; impl S for Sq { area: fn(self) { self.s * self.s } }; let f = fn<T: S>(x: T): Num { x.area() }; let v: S = Sq {s = 2}; f(Sq {s = 3}) + v.area()', 13, ArkNumberTraitType],
+  // Associated functions of a type parameter whose bound is an alias.
+  ['trait Named { name: fn(): Str }; typealias N = Named; struct P { x: Num }; impl Named for P { name: fn(): Str { "P" } }; let f = fn<T: N>(_x: T): Str { typealias U = T; U.name() }; f(P {x = 1})', 'P', ArkStringTraitType],
+  // A trait that uses Self may be named by an alias in a bound.
+  ['trait Less { less: fn(self, other: Self): Bool }; typealias L = Less; struct P { x: Num }; impl L for P { less: fn(self, other) { self.x < other.x } }; let f = fn<T: L>(x: T, y: T): Bool { x.less(y) }; f(P {x = 1}, P {x = 2})', true, ArkBooleanTraitType],
+])
+
+testGroup('Bound that is an instance of a trait declared later', [
+  ['struct A<T: Get<Num>> { x: T }; trait Get<X> { get: fn(self): X }; struct B { n: Num }; impl Get<Num> for B { get: fn(self) { self.n } }; A {x = B {n = 1}}.x.n', 1, ArkNumberTraitType],
+])
+
+testCompileError('Value that does not match an alias', 'typealias Handler = fn(req: Str): Bool; let h: Handler = 3; h', `\
+Line 1, col 58:
+> 1 | typealias Handler = fn(req: Str): Bool; let h: Handler = 3; h
+                                                               ^
+
+Expecting Handler (fn(req: Str): Bool) found Num`)
+
+testCompileError('Value that does not match an alias with type arguments', 'typealias Table<V> = Map<Str, List<V>>; let t: Table<Num> = {"a": ["x"]}; t', `\
+Line 1, col 61:
+> 1 | typealias Table<V> = Map<Str, List<V>>; let t: Table<Num> = {"a": ["x"]}; t
+                                                                  ^~~~~~~~~~~~
+
+Expecting Table<Num> (Map<Str, List<Num>>) found Map<Str, List<Str>>`)
+
+testCompileError('Alias inside another type in an error message', 'typealias Handler = fn(req: Str): Bool; let l: List<Handler> = [3]; l', `\
+Line 1, col 64:
+> 1 | typealias Handler = fn(req: Str): Bool; let l: List<Handler> = [3]; l
+                                                                     ^~~
+
+Expecting List<Handler> found List<Num>`)
+
+testCompileError('Type alias that refers to itself', 'typealias A = List<A>; 1', `\
+Line 1, col 20:
+> 1 | typealias A = List<A>; 1
+                         ^
+
+Type alias A refers to itself`)
+
+testCompileError('Type aliases that refer to each other', 'typealias A = List<B>; typealias B = Option<A>; 1', `\
+Line 1, col 45:
+> 1 | typealias A = List<B>; typealias B = Option<A>; 1
+                                                  ^
+
+Type alias A refers to itself`)
+
+testCompileError('Type alias of an unknown type', 'typealias A = Bad; 1', `\
+Line 1, col 15:
+> 1 | typealias A = Bad; 1
+                    ^~~
+
+Bad type \`Bad'`)
+
+testCompileError('Type alias of Any', 'typealias A = List<Any>; 1', `\
+Line 1, col 20:
+> 1 | typealias A = List<Any>; 1
+                         ^~~
+
+Any is only allowed in relaxed mode`, true)
+
+testCompileError('Duplicate type alias', 'struct A { x: Num }; typealias A = Num; 1', `\
+Line 1, col 32:
+> 1 | struct A { x: Num }; typealias A = Num; 1
+                                     ^
+
+Duplicate type alias A in block`)
+
+testCompileError('Type alias with too many type arguments', 'typealias A<T> = List<T>; let x: A<Num, Str> = [1]; x', `\
+Line 1, col 35:
+> 1 | typealias A<T> = List<T>; let x: A<Num, Str> = [1]; x
+                                        ^~~~~~~~~~
+
+A takes 1 type argument, but was given 2`)
+
+testCompileError('Type alias that takes no type arguments', 'typealias A = Num; let x: A<Num> = 1; x', `\
+Line 1, col 28:
+> 1 | typealias A = Num; let x: A<Num> = 1; x
+                                 ^~~~~
+
+A does not take type arguments`)
+
+testCompileError('Type alias with a bound', 'typealias A<T: Num> = List<T>; 1', `\
+Line 1, col 13:
+> 1 | typealias A<T: Num> = List<T>; 1
+                  ^~~~~~
+
+The type parameters of a type alias cannot have bounds`)
+
+testCompileError('Type alias of a generic function type', 'typealias Id = fn<T>(x: T): T; let id: Id = fn<T>(x: T): T { x }; id(1)', `\
+Line 1, col 40:
+> 1 | typealias Id = fn<T>(x: T): T; let id: Id = fn<T>(x: T): T { x }; id(1)
+                                             ^~
+
+The type of a variable or expression cannot have type parameters: give them to the function itself, as in \`fn<T>(x: T): T {…}'`)
+
+testCompileError('Impl for a type alias', 'struct Point { x: Num }; typealias P = Point; impl P { get: fn(self): Num { self.x } }; 1', `\
+Line 1, col 52:
+> 1 | struct Point { x: Num }; typealias P = Point; impl P { get: fn(self): Num { self.x } }; 1
+                                                         ^
+
+An impl cannot be for a type alias: write it for the type that P stands for`)
+
+testCompileError('Type alias used outside its block', '{ typealias A = Num; 1 }; let x: A = 1; x', `\
+Line 1, col 34:
+> 1 | { typealias A = Num; 1 }; let x: A = 1; x
+                                       ^
+
+Bad type \`A'`)
+
+testCompileError('Type alias of a struct that is hidden', 'struct Point { x: Num }; typealias P = Point; { struct Point { x: Num }; P {x = 1}.x }', `\
+Line 1, col 74:
+> 1 | struct Point { x: Num }; typealias P = Point; { struct Point { x: Num }; P {x = 1}.x }
+                                                                               ^
+
+Struct Point cannot be used here: it is hidden by another type named Point`)
+
+testCompileError('Function of a type alias of a struct that is hidden', 'struct Point { x: Num }; impl Point { new: fn(x: Num): Point { Point {x = x} } }; typealias P = Point; { struct Point { x: Num }; P.new(1).x }', `\
+Line 1, col 131:
+> 1 | struct Point { x: Num }; impl Point { new: fn(x: Num): Point { Point {x = x} } }; typealias P = Point; { struct Point { x: Num }; P.new(1).x }
+                                                                                                                                        ^
+
+Struct Point cannot be used here: it is hidden by another type named Point`)
+
+testCompileError('Type alias of a trait that uses Self', 'trait Less { less: fn(self, other: Self): Bool }; typealias L = Less; let f = fn(x: L): Num { 1 }; 1', `\
+Line 1, col 85:
+> 1 | trait Less { less: fn(self, other: Self): Bool }; typealias L = Less; let f = fn(x: L): Num { 1 }; 1
+                                                                                          ^
+
+Trait Less cannot be used as a type, as its method \`less' uses Self; use a type parameter bounded by it, as in fn<T: Less>(x: T)`)
+
+testCompileError('Function of a struct instance named by an alias', 'struct Box<T> { v: T }; impl<T> Box<T> { new: fn(v: T): Box<T> { Box {v = v} } }; typealias NumBox = Box<Num>; NumBox.new("a")', `\
+Line 1, col 123:
+> 1 | struct Box<T> { v: T }; impl<T> Box<T> { new: fn(v: T): Box<T> { Box {v = v} } }; typealias NumBox = Box<Num>; NumBox.new("a")
+                                                                                                                                ^~~
+
+Expecting Num found Str`)
+
+test('typealias used as a name', (t) => {
+  t.throws(() => compile('let typealias = 1; typealias'), {message: /Expected an identifier/v})
+})

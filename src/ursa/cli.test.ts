@@ -127,6 +127,19 @@ test('REPL: Impls on later lines', replTest, [
   ['impl P { get: fn(self): Num {2} }', {error: "Duplicate method `get' for struct P"}],
   ['{ impl P { get2: fn(self): Num {2} } }', {error: 'An impl for P must be in the same block as its declaration'}],
 ])
+test('REPL: Type aliases', replTest, [
+  ['typealias A = List<Num>'],
+  ['let x: A = [1]'],
+  ['typealias A = Str'],
+  ['let y: A = "a"; y', "'a'"],
+  ['let z: A = 3', {error: 'Expecting Str found Num'}],
+  ['x.get(0)', '1'],
+  ['typealias B = Bad', {error: "Bad type `Bad'"}],
+  ['let b: B = 1', {error: "Bad type `B'"}],
+  ['struct P { x: Num }; typealias Q = P'],
+  ['struct P { y: Num }'],
+  ['Q {x = 1}', {error: 'Struct P cannot be used here: it is hidden by another type named P'}],
+])
 test('REPL: Impls for built-in types', replTest, [
   ['trait Show { show: fn(self): Str; name: fn(): Str }'],
   ['impl Show for Num { show: fn(self): Str {"n"}; name: fn(): Str {"Num"} }'],
