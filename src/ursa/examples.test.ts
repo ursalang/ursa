@@ -67,6 +67,7 @@ import {
   // ['Conditional structures', 'rosettacode/Conditional structures'],
   ['FizzBuzz', 'rosettacode/FizzBuzz'],
   ['Generator/Exponential', 'rosettacode/Generator-Exponential'],
+  ['Hailstone sequence', 'rosettacode/Hailstone sequence'],
   ['yield', 'test/yield'],
   ['Generators', 'test/generators'],
   ['Hello world/Text', 'rosettacode/Hello world-Text'],
