@@ -1,61 +1,102 @@
-// Run the tasks of programs compiled to WebAssembly.
+// The tasks of programs compiled to WebAssembly.
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {
-  call, type Operation, spawn,
-} from 'effection'
-
 import {ArkOperation} from '../data.js'
+import {ArkNativeError} from '../error.js'
 import {type AnyValue} from './convert.js'
 
 // The result of something done for a program, or the error that it raised.
 export type Outcome = {value: AnyValue} | {error: unknown}
 
-// What a program waits for.
-type Request = {operation: Operation<AnyValue>, resume: (outcome: Outcome) => void}
+// One of a program's tasks: its top level, the body of a `launch', or a call from
+// JavaScript to one of its functions. When a task ends, so do the tasks that it
+// launched. If one of the latter fails, so does the task that launched it.
+//
+// To wait for something, the program returns a promise to WebAssembly, which
+// suspends its stack. If the task ends meanwhile, the promise is never settled,
+// so the stack is never resumed.
+export class Task {
+  private readonly children = new Set<Task>()
 
-// Runs one of a program's tasks as an Effection task. The program's code cannot
-// itself run Effection operations. So when it needs one, its stack is
-// suspended, by returning it a promise, while the Effection task runs the
-// operation. Hence the operation can start other tasks, and be halted, just as
-// in the interpreter.
-export class WasmTask {
-  private request = Promise.withResolvers<Request | Outcome>()
+  private readonly controller = new AbortController()
 
-  // Run an operation for the program.
-  async perform(operation: Operation<AnyValue>): Promise<Outcome> {
-    const {promise, resolve} = Promise.withResolvers<Outcome>()
-    this.request.resolve({operation, resume: resolve})
-    return promise
+  private readonly outcome = Promise.withResolvers<AnyValue>()
+
+  private readonly started = Promise.withResolvers<void>()
+
+  constructor(private readonly parent?: Task) {
+    parent?.children.add(this)
+    // It is not an error if nothing awaits a task that fails.
+    this.result.catch(() => {})
   }
 
-  // Run the program's code, which `start' starts.
-  * run(start: () => Promise<AnyValue>): Operation<AnyValue> {
+  // The result of the task. It is an error if the task is stopped.
+  get result(): Promise<AnyValue> {
+    return this.outcome.promise
+  }
+
+  // A signal that is aborted when the task ends.
+  get signal(): AbortSignal {
+    return this.controller.signal
+  }
+
+  // Run the program's code, which `start' starts, until it ends or first waits.
+  async run(start: () => Promise<AnyValue>): Promise<void> {
     const finish = async () => {
-      let outcome: Outcome
-      try {
-        outcome = {value: await start()}
-      } catch (error) {
-        outcome = {error}
-      }
-      this.request.resolve(outcome)
+      this.end(await settle(start()))
     }
     void finish()
-    for (;;) {
-      const request = yield* call(() => this.request.promise)
-      if (!('operation' in request)) {
-        return getValue(request)
-      }
-      this.request = Promise.withResolvers()
-      let outcome: Outcome
-      try {
-        outcome = {value: yield* request.operation}
-      } catch (error) {
-        outcome = {error}
-      }
-      request.resume(outcome)
+    return this.started.promise
+  }
+
+  // Launch a task for the program, which waits while it runs until it ends or
+  // first waits.
+  async launch(start: (task: Task) => Promise<AnyValue>): Promise<Outcome> {
+    const task = new Task(this)
+    await task.run(async () => start(task))
+    return this.resume({value: new ArkOperation(task)})
+  }
+
+  // Wait for something for the program.
+  async wait(promise: Promise<AnyValue>): Promise<Outcome> {
+    this.started.resolve()
+    return this.resume(await settle(promise))
+  }
+
+  private async resume(outcome: Outcome): Promise<Outcome> {
+    return this.signal.aborted ? new Promise(() => {}) : outcome
+  }
+
+  // Stop the task, if it has not ended.
+  stop() {
+    this.end({error: new ArkNativeError('The operation was stopped before it finished')})
+  }
+
+  private end(outcome: Outcome) {
+    if (this.signal.aborted) {
+      return
     }
+    this.controller.abort()
+    this.parent?.children.delete(this)
+    for (const child of this.children) {
+      child.stop()
+    }
+    this.started.resolve()
+    if ('error' in outcome) {
+      this.outcome.reject(outcome.error)
+      this.parent?.end(outcome)
+    } else {
+      this.outcome.resolve(outcome.value)
+    }
+  }
+}
+
+async function settle(promise: Promise<AnyValue>): Promise<Outcome> {
+  try {
+    return {value: await promise}
+  } catch (error) {
+    return {error}
   }
 }
 
@@ -64,32 +105,4 @@ export function getValue(outcome: Outcome): AnyValue {
     throw outcome.error
   }
   return outcome.value
-}
-
-export function* launch(operation: () => Operation<AnyValue>): Operation<ArkOperation> {
-  return new ArkOperation(yield* spawn(operation))
-}
-
-// Run an operation until it finishes or has to wait. In the latter case, give an
-// operation to do the rest.
-export function runNow<T>(operation: Operation<T>): {result: T} | {rest: Operation<T>} {
-  const iterator = operation[Symbol.iterator]()
-  let first: ReturnType<typeof iterator.next> | undefined = iterator.next()
-  if (first.done) {
-    return {result: first.value}
-  }
-  return {
-    rest: {
-      [Symbol.iterator]: () => ({
-        ...iterator,
-        next(...args) {
-          const res = first ?? iterator.next(...args)
-          first = undefined
-          return res
-        },
-        return: (val) => iterator.return!(val),
-        throw: (error) => iterator.throw!(error),
-      }),
-    },
-  }
 }

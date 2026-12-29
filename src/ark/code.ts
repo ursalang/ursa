@@ -16,7 +16,7 @@ import {
   ArkNonterminatingType,
 } from './type.js'
 
-export class ArkDebugInfo {
+class ArkDebugInfo {
   uid: number | undefined
 
   name: string | undefined

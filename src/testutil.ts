@@ -15,11 +15,8 @@ import {
 import {compareSync, type Difference} from 'dir-compare'
 
 import {debug} from './ark/util.js'
-import {flatToJs, evalArkJs} from './ark/compiler/index.js'
-import {expToInsts} from './ark/flatten.js'
 import {ArkStruct, type ArkVal, toJs} from './ark/data.js'
 import {type ArkExp} from './ark/code.js'
-import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {programToJs} from './ark/serialize.js'
 import {arkToWasm, type WasmProgram} from './ark/wasm/compiler.js'
@@ -31,8 +28,6 @@ import {format} from './ursa/fmt.js'
 import version from './version.js'
 
 export const ursaCommand = './bin/run.js'
-
-const arkTargets = new Set(['ark', 'js', 'wasm'])
 
 export function run(args: string[], options: ExecaOptions): ResultPromise {
   if (process.env.DEBUG) {
@@ -63,8 +58,8 @@ export async function testWasmtime(t: ExecutionContext, program: WasmProgram, ex
   t.is(Number(stdout.replace('inf', 'Infinity')), Number(expected))
 }
 
-// Check the result of a program on the WASM target, and that its Ark JSON gives
-// the same WebAssembly.
+// Check the result of a program, and that its Ark JSON gives the same
+// WebAssembly.
 async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
   const program = checkSameWasm(t, exp, arkCompile(JSON.stringify(programToJs(exp))))
   checkResult(t, await runWasm(program), expected)
@@ -111,12 +106,6 @@ function doTestGroup(
       if (process.env.DEBUG) {
         debug(compiled, null)
       }
-      const flat = expToInsts(compiled)
-      const jsSource = flatToJs(flat)
-      const resArk = await new ArkState(flat.first).run()
-      const resJs = await evalArkJs(jsSource, title)
-      checkResult(t, resArk, expected)
-      checkResult(t, resJs, expected)
       await testWasm(t, compiled, expected)
     }
   })
@@ -135,14 +124,6 @@ export function testUrsaRelaxedGroup(title: string, tests: [string, unknown, Ark
   return doTestGroup(title, (expr) => ursaCompile(expr, undefined, undefined, {relaxed: true}), tests)
 }
 
-// The interpreter is able to underline the extent of an error location,
-// whereas JavaScript source maps, used by the JavaScript compiler, lack
-// extent; so, remove the underlines from expected and actual output, and
-// assume that they came at the end of a line.
-function deleteErrorExtent(msg: string) {
-  return msg.replaceAll(/~+$/gm, '')
-}
-
 async function doCliTest(
   t: ExecutionContext,
   syntax: string,
@@ -150,7 +131,6 @@ async function doCliTest(
   realSourceBasename?: string,
   extraArgs?: string[],
   replInputBasename?: string,
-  target: string = 'wasm',
   globalArgs: string[] = [],
 ) {
   const actualSourceBasename = replInputBasename ?? realSourceBasename ?? inputBasename
@@ -166,7 +146,7 @@ async function doCliTest(
     expectedStderr = fs.readFileSync(stderrFilename, {encoding: 'utf-8'})
   }
   const inputFile = `${realSourceBasename ?? inputBasename}.${syntax}`
-  const args = [...globalArgs, `--syntax=${syntax}`, `--target=${target}`]
+  const args = [...globalArgs, `--syntax=${syntax}`]
   let tempFile: tmp.FileResult
   if (inputBasename !== undefined) {
     tempFile = tmp.fileSync()
@@ -204,13 +184,13 @@ async function doCliTest(
       t.is(processedStdout, expectedStdout)
     }
     if (expectedStderr !== undefined) {
-      t.is(deleteErrorExtent(stderr!.toString()), deleteErrorExtent(expectedStderr))
+      t.is(stderr!.toString(), expectedStderr)
     }
   } catch (error) {
     if (expectedStderr !== undefined) {
       t.is(
-        deleteErrorExtent(((error as ExecaError).stderr as string).slice('run.js: '.length)),
-        deleteErrorExtent(expectedStderr),
+        ((error as ExecaError).stderr as string).slice('run.js: '.length),
+        expectedStderr,
       )
       let processedStdout = (error as ExecaError).stdout
       if (replInputBasename !== undefined) {
@@ -225,22 +205,16 @@ async function doCliTest(
   }
 }
 
-// Test that a program fails at run time with the given message, on each
-// target. The program is run in relaxed mode, as most run-time errors are
-// type errors that strict mode would find at compile time.
+// Test that a program fails at run time with the given message. The program
+// is run in relaxed mode, as most run-time errors are type errors that strict mode would find at compile time.
 export function testRuntimeError(title: string, source: string, message: string) {
   test(title, async (t) => {
     const tempFile = tmp.fileSync({postfix: '.ursa'})
     t.teardown(() => tempFile.removeCallback())
     fs.writeFileSync(tempFile.name, source)
-    for (const target of arkTargets) {
-      const {stderr, exitCode} = await run(
-        ['--relaxed', `--target=${target}`, 'run', tempFile.name],
-        {reject: false},
-      )
-      t.is(exitCode, 1)
-      t.is(deleteErrorExtent(stderr as string), deleteErrorExtent(`run.js: Error: ${message}`), target)
-    }
+    const {stderr, exitCode} = await run(['--relaxed', 'run', tempFile.name], {reject: false})
+    t.is(exitCode, 1)
+    t.is(stderr as string, `run.js: Error: ${message}`)
   })
 }
 
@@ -352,18 +326,15 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   replInputBasename?: string,
   syntaxErrorExpected?: boolean,
 ) => {
-  for (const target of arkTargets) {
-    await doCliTest(
-      t,
-      'ursa',
-      inputBasename,
-      undefined,
-      extraArgs,
-      replInputBasename,
-      target,
-      globalArgs,
-    )
-  }
+  await doCliTest(
+    t,
+    'ursa',
+    inputBasename,
+    undefined,
+    extraArgs,
+    replInputBasename,
+    globalArgs,
+  )
   if (!syntaxErrorExpected && inputBasename !== undefined) {
     await doCliTest(
       t,
@@ -372,7 +343,6 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
       makeReformattedSource(t, inputBasename),
       extraArgs,
       replInputBasename,
-      undefined,
       globalArgs,
     )
   }
@@ -382,7 +352,7 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   if (!syntaxErrorExpected && inputBasename !== undefined && replInputBasename === undefined) {
     const jsonBasename = await makeArkJsonSource(t, inputBasename, globalArgs)
     if (jsonBasename !== undefined) {
-      await doCliTest(t, 'json', inputBasename, jsonBasename, extraArgs, undefined, undefined, globalArgs)
+      await doCliTest(t, 'json', inputBasename, jsonBasename, extraArgs, undefined, globalArgs)
     }
   }
 })
@@ -395,24 +365,21 @@ const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
   replInputBasename?: string,
   syntaxErrorExpected?: boolean,
 ) => {
-  for (const target of arkTargets) {
-    await doDirTest(
-      t,
-      expectedDirPath,
-      async (t, tmpDirPath) => (
-        doCliTest(
-          t,
-          'ursa',
-          inputBasename,
-          undefined,
-          [tmpDirPath, ...extraArgs ?? []],
-          replInputBasename,
-          target,
-          globalArgs,
-        )
-      ),
-    )
-  }
+  await doDirTest(
+    t,
+    expectedDirPath,
+    async (t, tmpDirPath) => (
+      doCliTest(
+        t,
+        'ursa',
+        inputBasename,
+        undefined,
+        [tmpDirPath, ...extraArgs ?? []],
+        replInputBasename,
+        globalArgs,
+      )
+    ),
+  )
   if (!syntaxErrorExpected && inputBasename !== undefined) {
     await doDirTest(
       t,
@@ -425,7 +392,6 @@ const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
           makeReformattedSource(t, inputBasename),
           [tmpDirPath, ...extraArgs ?? []],
           replInputBasename,
-          undefined,
           globalArgs,
         )
       ),

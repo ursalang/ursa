@@ -22,20 +22,13 @@ import tmp from 'tmp'
 
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
-import {
-  globals, jsGlobals, toJs, ArkVoid, type ArkVal, ArkString, type ArkRef,
-} from '../ark/data.js'
+import {toJs, ArkVoid, type ArkVal} from '../ark/data.js'
 import {type ArkExp} from '../ark/code.js'
-import {ArkState} from '../ark/interpreter.js'
 import {compile as arkCompile} from '../ark/reader.js'
 import {Session} from '../ark/session.js'
 import {serializeProgram, serializeVal} from '../ark/serialize.js'
-import {runWithTraceback, compile as ursaCompile, isIncomplete} from './compiler.js'
+import {compile as ursaCompile, isIncomplete} from './compiler.js'
 import {format} from './fmt.js'
-import {
-  arkToJs, evalArkJs, preludeJs, runtimeContext,
-} from '../ark/compiler/index.js'
-import {expToInst} from '../ark/flatten.js'
 import {arkToWasm, CompilerSession} from '../ark/wasm/compiler.js'
 import {isWasm, programFromFile, programToFile} from '../ark/wasm/file.js'
 import {enlargeStacks, reportError, setArgv} from '../ark/wasm/node.js'
@@ -80,7 +73,7 @@ strictness.add_argument('--strict', {
   action: 'store_false', dest: 'relaxed', help: 'forbid the type Any [default otherwise]',
 })
 parser.add_argument('--target', {
-  default: 'wasm', choices: ['wasm', 'js', 'ark'], help: 'compile target to use [default: wasm]',
+  default: 'wasm', choices: ['wasm', 'ark'], help: "what `compile' makes: WebAssembly or Ark JSON [default: wasm]",
 })
 
 const subparsers = parser.add_subparsers({description: 'action to take'})
@@ -312,38 +305,9 @@ async function readStdin(isIncomplete: (source: string) => boolean, evaluate: (s
   }
 }
 
-// Compiles and runs the lines entered in interactive mode, or a program that
-// precedes them.
-interface Engine {
-  run(exp: ArkExp, signal?: AbortSignal): Promise<ArkVal>
-  // Returns a function to undo what the next line declares.
-  checkpoint(): () => void
-}
-
-class ArkEngine implements Engine {
-  private readonly ark = new ArkState()
-
-  constructor(private readonly args: Args, private readonly session: Session) {}
-
-  async run(exp: ArkExp, signal?: AbortSignal) {
-    const {args, ark, session} = this
-    if (args.target === 'js' && !signal) {
-      const refs: ArkRef[] = []
-      const result = await evalArkJs(arkToJs(exp, prog), prog, session.programImpls, refs)
-      ark.push(refs)
-      return result
-    }
-    return runWithTraceback(new ArkState(expToInst(exp, session.programImpls), ark.frame), signal)
-  }
-
-  checkpoint() {
-    return () => {
-      this.ark.frame.locals.length = this.session.env.top().locals.length
-    }
-  }
-}
-
-class WasmEngine implements Engine {
+// Compiles and runs a program, or the lines entered in interactive mode, and any
+// program that precedes them.
+class Engine {
   private readonly runner = new WasmRunner()
 
   private readonly compiler: CompilerSession | undefined
@@ -357,16 +321,13 @@ class WasmEngine implements Engine {
     return this.runner.run(arkToWasm(exp, this.compiler), signal)
   }
 
+  // Returns a function to undo what the next line declares.
   checkpoint() {
     return this.compiler!.checkpoint()
   }
 }
 
-function newEngine(args: Args, session: Session, isInteractive: boolean): Engine {
-  return args.target === 'wasm' ? new WasmEngine(isInteractive) : new ArkEngine(args, session)
-}
-
-async function repl(args: Args, session = new Session(), engine = newEngine(args, session, true)): Promise<ArkVal> {
+async function repl(args: Args, session = new Session(), engine = new Engine(true)): Promise<ArkVal> {
   console.log(`Welcome to Ursa ${programVersion}.`)
   let result: ArkVal = ArkVoid()
   const evaluate = async (source: string) => {
@@ -413,7 +374,6 @@ async function writeResult(args: Args, run: () => Promise<ArkVal>) {
   // Any otherwise uncaught exception is reported as an error.
   // Add command-line arguments.
   setArgv([prog, ...args.argument])
-  jsGlobals.set('argv', globals.get('argv')!)
   const result = await run()
   if (outputFile !== undefined) {
     const output = serializeVal(result) ?? 'null'
@@ -424,7 +384,7 @@ async function writeResult(args: Args, run: () => Promise<ArkVal>) {
 async function runCode(source: string, args: Args) {
   await writeResult(args, async () => {
     const session = new Session()
-    const engine = newEngine(args, session, args.interactive)
+    const engine = new Engine(args.interactive)
     const result = await engine.run(compile(args, source, args.interactive ? session : undefined))
     return args.interactive ? repl(args, session, engine) : result
   })
@@ -469,10 +429,6 @@ async function bundle(source: string) {
   return `#!/usr/bin/env -S node --\n${result.output[0].code}`
 }
 
-function recordKeys<K extends PropertyKey, T>(object: Record<K, T>) {
-  return Object.keys(object) as (K)[]
-}
-
 async function compileCommand(args: Args) {
   const outputFile = getOutputFile(args, true)
   // Any otherwise uncaught exception is reported as an error.
@@ -489,7 +445,7 @@ async function compileCommand(args: Args) {
       output += `#!/usr/bin/env -S ${process.argv0} --no-warnings ${process.argv[1]} --syntax=json run\n`
     }
     output += serializeProgram(exp)
-  } else if (args.target === 'wasm') {
+  } else {
     const file = Buffer.from(programToFile(arkToWasm(exp)))
     if (!args.executable) {
       fs.writeFileSync(outputFile, file)
@@ -498,24 +454,6 @@ async function compileCommand(args: Args) {
     output = await bundle(`import {runExecutable} from '${path.join(__dirname, '../../lib/ark/wasm/node.js')}'
 await runExecutable('${file.toString('base64')}')
 `)
-  } else if (args.executable) {
-    // Read prelude but elide the "use strict" line.
-    const prelude = preludeJs.slice(preludeJs.indexOf('\n') + 1)
-    const names = []
-    for (const k of recordKeys<string, unknown>(runtimeContext)) {
-      names.push(k)
-    }
-    output += `import {${names.join(', ')}} from '${path.join(__dirname, '../../lib/ark/data.js')}'\n`
-    output += `import {run, spawn} from '${path.join(__dirname, '../../node_modules/effection/esm/mod.js')}'\nlet prelude = ${prelude};
-(await (run(prelude))).members.forEach((val, sym) => jsGlobals.set(sym, val))\n`
-    output += `jsGlobals.set('argv', new ArkList(
-  [ArkString(process.argv[1]), ...process.argv.slice(2).map((s) => ArkString(s))],
-));\n`
-    const code = arkToJs(exp, prog).code
-    const codeTail = code.slice(code.indexOf('\n') + 1)
-    output = await bundle(`${output}await run${codeTail}\n`)
-  } else {
-    output += arkToJs(exp, prog).code
   }
   fs.writeFileSync(outputFile, output)
   if (args.executable && typeof outputFile !== 'number') {

@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
-  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes, isByte, type ArkStruct, ArkUndefined,
+  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {
@@ -22,8 +22,6 @@ import {
 import {
   Environment, Frame, Location,
 } from './compiler-utils.js'
-import {expToInst} from './flatten.js'
-import {ArkState} from './interpreter.js'
 import {IntervalClass} from './interval.js'
 import {type Session, keepTopLevelVars} from './session.js'
 import {type ArkProgram, arkVersion} from './serialize.js'
@@ -477,22 +475,20 @@ export function compile(json: unknown, session?: Session): ArkExp {
   return exp
 }
 
-// Compile the prelude and add its values to the globals
-const prelude = compile(preludeJson)
-const preludeObj = await new ArkState(expToInst(prelude)).run() as ArkStruct
-preludeObj.members.forEach((val, sym) => globals.set(sym, val))
-
-// The functions in the prelude that do not use anything else in it, by name.
+// The functions in the prelude, by name. They are compiled into the programs that
+// use them; in `globals' there is a placeholder for each, which gives its type.
 export const preludeFns = new Map<string, ArkFn>()
-let preludeBody = prelude
+let preludeBody = compile(preludeJson)
 while (preludeBody instanceof ArkLet) {
   for (const {init} of preludeBody.boundVars) {
     if (init instanceof ArkStructDecl) {
       // The value of each member is computed by a function.
       for (const [name, {body}] of init.defaults) {
-        if (body instanceof ArkFn && body.capturedVars.length === 0) {
-          preludeFns.set(name, body)
-        }
+        const fn = body as ArkFn
+        preludeFns.set(name, fn)
+        const placeholder = new ArkVal()
+        placeholder.type = fn.type
+        globals.set(name, placeholder)
       }
     }
   }

@@ -7,7 +7,6 @@ const xoConfig = [
       'rosettacode/**',
       'test/**',
       'src/grammar/*.ohm-bundle.*',
-      'src/ark/compiler/prelude.js',
       'src/ark/prelude.json',
       // FIXME: review XO's package.json rules; until then, don't lint it.
       'package.json',

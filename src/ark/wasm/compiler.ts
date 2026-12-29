@@ -576,7 +576,7 @@ class Generator {
   private call(exp: ArkCall): Code {
     const {args, sourceLoc} = exp
     const fn = desugar(exp.fn)
-    // Like the interpreter, report errors at the location of the function.
+    // Report errors at the location of the function.
     const loc = exp.fn.sourceLoc ?? sourceLoc
     const rep = this.repOf(exp)
     const callee = this.info.calleeOf(fn)

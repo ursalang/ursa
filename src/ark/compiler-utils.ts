@@ -2,8 +2,6 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import assert from 'assert'
-
 import {globals} from './data.js'
 import {type ArkType} from './type.js'
 
@@ -46,10 +44,5 @@ export class Environment {
 
   pushFrame(frame: Frame) {
     return new Environment([frame, ...this.stack], this.externalSyms)
-  }
-
-  popFrame() {
-    assert(this.stack.length > 1)
-    return new Environment([this.stack[1], ...this.stack.slice(2)], this.externalSyms)
   }
 }

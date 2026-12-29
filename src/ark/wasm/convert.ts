@@ -2,12 +2,11 @@
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {type Operation} from 'effection'
-
 import {
-  ArkAnonymousStruct, ArkAnyType, ArkBoolean, ArkBooleanVal, ArkBytes, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
+  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
+import {ArkAnyType} from '../type.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
 import {boxedVoid, kinds} from './constants.js'
 
@@ -63,7 +62,7 @@ export class Converter {
   private readonly originals = new WeakMap<ArkVal, AnyValue>()
 
   constructor(
-    private readonly callClosure: (closure: AnyValue, args: ArkVal[]) => Operation<ArkVal>,
+    private readonly callClosure: (closure: AnyValue, args: ArkVal[]) => Promise<ArkVal>,
   ) {}
 
   // Use a program, or a line of a session, that has been loaded.
@@ -137,9 +136,7 @@ export class Converter {
       }
       case kinds.closure: {
         const {callClosure} = this
-        return hostFunction(val) ?? new NativeFn(undefined, ArkAnyType, function* callFn(...args: ArkVal[]) {
-          return yield* callClosure(val, args)
-        })
+        return hostFunction(val) ?? new NativeFn(undefined, ArkAnyType, async (...args: ArkVal[]) => callClosure(val, args))
       }
       default: {
         const {memberNames} = this

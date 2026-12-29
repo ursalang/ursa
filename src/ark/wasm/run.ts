@@ -2,11 +2,10 @@
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {type Operation, run, sleep} from 'effection'
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, globals, type NativeFn, notByteError, ProgramImpls, toJs,
+  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, getMethod, getProperty, globals, type NativeFn, NativeOperation, notByteError, setProperty, toJs,
 } from '../data.js'
 import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
@@ -17,9 +16,7 @@ import {boxedVoid, topLevelName} from './constants.js'
 import {
   type AnyValue, Converter, type Inspectors, type Key, type Makers, smallToArk,
 } from './convert.js'
-import {
-  getValue, launch, type Outcome, runNow, WasmTask,
-} from './task.js'
+import {getValue, type Outcome, Task} from './task.js'
 
 // The most stack frames to show in a traceback.
 const maxStackFrames = 100
@@ -85,7 +82,7 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
 type Exports = Inspectors & Makers & {
   main: () => unknown
   // Call a closure with a list of arguments.
-  run: (task: WasmTask, closure: AnyValue, args: AnyValue) => AnyValue
+  run: (task: Task, closure: AnyValue, args: AnyValue) => AnyValue
 }
 
 // These are not in TypeScript's library.
@@ -103,10 +100,7 @@ export class WasmRunner {
   private exports!: Exports
 
   // The task that runs the top level of the program or line.
-  private mainTask!: WasmTask
-
-  // How to get at the members and methods of the host's objects.
-  private readonly impls = new ProgramImpls()
+  private mainTask!: Task
 
   // The programs that have been loaded, by their line numbers.
   private readonly programs = new Map<number | undefined, WasmProgram>()
@@ -125,16 +119,17 @@ export class WasmRunner {
   async run(program: WasmProgram, signal?: AbortSignal): Promise<ArkVal> {
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, maxStackFrames)
     this.load(program)
-    const task = run(() => this.runMain(program))
-    const halt = async () => {
-      // Effection does not halt the task until the result is awaited.
-      await task.halt()
+    const task = new Task()
+    this.mainTask = task
+    const stop = () => {
+      task.stop()
     }
-    signal?.addEventListener('abort', halt, {once: true})
+    signal?.addEventListener('abort', stop)
     try {
-      return await task
+      void task.run(this.locatingErrors(promising(this.exports.main)))
+      return this.converter.toArk(await task.result, program.resultRep)
     } finally {
-      signal?.removeEventListener('abort', halt)
+      signal?.removeEventListener('abort', stop)
     }
   }
 
@@ -157,23 +152,17 @@ export class WasmRunner {
     this.converter.setProgram(program, this.exports)
   }
 
-  private* runMain(program: WasmProgram): Operation<ArkVal> {
-    const {converter, exports} = this
-    const mainTask = new WasmTask()
-    this.mainTask = mainTask
-    return converter.toArk(yield* mainTask.run(this.locatingErrors(promising(exports.main))), program.resultRep)
-  }
-
-  // Run a closure in a new task.
-  private runClosure(closure: AnyValue, args: AnyValue): Operation<AnyValue> {
-    const task = new WasmTask()
+  // Run a closure in a task.
+  private async runClosure(task: Task, closure: AnyValue, args: ArkVal[]): Promise<AnyValue> {
     const start = promising(this.exports.run)
-    return task.run(this.locatingErrors(async () => start(task, closure, args)))
+    return this.locatingErrors(async () => start(task, closure, this.converter.listFromArk(args)))()
   }
 
   // Call one of the program's closures from JavaScript.
-  private* callClosure(closure: AnyValue, args: ArkVal[]): Operation<ArkVal> {
-    return this.converter.anyToArk(yield* this.runClosure(closure, this.converter.listFromArk(args)))
+  private async callClosure(closure: AnyValue, args: ArkVal[]): Promise<ArkVal> {
+    const task = new Task()
+    void task.run(async () => this.runClosure(task, closure, args))
+    return this.converter.anyToArk(await task.result)
   }
 
   private locatingErrors(start: () => Promise<AnyValue>): () => Promise<AnyValue> {
@@ -189,7 +178,7 @@ export class WasmRunner {
   // Get what the program imports under the given names: see the uses of
   // `Runtime.imported'.
   private makeImport(module: string, name: string): unknown {
-    const {converter, impls} = this
+    const {converter} = this
     switch (module) {
       case 'string':
         return name
@@ -218,7 +207,7 @@ export class WasmRunner {
           // A Void argument is not passed.
           const vals = reps.map((rep) => converter.toArk(rep === 'Void' ? undefined : args.shift(), rep))
           const fn = globals.get(globalName) as NativeFn<ArkVal[]>
-          runNow(fn.body(...vals))
+          void fn.body(...vals)
         }
       }
       case 'value':
@@ -244,13 +233,13 @@ export class WasmRunner {
           return index === -1 ? 0 : 1
         }
       case 'get':
-        return (obj: ArkVal) => converter.fromArk(impls.getProperty(obj, name))
+        return (obj: ArkVal) => converter.fromArk(getProperty(obj, name))
       case 'set':
         return (obj: ArkVal, val: AnyValue) => {
-          impls.setProperty(obj, name, converter.anyToArk(val))
+          setProperty(obj, name, converter.anyToArk(val))
         }
       case 'method':
-        return (obj: ArkVal) => impls.getMethod(obj, name)
+        return (obj: ArkVal) => getMethod(obj, name)
       case 'host':
       case 'task':
         return this.taskFunctions[name]
@@ -265,9 +254,8 @@ export class WasmRunner {
     isFunction: (val: AnyValue) => (val instanceof ArkCallable ? 1 : 0),
     isDir: (val: AnyValue) => (val instanceof ArkDir ? 1 : 0),
     equals: (obj: ArkVal, other: AnyValue) => {
-      const method = this.impls.getMethod(obj, 'equals') as NativeFn<ArkVal[]>
-      const {result} = runNow(method.body(obj, this.converter.anyToArk(other))) as {result: ArkBooleanVal}
-      return result.val ? 1 : 0
+      const method = getMethod(obj, 'equals') as NativeFn<ArkVal[]>
+      return (method.body(obj, this.converter.anyToArk(other)) as ArkBooleanVal).val ? 1 : 0
     },
     result: (outcome: Outcome) => {
       // The program is now on the stack again, so make a new error, whose stack
@@ -278,33 +266,27 @@ export class WasmRunner {
       return getValue(outcome)
     },
     current: () => this.mainTask,
-    call: new Suspending((task: WasmTask, fn: NativeFn<ArkVal[]>, args: AnyValue): Outcome | Promise<Outcome> => {
+    call: new Suspending((task: Task, fn: ArkCallable, args: AnyValue): Outcome | Promise<Outcome> => {
       const {converter} = this
+      const vals = converter.items(args).map((arg) => converter.anyToArk(arg))
       try {
-        const now = runNow(fn.body(...converter.items(args).map((arg) => converter.anyToArk(arg))))
-        if ('result' in now) {
-          return {value: converter.fromArk(now.result)}
-        }
-        return task.perform({
-          * [Symbol.iterator]() {
-            return converter.fromArk(yield* now.rest)
-          },
-        })
+        const result = fn instanceof NativeOperation ? fn.body(task.signal, ...vals) : (fn as NativeFn<ArkVal[]>).body(...vals)
+        return result instanceof Promise
+          ? task.wait(result.then((val) => converter.fromArk(val)))
+          : {value: converter.fromArk(result)}
       } catch (error) {
         return {error}
       }
     }),
-    pause: new Suspending(async (task: WasmTask) => task.perform({
-      * [Symbol.iterator]() {
-        yield* sleep(0)
-        return null
-      },
-    })),
-    launch: new Suspending(async (task: WasmTask, closure: AnyValue) => (
-      task.perform(launch(() => this.runClosure(closure, this.converter.listFromArk([]))))
-    )),
-    await: new Suspending((task: WasmTask, operation: AnyValue) => (operation instanceof ArkOperation
-      ? task.perform(operation.operation as Operation<AnyValue>)
+    pause: new Suspending(async (task: Task) => {
+      // Let other tasks, and the signal that stops the program, run.
+      const {promise, resolve} = Promise.withResolvers<void>()
+      setTimeout(resolve, 0)
+      return task.wait(promise)
+    }),
+    launch: new Suspending(async (task: Task, closure: AnyValue) => task.launch(async (child) => this.runClosure(child, closure, []))),
+    await: new Suspending((task: Task, operation: AnyValue) => (operation instanceof ArkOperation
+      ? task.wait((operation.operation as Task).result)
       : {error: new ArkNativeError('Only an Operation can be awaited')})),
   }
 

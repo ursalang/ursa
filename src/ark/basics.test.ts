@@ -11,18 +11,18 @@ import {
   ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkVoidTraitType, ArkTypedId, toJs,
 } from './data.js'
-import {ArkState} from './interpreter.js'
 import {compile} from './reader.js'
 
 import {testArkGroup as testGroup} from '../testutil.js'
-import {expToInst} from './flatten.js'
+import {arkToWasm} from './wasm/compiler.js'
+import {runWasm} from './wasm/run.js'
 import {
   ArkAnyType, ArkFnType, ArkInstantiatedType, ArkMethodType, ArkSelfType, type ArkType, ArkTypeVar, ArkUnknownType, ArkTraitType, ArkStructType, ArkMemberType,
 } from './type.js'
 import {typeEquals} from './type-check.js'
 
 test('Undefined symbol', (t) => {
-  const error = t.throws(() => new ArkState(expToInst(compile(['f']))))
+  const error = t.throws(() => compile(['f']))
   t.not(error, undefined)
   t.is(error.message, 'Undefined symbol f')
 })
@@ -163,7 +163,7 @@ testGroup('Conditionals', [
 ])
 
 test('Bare break', (t) => {
-  const error = t.throws(() => new ArkState(expToInst(compile(['break']))).run())
+  const error = t.throws(() => compile(['break']))
   t.not(error, undefined)
   t.is(error.message, 'break used outside a loop')
 })
@@ -188,7 +188,7 @@ test('A program with a struct', async (t) => {
     [['const', '$S', 'Struct', ['struct', 0, {a: ['fn', [], 'Num', 3]}]]],
     ['prop', 'a', ['new', '$S', {a: [['prop', 'a', '$S']]}]],
   ]
-  t.is(toJs(await new ArkState(expToInst(compile(program(code)))).run()), 3)
+  t.is(toJs(await runWasm(arkToWasm(compile(program(code))))), 3)
 })
 
 testGroup('Lists', [
@@ -240,7 +240,7 @@ test.serial('write without standard output', async (t) => {
   const stdout = Object.getOwnPropertyDescriptor(process, 'stdout')!
   const log = console.log
   const lines: unknown[] = []
-  const write = async (s: string) => new ArkState(expToInst(compile(['write', ['str', s]]))).run()
+  const write = async (s: string) => runWasm(arkToWasm(compile(['write', ['str', s]])))
   Object.defineProperty(process, 'stdout', {value: undefined, configurable: true})
   console.log = (line) => {
     lines.push(line)

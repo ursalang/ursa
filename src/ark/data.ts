@@ -3,10 +3,6 @@
 // Released under the MIT license.
 
 import {
-  call, type Operation, run, sleep,
-} from 'effection'
-
-import {
   ArkFnType, type ArkType, ArkTraitType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkTypeAlias,
@@ -15,14 +11,6 @@ import {ArkError, ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import programVersion from '../version.js'
 import {debug, decodeUtf8} from './util.js'
-import {type ArkState} from './interpreter.js'
-
-// A hack that works for us, as browsers do not have util/types library, and
-// is-generator-function doesn't play nice with rollup.
-function isGeneratorFunction(obj: object) {
-  const constructor = obj.constructor
-  return constructor !== undefined && constructor.name === 'GeneratorFunction'
-}
 
 export class ArkTypedId {
   constructor(public name: string, public type: ArkType) {}
@@ -36,8 +24,6 @@ abstract class ArkAbstractStructBase extends ArkVal {
   abstract getMethod(prop: string): ArkCallable | undefined
 
   abstract get(prop: string): ArkVal
-
-  abstract set(prop: string, val: ArkVal): ArkVal
 }
 
 export abstract class ArkCallable extends ArkVal {
@@ -50,33 +36,15 @@ export abstract class ArkCallable extends ArkVal {
   }
 }
 
-// The `next` of a generator's `Step.Yielded`: the state of the generator
-// where it yielded. The state is never changed, so the continuation can be
-// resumed any number of times; each resumption runs a copy of it.
-export class ArkContinuation extends ArkCallable {
-  constructor(public state: ArkState) {
-    super([new ArkTypedId('x', ArkAnyType)], ArkAnyType)
-  }
-}
-
+// A function implemented in JavaScript.
 export class NativeFn<T extends ArkVal[]> extends ArkCallable {
-  public body: (...args: [...T]) => Operation<ArkVal>
-
   constructor(
     params: ArkTypedId[] | undefined,
     returnType: ArkType,
-    innerBody: (...args: [...T]) => ArkVal | Operation<ArkVal>,
+    // If the result is a promise, the task that calls the function waits for it.
+    public body: (...args: [...T]) => ArkVal | Promise<ArkVal>,
   ) {
     super(params, returnType)
-    if (isGeneratorFunction(innerBody)) {
-      this.body = innerBody as (...args: [...T]) => Operation<ArkVal>
-    } else {
-      // eslint-disable-next-line require-yield
-      this.body = function* gen(...args: [...T]) {
-        return innerBody(...args)
-      } as (...args: [...T]) => Operation<ArkVal>
-    }
-    this.type = new ArkFnType(params, returnType)
   }
 }
 
@@ -90,21 +58,12 @@ class ArkStructBase extends ArkAbstractStructBase {
 
   public static methods = new Map<string, ArkCallable>()
 
-  static addMethods(methods: [string, ArkCallable][]) {
-    methods.forEach(([name, val]) => this.methods.set(name, val))
-  }
-
   getMethod(prop: string): ArkCallable | undefined {
     return (this.constructor as typeof ArkStructBase).methods.get(prop)
   }
 
   get(prop: string) {
     return this.members.get(prop) ?? ArkUndefined()
-  }
-
-  set(prop: string, val: ArkVal) {
-    this.members.set(prop, val)
-    return val
   }
 }
 
@@ -117,7 +76,7 @@ export abstract class ArkConcreteVal<T> extends ArkStructBase {
 export const ArkVoidTraitType = new ArkTraitType('Void', new Map(), new Set([ArkStructTraitType]))
 
 // The value `void', which expressions with no useful value have.
-export class ArkVoidVal extends ArkConcreteVal<undefined> {
+class ArkVoidVal extends ArkConcreteVal<undefined> {
   type = ArkVoidTraitType
 
   constructor() {
@@ -173,17 +132,9 @@ ArkConcreteVal.methods = new Map(
   ],
 )
 
-// Now we have set up super-class methods, wire up ArkBoolean
-ArkBooleanVal.methods = new Map([
-  ...ArkConcreteVal.methods,
-  ['not', new NativeFn([], ArkBooleanTraitType, (thisVal: ArkBooleanVal) => ArkBoolean(!thisVal.val))],
-])
-
 // ts-unused-exports:disable-next-line
 export class ArkUndefinedVal extends ArkConcreteVal<undefined> {
   type = ArkUnknownType
-
-  static methods: Map<string, ArkCallable> = new Map([...ArkConcreteVal.methods])
 
   constructor() {
     super(undefined)
@@ -227,65 +178,10 @@ ArkNumberTraitType.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
 
 export class ArkNumberVal extends ArkConcreteVal<number> {
   type = ArkNumberTraitType
-
-  static methods: Map<string, ArkCallable> = new Map([...ArkConcreteVal.methods])
-
-  static {
-    ArkNumberVal.addMethods(
-      [
-        ['toString', new NativeFn([], ArkNumberTraitType, (thisVal: ArkNumberVal) => ArkString(thisVal.val.toString()))],
-        ['pos', new NativeFn([], ArkNumberTraitType, (thisVal: ArkNumberVal) => ArkNumber(+thisVal.val))],
-        ['neg', new NativeFn([], ArkNumberTraitType, (thisVal: ArkNumberVal) => ArkNumber(-thisVal.val))],
-        ['bitwiseNot', new NativeFn([], ArkNumberTraitType, (thisVal: ArkNumberVal) => ArkNumber(~thisVal.val))],
-        ['lt', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkBooleanTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkBoolean(thisVal.val < right.val))],
-        ['leq', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkBooleanTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkBoolean(thisVal.val <= right.val))],
-        ['gt', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkBooleanTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkBoolean(thisVal.val > right.val))],
-        ['geq', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkBooleanTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkBoolean(thisVal.val >= right.val))],
-        ['add', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val + right.val))],
-        ['sub', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val - right.val))],
-        ['mul', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val * right.val))],
-        ['div', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val / right.val))],
-        ['mod', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val % right.val))],
-        ['exp', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val ** right.val))],
-        ['bitwiseAnd', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val & right.val))],
-        ['bitwiseOr', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val | right.val))],
-        ['bitwiseXor', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val ^ right.val))],
-        ['shiftLeft', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val << right.val))],
-        ['shiftRight', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val >> right.val))],
-        ['shiftRightArith', new NativeFn([new ArkTypedId('right', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkNumberVal, right: ArkNumberVal) => ArkNumber(thisVal.val >>> right.val))],
-      ],
-    )
-  }
-}
-
-// Get an element of a string or list, raising an error if there is none.
-function element<T>(items: ArrayLike<T>, index: ArkNumberVal): T {
-  checkIndex(index, items.length, 'get')
-  return items[index.val]
-}
-
-// Check that an index is a whole number less than `end'.
-function checkIndex(index: ArkNumberVal, end: number, method: string) {
-  if (!Number.isSafeInteger(index.val) || index.val < 0 || index.val >= end) {
-    throw new ArkNativeError(`${method}: no element at index ${index.val}`)
-  }
 }
 
 export class ArkStringVal extends ArkConcreteVal<string> {
   type = ArkStringTraitType
-
-  static methods: Map<string, ArkCallable> = new Map([...ArkConcreteVal.methods])
-
-  static {
-    ArkStringVal.addMethods(
-      [
-        ['add', new NativeFn([new ArkTypedId('right', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, right: ArkStringVal) => ArkString(thisVal.val + right.val))],
-        ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkStringVal) => ArkNumber(thisVal.val.length))],
-        ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType, (thisVal: ArkStringVal, index: ArkNumberVal) => ArkString(element(thisVal.val, index)))],
-        ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkStringVal) => stepsOf([...thisVal.val].map((c) => ArkString(c))))],
-      ],
-    )
-  }
 }
 
 // Concrete values are interned.
@@ -313,7 +209,7 @@ export function ArkUndefined() {
 }
 // `void' has the same JavaScript value as ArkUndefined, so is not interned.
 const voidVal = new ArkVoidVal()
-export function ArkVoid(): ArkVoidVal {
+export function ArkVoid(): ArkVal {
   return voidVal
 }
 function ArkJsNull() {
@@ -339,111 +235,79 @@ export class ArkOperation extends ArkVal {
   }
 }
 
-export abstract class ArkClosure extends ArkCallable {
-  constructor(
-    params: ArkTypedId[],
-    returnType: ArkType,
-    public captures: ArkRef[],
-  ) {
-    super(params, returnType)
-  }
-
-  abstract call(locals: ArkRef[]): Promise<ArkVal>
-}
-
+// A function whose body takes an AbortSignal, before its arguments. The signal is
+// aborted when the task that calls the function ends, and what the function is
+// doing should then stop.
 export class NativeOperation extends ArkCallable {
   constructor(
     params: ArkTypedId[],
     returnType: ArkType,
-    public body: (...args: ArkVal[]) => Operation<ArkVal>,
+    public body: (signal: AbortSignal, ...args: ArkVal[]) => Promise<ArkVal>,
   ) {
     super(params, returnType)
   }
 }
 
-// A function whose result may be a promise.
-// ts-unused-exports:disable-next-line
-export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
-  public body: (...args: [...T]) => Operation<ArkVal>
-
+// A JavaScript function that is not part of Ursa. Its errors are reported to the
+// user of the program.
+class JsFn<T extends ArkVal[]> extends NativeFn<T> {
   constructor(
     params: ArkTypedId[] | undefined,
     returnType: ArkType,
-    innerBody: (...args: [...T]) => ArkVal | Promise<ArkVal>,
+    body: (...args: [...T]) => ArkVal | Promise<ArkVal>,
   ) {
-    super(params, returnType)
-    this.body = function* body(...args: [...T]) {
+    super(params, returnType, (...args) => {
       try {
-        const result = innerBody(...args)
-        return result instanceof Promise ? yield* call(() => result) : result
+        const result = body(...args)
+        return result instanceof Promise ? result.catch(throwJsError) : result
       } catch (error) {
-        // An error from a function of the program that JavaScript called
-        // already has a location.
-        if (error instanceof ArkError || error instanceof ArkNativeError) {
-          throw error
-        }
-        // Report other errors at the call. The new error is made here, not
-        // where the old one was, as here the program is on the stack, which
-        // is how the JavaScript target finds the location.
-        throw new ArkNativeError(
-          error instanceof ArkFromJsError ? error.message : String(error),
-          {cause: error},
-        )
+        return throwJsError(error)
       }
-    }
+    })
   }
 }
 
-// The run-time descriptor of a struct: its name, the names of its members,
-// a closure for each member that has a default, which computes the
-// default, and its methods. The default closures are the descriptor's
-// members, as are its associated functions, under names that cannot be those
-// of members. Methods and associated functions are added by impls when they
-// run.
+function throwJsError(error: unknown): never {
+  // An error from a function of the program that JavaScript called already has a
+  // location.
+  if (error instanceof ArkError || error instanceof ArkNativeError) {
+    throw error
+  }
+  throw new ArkNativeError(
+    error instanceof ArkFromJsError ? error.message : String(error),
+    {cause: error},
+  )
+}
+
+// The name of an associated function among the methods of an impl, which cannot
+// be that of a method.
 export function associatedFnName(name: string): string {
   return `Self.${name}`
 }
 
+// What the host needs to know about a struct: its name, and the names of its
+// members.
 export class ArkStructDescriptor extends ArkStructBase {
-  public methods = new Map<string, ArkCallable>()
-
-  constructor(
-    public name: string,
-    public memberNames: string[],
-    defaults: Map<string, ArkVal> = new Map(),
-  ) {
+  constructor(public name: string, public memberNames: string[]) {
     super()
-    this.members = defaults
-  }
-
-  addMethods(methods: Map<string, ArkVal>) {
-    for (const [name, method] of methods) {
-      if (name.startsWith(associatedFnName(''))) {
-        this.members.set(name, method)
-      } else {
-        this.methods.set(name, method as ArkCallable)
-      }
-    }
   }
 }
 
-// The run-time descriptor of an enum. Each variant has a struct
-// descriptor, which shares the enum's methods. The enum's members are, for
-// each variant with members, its descriptor, used to make its values; and
-// for each unit variant, its one value.
-export class ArkEnumDescriptor extends ArkStructDescriptor {
+// The descriptor of an enum. Each variant has a struct descriptor. The enum's
+// members are, for each variant with members, its descriptor, used to make its
+// values; and for each unit variant, its one value.
+class ArkEnumDescriptor extends ArkStructDescriptor {
   public variantDescriptors = new Map<string, ArkStructDescriptor>()
 
   constructor(
     name: string,
-    // For each variant, the names of its members, and the closures that
-    // compute its members' defaults; or, for a unit variant, undefined.
-    variants: [string, string[] | undefined, Map<string, ArkVal>][],
+    // For each variant, the names of its members; or, for a unit variant,
+    // undefined.
+    variants: [string, string[] | undefined][],
   ) {
     super(name, [])
-    for (const [variantName, memberNames, defaults] of variants) {
-      const descriptor = new ArkStructDescriptor(`${name}.${variantName}`, memberNames ?? [], defaults)
-      descriptor.methods = this.methods
+    for (const [variantName, memberNames] of variants) {
+      const descriptor = new ArkStructDescriptor(`${name}.${variantName}`, memberNames ?? [])
       this.variantDescriptors.set(variantName, descriptor)
       this.members.set(
         variantName,
@@ -471,29 +335,6 @@ export class ArkStruct extends ArkStructBase {
     this.members = members
     this.type = type
   }
-
-  getMethod(prop: string): ArkCallable | undefined {
-    return this.descriptor.methods.get(prop) ?? super.getMethod(prop)
-  }
-}
-
-// The run-time descriptor of a built-in type, to which impls refer.
-class ArkBuiltinDescriptor extends ArkStructDescriptor {
-  constructor(name: string, public valueClass: object) {
-    super(name, [])
-  }
-}
-
-// What identifies the type of a value, or the type that a descriptor
-// describes. The variants of an enum share its methods.
-function typeKey(val: ArkVal): object {
-  if (val instanceof ArkBuiltinDescriptor) {
-    return val.valueClass
-  }
-  if (val instanceof ArkStructDescriptor) {
-    return val.methods
-  }
-  return val instanceof ArkStruct ? val.descriptor.methods : val.constructor
 }
 
 // Run-time checks, needed in relaxed mode, where the type checker cannot
@@ -504,90 +345,29 @@ function checkIsObject(val: ArkVal): asserts val is ArkAbstractStructBase {
   }
 }
 
-export function checkCallable(val: ArkVal): ArkCallable {
-  if (!(val instanceof ArkCallable)) {
-    throw new ArkNativeError('Invalid call')
+export function getMethod(obj: ArkVal, prop: string): ArkCallable {
+  checkIsObject(obj)
+  const method = obj.getMethod(prop)
+  if (method === undefined) {
+    throw new ArkNativeError('Invalid method')
+  }
+  return method
+}
+
+export function getProperty(obj: ArkVal, prop: string): ArkVal {
+  checkIsObject(obj)
+  const val = obj.get(prop)
+  if (val === ArkUndefined()) {
+    throw new ArkNativeError('Invalid property')
   }
   return val
 }
 
-// The methods that a program's impls give to values. Those of built-in types
-// are kept here, not in the types, as they belong only to the program.
-export class ProgramImpls {
-  private methods = new Map<object, Map<string, ArkCallable>>()
-
-  // While not undefined, the methods and members that descriptors had before
-  // methods were added to them.
-  private saved: Map<ArkStructDescriptor, {methods: Map<string, ArkCallable>, members: Map<string, ArkVal>}> | undefined
-
-  addMethods(descriptor: ArkStructDescriptor, methods: Map<string, ArkVal>) {
-    if ([...builtinDescriptors.values()].includes(descriptor)) {
-      const key = typeKey(descriptor)
-      this.methods.set(key, new Map([...this.methods.get(key) ?? [], ...methods as Map<string, ArkCallable>]))
-    } else {
-      if (this.saved !== undefined && !this.saved.has(descriptor)) {
-        this.saved.set(descriptor, {methods: new Map(descriptor.methods), members: new Map(descriptor.members)})
-      }
-      descriptor.addMethods(methods)
-    }
-  }
-
-  // Start recording changes; the function returned undoes them.
-  checkpoint(): () => void {
-    const builtinMethods = new Map(this.methods)
-    const saved: typeof this.saved = new Map()
-    this.saved = saved
-    return () => {
-      this.methods = builtinMethods
-      for (const [descriptor, {methods, members}] of saved) {
-        // An enum's methods are shared with its variants.
-        descriptor.methods.clear()
-        methods.forEach((method, name) => descriptor.methods.set(name, method))
-        descriptor.members = members
-      }
-    }
-  }
-
-  getMethod(obj: ArkVal, prop: string): ArkCallable {
-    checkIsObject(obj)
-    const method = (this.methods.size > 0 ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
-      ?? obj.getMethod(prop)
-    if (method === undefined) {
-      throw new ArkNativeError('Invalid method')
-    }
-    return method
-  }
-
-  // Get a member of a value. The associated functions of a built-in type
-  // belong to the program.
-  getProperty(obj: ArkVal, prop: string): ArkVal {
-    checkIsObject(obj)
-    const val = (obj instanceof ArkStructDescriptor ? this.methods.get(typeKey(obj))?.get(prop) : undefined)
-      ?? obj.get(prop)
-    if (val === ArkUndefined()) {
-      throw new ArkNativeError('Invalid property')
-    }
-    return val
-  }
-
-  // Set a member of a value, which must already have it.
-  setProperty(obj: ArkVal, prop: string, val: ArkVal): ArkVal {
-    checkIsObject(obj)
-    if (obj.get(prop) === ArkUndefined()) {
-      throw new ArkNativeError('Invalid property')
-    }
-    return obj.set(prop, val)
-  }
-
-  // Whether `obj.equals(other)` should be called to compare two values. An
-  // `equals` from an impl of Eq can only compare values of its type; a value
-  // of another type, such as `void', is not equal.
-  mayEqual(obj: ArkVal, other: ArkVal): boolean {
-    const key = typeKey(obj)
-    const isUserDefined = this.methods.get(key)?.has('equals')
-      || (obj instanceof ArkStruct && obj.descriptor.methods.has('equals'))
-    return !isUserDefined || typeKey(other) === key
-  }
+// Set a member of a value, which must already have it. Of the host's values, only
+// JavaScript objects have members that a program can name.
+export function setProperty(obj: ArkVal, prop: string, val: ArkVal) {
+  getProperty(obj, prop);
+  (obj as NativeStruct).set(prop, val)
 }
 
 export class NativeStruct extends ArkAbstractStructBase {
@@ -606,7 +386,6 @@ export class NativeStruct extends ArkAbstractStructBase {
 
   set(prop: string, val: ArkVal) {
     (this.obj as {[key: string]: unknown})[prop] = toJs(val)
-    return val
   }
 }
 
@@ -627,51 +406,12 @@ ArkListTraitType.methods = new Map([
 ArkListTraitType.superTraits = new Set([ArkStructTraitType])
 
 export class ArkList extends ArkStructBase {
-  static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
-
-  static {
-    ArkList.addMethods([
-      ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkList) => ArkNumber(thisVal.list.length))],
-      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkAnyType, (thisVal: ArkList, index: ArkNumberVal) => element(thisVal.list, index))],
-      ['set', new NativeFn(
-        [new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ArkAnyType)],
-        ArkListTraitType,
-        (thisVal: ArkList, index: ArkNumberVal, val: ArkVal) => {
-          // Setting the element after the last extends the list.
-          checkIndex(index, thisVal.list.length + 1, 'set')
-          thisVal.list[index.val] = val
-          return thisVal
-        },
-      )],
-      ['push', new NativeFn([new ArkTypedId('item', ArkAnyType)], ArkListTraitType, (thisVal: ArkList, item: ArkVal) => {
-        thisVal.list.push(item)
-        return thisVal
-      })],
-      ['pop', new NativeFn([], ArkAnyType, (thisVal: ArkList) => toOption(thisVal.list.pop()))],
-      ['slice', new NativeFn([new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkListTraitType, (thisVal: ArkList, from: ArkNumberVal, to: ArkNumberVal) => new ArkList(
-        // FIXME: type of from and to is Maybe<Num>
-        thisVal.list.slice(
-          from instanceof ArkNumberVal ? from.val : 0,
-          to instanceof ArkNumberVal ? to.val : undefined,
-        ),
-      ))],
-      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkList) => stepsOf(thisVal.list))],
-      ['sorted', new NativeFn([], ArkListTraitType, (thisVal: ArkList) => new ArkList(thisVal.list.map(toJs).toSorted().map((v) => fromJs(v))))],
-      // FIXME: This should only work for List<Str>
-      ['join', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType, (thisVal: ArkList, sep: ArkStringVal) => ArkString(thisVal.list.map(toJs).join(sep.val)))],
-    ])
-  }
-
   constructor(public list: ArkVal[]) {
     super()
     this.type = ArkListTraitType
   }
 }
 
-// Avoid a forward reference to ArkList
-ArkStringVal.addMethods([
-  ['split', new NativeFn([new ArkTypedId('sep', ArkStringTraitType)], ArkListTraitType, (thisVal: ArkStringVal, sep: ArkStringVal) => new ArkList(thisVal.val.split(sep.val).map((s) => ArkString(s))))],
-])
 ArkStringTraitType.methods.set('split', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType]))))
 
 // The type parameters of Map: the types of its keys and values.
@@ -690,30 +430,6 @@ ArkMapTraitType.methods = new Map([
 ArkMapTraitType.superTraits = new Set([ArkStructTraitType])
 
 export class ArkMap extends ArkStructBase {
-  static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
-
-  static {
-    ArkMap.addMethods([
-      ['get', new NativeFn([new ArkTypedId('index', ArkAnyType)], ArkAnyType, (thisVal: ArkMap, index: ArkVal) => toOption(thisVal.map.get(index)))],
-      ['set', new NativeFn(
-        [new ArkTypedId('index', ArkAnyType), new ArkTypedId('val', ArkAnyType)],
-        ArkMapTraitType,
-        (thisVal: ArkMap, index: ArkVal, val: ArkVal) => {
-          thisVal.map.set(index, val)
-          return thisVal
-        },
-      )],
-      ['delete', new NativeFn([new ArkTypedId('index', ArkAnyType)], ArkMapTraitType, (thisVal: ArkMap, index: ArkVal) => {
-        thisVal.map.delete(index)
-        return thisVal
-      })],
-      ['has', new NativeFn([new ArkTypedId('index', ArkAnyType)], ArkBooleanTraitType, (thisVal: ArkMap, index: ArkVal) => ArkBoolean(thisVal.map.has(index)))],
-      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.entries()].map(([k, v]) => new ArkList([k, v]))))],
-      ['keys', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.keys()]))],
-      ['values', new NativeFn([], ArkAnyType, (thisVal: ArkMap) => stepsOf([...thisVal.map.values()]))],
-    ])
-  }
-
   constructor(public map: Map<ArkVal, ArkVal>) {
     super()
     this.type = ArkMapTraitType
@@ -737,21 +453,9 @@ function makeEnum(
     }
   }
   const descriptor = new ArkEnumDescriptor(name, variants.map(
-    ([variantName, members]) => [variantName, members?.map(([m]) => m), new Map<string, ArkVal>()],
+    ([variantName, members]) => [variantName, members?.map(([m]) => m)],
   ))
   return [enumType, descriptor]
-}
-
-// Add methods to a built-in enum.
-function addEnumMethods(
-  enumType: ArkEnumType,
-  descriptor: ArkEnumDescriptor,
-  methods: [string, ArkFnType, (...args: ArkVal[]) => ArkVal][],
-) {
-  for (const [name, fnType, body] of methods) {
-    enumType.methods.set(name, new ArkMethodType(fnType))
-    descriptor.methods.set(name, new NativeFn(fnType.params!.slice(1), fnType.returnType, body))
-  }
 }
 
 // Option<T>: a value that may be missing.
@@ -760,10 +464,10 @@ const [ArkOptionType, ArkOptionDescriptor] = makeEnum('Option', [OptionValueType
   ['Some', [['value', OptionValueType]]],
   ['None', undefined],
 ])
-addEnumMethods(ArkOptionType, ArkOptionDescriptor, [
-  ['isSome', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.Some'))],
-  ['isNone', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Option.None'))],
-  ['unwrapOr', new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Option.Some') ? (self as ArkStruct).get('value') : d)],
+ArkOptionType.methods = new Map([
+  ['isSome', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
+  ['isNone', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
+  ['unwrapOr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', OptionValueType)], OptionValueType))],
 ])
 
 // The type Option<T>.
@@ -791,10 +495,10 @@ const [ArkResultType, ArkResultDescriptor] = makeEnum('Result', [ResultValueType
   ['Ok', [['value', ResultValueType]]],
   ['Err', [['error', ResultErrorType]]],
 ])
-addEnumMethods(ArkResultType, ArkResultDescriptor, [
-  ['isOk', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Ok'))],
-  ['isErr', new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType), (self) => ArkBoolean(ArkEnumDescriptor.isVariant(self, 'Result.Err'))],
-  ['unwrapOr', new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', ResultValueType)], ResultValueType), (self, d) => (ArkEnumDescriptor.isVariant(self, 'Result.Ok') ? (self as ArkStruct).get('value') : d)],
+ArkResultType.methods = new Map([
+  ['isOk', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
+  ['isErr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBooleanTraitType))],
+  ['unwrapOr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('default', ResultValueType)], ResultValueType))],
 ])
 
 // Step<T, R>: the result of running a generator until it yields or ends.
@@ -820,47 +524,14 @@ function genType(sendType: ArkType, yieldType: ArkType): ArkFnType {
 
 ArkStepType.variants.get('Yielded')!.members.get('next')!.type = genType(StepSendType, StepYieldType)
 
-// The value Step.Done.
-export function ArkDone(): ArkVal {
-  return ArkStepDescriptor.members.get('Done')!
-}
-
-// The value Step.Yielded {value; next}.
-export function ArkYielded(value: ArkVal, next: ArkCallable): ArkVal {
-  return new ArkStruct(
-    ArkStepDescriptor.variantDescriptors.get('Yielded')!,
-    new Map([['value', value], ['next', next]]),
-  )
-}
-
 // The steps of an iterator over a list of values, from index `i`. The
 // iterator is immutable, so any step can be resumed again.
 function stepsOf(items: ArkVal[], i = 0): ArkVal {
   if (i >= items.length) {
-    return ArkDone()
+    return ArkStepDescriptor.members.get('Done')!
   }
-  return ArkYielded(items[i], new NativeFn([new ArkTypedId('x', ArkVoidTraitType)], ArkAnyType, () => stepsOf(items, i + 1)))
-}
-
-// The state of a compiled generator, and the function that runs it: see
-// flatToJs.
-type GenState = {pc: number, m: Record<string, ArkVal>, l: ArkVal[]}
-type GenStep = (s: GenState, x: ArkVal) => Operation<[ArkVal] | undefined>
-
-// Run a copy of a generator's state, and give the resulting Step.
-export function* genRun(step: GenStep, state: GenState, x: ArkVal): Operation<ArkVal> {
-  const s = {pc: state.pc, m: {...state.m}, l: [...state.l]}
-  const result = yield* step(s, x)
-  if (result === undefined) {
-    return ArkDone()
-  }
-  return ArkYielded(result[0], new NativeFn(
-    [new ArkTypedId('x', ArkAnyType)],
-    ArkAnyType,
-    function* resume(y?: ArkVal) {
-      return yield* genRun(step, s, y ?? ArkVoid())
-    },
-  ))
+  const next = new NativeFn([new ArkTypedId('x', ArkVoidTraitType)], ArkAnyType, () => stepsOf(items, i + 1))
+  return new ArkStruct(ArkStepDescriptor.variantDescriptors.get('Yielded')!, new Map([['value', items[i]], ['next', next]]))
 }
 
 // The type of an `iter`-like method, returning Step<Void, R>.
@@ -886,47 +557,10 @@ ArkBytesTraitType.methods = new Map([
   ['iter', iterMethodType(ArkNumberTraitType)],
 ])
 
-function sameBytes(left: ArkBytes, right: ArkVal): boolean {
-  return right instanceof ArkBytes
-    && left.val.length === right.val.length
-    && left.val.every((byte, i) => byte === right.val[i])
-}
-
 export class ArkBytes extends ArkConcreteVal<Uint8Array> {
   type = ArkBytesTraitType
-
-  static methods: Map<string, ArkCallable> = new Map([...ArkConcreteVal.methods])
-
-  static {
-    ArkBytes.addMethods([
-      ['equals', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBooleanTraitType, (thisVal: ArkBytes, right: ArkVal) => ArkBoolean(sameBytes(thisVal, right)))],
-      ['notEquals', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBooleanTraitType, (thisVal: ArkBytes, right: ArkVal) => ArkBoolean(!sameBytes(thisVal, right)))],
-      ['add', new NativeFn([new ArkTypedId('right', ArkBytesTraitType)], ArkBytesTraitType, (thisVal: ArkBytes, right: ArkBytes) => {
-        const sum = new Uint8Array(thisVal.val.length + right.val.length)
-        sum.set(thisVal.val)
-        sum.set(right.val, thisVal.val.length)
-        return new ArkBytes(sum)
-      })],
-      ['len', new NativeFn([], ArkNumberTraitType, (thisVal: ArkBytes) => ArkNumber(thisVal.val.length))],
-      ['get', new NativeFn([new ArkTypedId('index', ArkNumberTraitType)], ArkNumberTraitType, (thisVal: ArkBytes, index: ArkNumberVal) => ArkNumber(element(thisVal.val, index)))],
-      ['slice', new NativeFn(
-        [new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)],
-        ArkBytesTraitType,
-        (thisVal: ArkBytes, from: ArkNumberVal, to: ArkNumberVal) => new ArkBytes(thisVal.val.slice(from.val, to.val)),
-      )],
-      ['toStr', new NativeFn([], optionType(ArkStringTraitType), (thisVal: ArkBytes) => {
-        const str = decodeUtf8(thisVal.val)
-        return toOption(str === undefined ? undefined : ArkString(str))
-      })],
-      ['iter', new NativeFn([], ArkAnyType, (thisVal: ArkBytes) => stepsOf(Array.from(thisVal.val, (byte) => ArkNumber(byte))))],
-    ])
-  }
 }
 
-// Avoid a forward reference to ArkBytes
-ArkStringVal.addMethods([
-  ['toBytes', new NativeFn([], ArkBytesTraitType, (thisVal: ArkStringVal) => new ArkBytes(new TextEncoder().encode(thisVal.val)))],
-])
 ArkStringTraitType.methods.set('toBytes', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkBytesTraitType)))
 
 export function isByte(val: unknown): val is number {
@@ -1027,11 +661,10 @@ function dirMapToArk(value: Map<string, ValueTree>): ArkMap {
 }
 
 export class ArkDir extends ArkStructBase {
-  static methods: Map<string, ArkCallable> = new Map([...ArkStructBase.methods])
-
   static {
     const keys = new NativeFn([], ArkAnyType, (thisVal: ArkDir) => stepsOf([...thisVal.dir.keys()].map((k) => ArkString(k))))
-    ArkDir.addMethods([
+    ArkDir.methods = new Map<string, ArkCallable>([
+      ...ArkStructBase.methods,
       ['get', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkAnyType), (thisVal: ArkDir, name: ArkStringVal) => {
         const contents = thisVal.dir.getFile(name.val)
         return toOption(contents === undefined ? undefined : contentsToArk(contents))
@@ -1065,36 +698,6 @@ export class ArkDir extends ArkStructBase {
   }
 }
 
-export class ArkRef {
-  constructor(public val: ArkVal = ArkVoid()) {}
-
-  get(): ArkVal {
-    return this.val
-  }
-
-  set(val: ArkVal): ArkVal {
-    this.val = val
-    return val
-  }
-}
-
-// A reference to a variable of a program compiled to JavaScript, for use in
-// interactive mode.
-export class ArkJsRef extends ArkRef {
-  constructor(private readonly getter: () => ArkVal, private readonly setter: (val: ArkVal) => void) {
-    super()
-  }
-
-  get(): ArkVal {
-    return this.getter()
-  }
-
-  set(val: ArkVal): ArkVal {
-    this.setter(val)
-    return val
-  }
-}
-
 // Write a string to standard output without a trailing newline. Where
 // there is no process.stdout (e.g. in a web browser), buffer output and
 // send complete lines to console.log.
@@ -1122,14 +725,14 @@ export function argvList(args: string[]): ArkList {
 
 // The descriptors of the built-in types that may have impls.
 export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
-  [ArkVoidTraitType, new ArkBuiltinDescriptor('Void', ArkVoidVal)],
-  [ArkBooleanTraitType, new ArkBuiltinDescriptor('Bool', ArkBooleanVal)],
-  [ArkNumberTraitType, new ArkBuiltinDescriptor('Num', ArkNumberVal)],
-  [ArkStringTraitType, new ArkBuiltinDescriptor('Str', ArkStringVal)],
-  [ArkBytesTraitType, new ArkBuiltinDescriptor('Bytes', ArkBytes)],
-  [ArkListTraitType, new ArkBuiltinDescriptor('List', ArkList)],
-  [ArkMapTraitType, new ArkBuiltinDescriptor('Map', ArkMap)],
-  [ArkDirTraitType, new ArkBuiltinDescriptor('Dir', ArkDir)],
+  [ArkVoidTraitType, new ArkStructDescriptor('Void', [])],
+  [ArkBooleanTraitType, new ArkStructDescriptor('Bool', [])],
+  [ArkNumberTraitType, new ArkStructDescriptor('Num', [])],
+  [ArkStringTraitType, new ArkStructDescriptor('Str', [])],
+  [ArkBytesTraitType, new ArkStructDescriptor('Bytes', [])],
+  [ArkListTraitType, new ArkStructDescriptor('List', [])],
+  [ArkMapTraitType, new ArkStructDescriptor('Map', [])],
+  [ArkDirTraitType, new ArkStructDescriptor('Dir', [])],
   [ArkDirValueType, ArkDirValueDescriptor],
   [ArkOptionType, ArkOptionDescriptor],
   [ArkResultType, ArkResultDescriptor],
@@ -1176,9 +779,17 @@ export const globals = new Map<string, ArkVal>([
     (path: ArkStringVal) => new ArkDir(new FsMap(path.val)),
   )],
   // FIXME: type
-  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, function* gen(ms) {
-    yield* sleep((ms as ArkNumberVal).val)
-    return ArkVoid()
+  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, async (signal, ms) => {
+    const {promise, resolve} = Promise.withResolvers<ArkVal>()
+    const stop = () => {
+      clearTimeout(timer)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve(ArkVoid())
+    }, (ms as ArkNumberVal).val)
+    signal.addEventListener('abort', stop)
+    return promise
   })],
 
   // Convert a JavaScript value that may be null or undefined to an Option,
@@ -1210,19 +821,13 @@ export const globals = new Map<string, ArkVal>([
 
   // JavaScript bindings—imported libraries (with "use").
   ['jslib', new ArkStruct(ArkAnonymousStruct, new Map([[
-    'use', new NativeAsyncFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, async (arg: ArkStringVal) => {
+    'use', new JsFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, async (arg: ArkStringVal) => {
       const importPath = arg.val
       const module: unknown = await import(importPath)
       return fromJs(module)
     }),
   ]]), ArkAnyType)],
 ])
-
-// Clone interpreter globals
-export const jsGlobals = new ArkStruct(ArkAnonymousStruct, new Map(), ArkAnyType)
-for (const [k, v] of globals.entries()) {
-  jsGlobals.set(k, v)
-}
 
 // FFI
 class ArkFromJsError extends Error {}
@@ -1255,7 +860,7 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
       const result: unknown = fn(...args.map(toJs))
       return isThenable(result) ? Promise.resolve(result).then((val) => fromJs(val)) : fromJs(result)
     }
-    return new NativeAsyncFn(undefined, ArkAnyType, asMethod ? (_this, ...args) => callFn(...args) : callFn)
+    return new JsFn(undefined, ArkAnyType, asMethod ? (_this, ...args) => callFn(...args) : callFn)
   }
   if (x instanceof Uint8Array) {
     return new ArkBytes(Uint8Array.from(x))
@@ -1299,23 +904,8 @@ export function toJs(val: ArkVal): unknown {
     return jsMap
   } else if (val instanceof ArkList) {
     return val.list.map(toJs)
-  } else if (val instanceof ArkClosure) {
-    return async (...args: unknown[]) => {
-      const locals = args.map((arg) => new ArkRef(fromJs(arg)))
-      return val.call(locals)
-    }
-  } else if (val instanceof ArkContinuation) {
-    return async (x?: unknown) => {
-      const yieldInst = val.state.inst!
-      const state = val.state.resumeFrom()
-      state.frame.memory.set(yieldInst.id, fromJs(x))
-      state.inst = yieldInst.next
-      return toJs(await state.run())
-    }
-  } else if (val instanceof NativeFn || val instanceof NativeAsyncFn) {
-    return async (...args: unknown[]) => toJs(
-      await run(() => val.body(...args.map((arg) => fromJs(arg)))),
-    )
+  } else if (val instanceof NativeFn) {
+    return async (...args: unknown[]) => toJs(await val.body(...args.map((arg) => fromJs(arg))))
   }
   return val
 }
@@ -1346,8 +936,3 @@ export const globalTypeNames = new Map<string, ArkType | ArkTypeAlias>([
   ...globalTypes,
   ['Gen', new ArkTypeAlias('Gen', [StepSendType, StepYieldType], () => genType(StepSendType, StepYieldType))],
 ])
-
-// Re-export types from type.js for standalone scripts, which import only
-// from this module.
-// ts-unused-exports:disable-next-line
-export {ArkUnknownType, ArkAnyType} from './type.js'

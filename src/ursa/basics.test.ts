@@ -9,8 +9,8 @@ import {
 } from '../ark/util.js'
 import {ArkCompilerError} from '../ark/error.js'
 import {compile} from './compiler.js'
-import {expToInsts} from '../ark/flatten.js'
-import {ArkState} from '../ark/interpreter.js'
+import {arkToWasm} from '../ark/wasm/compiler.js'
+import {runWasm} from '../ark/wasm/run.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
@@ -2065,8 +2065,7 @@ testRelaxedGroup('Match in relaxed mode', [
 
 test('A value that no arm matches is a run-time error in relaxed mode', async (t) => {
   const exp = compile(`${shape}let f = fn(s: Shape) { match s { Empty => 0 } }; f(Shape.Circle {radius = 1})`, undefined, undefined, {relaxed: true})
-  const flat = expToInsts(exp)
-  await t.throwsAsync(new ArkState(flat.first).run(), {message: /No arm of `match' matches the value/})
+  await t.throwsAsync(runWasm(arkToWasm(exp)), {message: /No arm of `match' matches the value/})
 })
 
 testCompileError('Variant member type error', 'enum Shape { Circle { radius: Num }; Rect { width: Num; height: Num = 1 }; Empty }; Shape.Circle {radius = "x"}', `\
@@ -2697,7 +2696,7 @@ Foo is not an enum`)
 
 test('A step of a generator can be resumed more than once', async (t) => {
   const exp = compile('let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => g(); Yielded { next } => { next(); next() } }')
-  const step = await new ArkState(expToInsts(exp).first).run() as ArkStruct
+  const step = await runWasm(arkToWasm(exp)) as ArkStruct
   t.is((step.get('value') as ArkNumberVal).val, 2)
 })
 

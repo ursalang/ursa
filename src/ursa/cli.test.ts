@@ -252,41 +252,39 @@ test('REPL: JSON syntax', replTest, [
   ['"c"', '7'],
 ], ['--syntax=json', 'interact'])
 
-for (const target of ['ark', 'js', 'wasm']) {
-  test(`Types declared in a script are kept, with target ${target}`, async (t) => {
-    const {name} = tmp.fileSync({postfix: '.ursa'})
-    t.teardown(() => fs.removeSync(name))
-    fs.writeFileSync(name, 'struct Q { a: Num }\nlet q = Q {a = 4}\nlet f = fn(x: Q): Num {x.a}\n')
-    const {stdout, stderr} = await run([`--target=${target}`, 'run', '-i', name], {input: 'f(q)\nQ {a = 7}.a\nq.a + "a"\n'})
-    t.is(stdout, `Welcome to Ursa ${version}.\n> 4\n> 7\n> > `)
-    t.regex(stderr as string, /Expecting Num found Str/)
-  })
+test('Types declared in a script are kept', async (t) => {
+  const {name} = tmp.fileSync({postfix: '.ursa'})
+  t.teardown(() => fs.removeSync(name))
+  fs.writeFileSync(name, 'struct Q { a: Num }\nlet q = Q {a = 4}\nlet f = fn(x: Q): Num {x.a}\n')
+  const {stdout, stderr} = await run(['run', '-i', name], {input: 'f(q)\nQ {a = 7}.a\nq.a + "a"\n'})
+  t.is(stdout, `Welcome to Ursa ${version}.\n> 4\n> 7\n> > `)
+  t.regex(stderr as string, /Expecting Num found Str/)
+})
 
-  test(`Variables and impls of a script are shared, with target ${target}`, async (t) => {
-    const {name} = tmp.fileSync({postfix: '.ursa'})
-    t.teardown(() => fs.removeSync(name))
-    fs.writeFileSync(name, [
-      'trait Show { show: fn(self): Str }',
-      'impl Show for Num { show: fn(self): Str {"n"} }',
-      'var v = 1',
-      'let get = fn(): Num {v} and let inc = fn(): Num {v := v + 1}',
-    ].join('\n'))
-    const input = [
-      '3.show()',
-      'v := 5',
-      'get()',
-      'inc()',
-      'v',
-      'let double = fn(): Num {v := v * 2; get()}',
-      'double()',
-      'impl Show for Num { show: fn(self): Str {"m"} }',
-      '',
-    ].join('\n')
-    const {stdout, stderr} = await run([`--target=${target}`, 'run', '-i', name], {input})
-    t.is(stdout, `Welcome to Ursa ${version}.\n> 'n'\n> 5\n> 5\n> 6\n> 6\n> > 12\n> > `)
-    t.regex(stderr as string, /Type Num already implements Show/)
-  })
-}
+test('Variables and impls of a script are shared', async (t) => {
+  const {name} = tmp.fileSync({postfix: '.ursa'})
+  t.teardown(() => fs.removeSync(name))
+  fs.writeFileSync(name, [
+    'trait Show { show: fn(self): Str }',
+    'impl Show for Num { show: fn(self): Str {"n"} }',
+    'var v = 1',
+    'let get = fn(): Num {v} and let inc = fn(): Num {v := v + 1}',
+  ].join('\n'))
+  const input = [
+    '3.show()',
+    'v := 5',
+    'get()',
+    'inc()',
+    'v',
+    'let double = fn(): Num {v := v * 2; get()}',
+    'double()',
+    'impl Show for Num { show: fn(self): Str {"m"} }',
+    '',
+  ].join('\n')
+  const {stdout, stderr} = await run(['run', '-i', name], {input})
+  t.is(stdout, `Welcome to Ursa ${version}.\n> 'n'\n> 5\n> 5\n> 6\n> 6\n> > 12\n> > `)
+  t.regex(stderr as string, /Type Num already implements Show/)
+})
 
 test('REPL: A line that is interrupted declares nothing', async (t) => {
   const proc = run(['interact'], {input: 'let x = 1\nlet y = 2; print("start"); loop {}\nx\ny\nlet z = 3; z\n'})
@@ -513,11 +511,6 @@ test('Compile to Ark JSON on standard output, and run the result', async (t) => 
   t.is(stdout, fs.readFileSync('test/print.stdout', {encoding: 'utf-8'}))
 })
 
-test('Compile to JavaScript', async (t) => {
-  const {stdout} = await run(['--target=js', 'compile', '--output=-', 'test/print.ursa'], {})
-  t.regex(stdout as string, /ArkString\('Hello, world!'\)/)
-})
-
 test('fmt command', async (t) => {
   const file = 'test/fac-fn-let.ursa'
   const source = fs.readFileSync(file, {encoding: 'utf-8'})
@@ -533,13 +526,11 @@ test('interact command', async (t) => {
 })
 
 test('Output of structs and enum variants', async (t) => {
-  for (const target of ['ark', 'js', 'wasm']) {
-    const {stdout} = await run(
-      [`--target=${target}`, 'eval', '--output=-', 'struct P { x: Num; y: Str }; [Option.Some {value = P {x = 1; y = "a"}}, None]'],
-      {},
-    )
-    t.deepEqual(JSON.parse(stdout as string), ['list', {value: {x: 1, y: ['str', 'a']}}, {}])
-  }
+  const {stdout} = await run(
+    ['eval', '--output=-', 'struct P { x: Num; y: Str }; [Option.Some {value = P {x = 1; y = "a"}}, None]'],
+    {},
+  )
+  t.deepEqual(JSON.parse(stdout as string), ['list', {value: {x: 1, y: ['str', 'a']}}, {}])
 })
 
 test('Formatting waits for a lock, but removes a stale one', async (t) => {
@@ -565,15 +556,14 @@ test('Formatting waits for a lock, but removes a stale one', async (t) => {
 })
 
 test('Global options given as separate arguments, and no command', async (t) => {
-  const {stdout} = await run(['--target', 'js', 'test/print.ursa'], {})
+  const {stdout} = await run(['--target', 'wasm', 'test/print.ursa'], {})
   t.is(stdout, fs.readFileSync('test/print.stdout', {encoding: 'utf-8'}))
 })
 
 test('Debugging output', async (t) => {
   const env = {DEBUG: '1'}
-  const {stdout} = await run(['--target=js', 'eval', '3'], {env})
+  const {stdout} = await run(['eval', '3'], {env})
   t.regex(stdout as string, /^Compiled Ark\nArkLiteral/)
-  t.regex(stdout as string, /ArkNumber\(3\)/)
   const {stderr} = await run(['eval', 'x'], {env, reject: false})
   t.regex(stderr as string, /Undefined symbol x\n +at /)
   const {stderr: replStderr, exitCode} = await run([], {env, input: 'x\n1\n', reject: false})
@@ -628,13 +618,9 @@ test('Run-time error in a function of an Ark JSON program', async (t) => {
 })
 
 test('Run-time error in Ark JSON compiled from Ursa', async (t) => {
-  // The JavaScript target cannot show the source, as it is not in a file.
-  for (const target of ['ark', 'wasm']) {
-    const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/bad-index.ursa'], {})
-    const {stderr} = await run(['--syntax=json', `--target=${target}`, 'run', '-'], {input: json as string, reject: false})
-    const expected = fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})
-    t.is((stderr as string).replaceAll(/~+$/gm, ''), `run.js: ${expected}`.replaceAll(/~+$/gm, ''), target)
-  }
+  const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/bad-index.ursa'], {})
+  const {stderr} = await run(['--syntax=json', 'run', '-'], {input: json as string, reject: false})
+  t.is(stderr, `run.js: ${fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})}`)
 })
 
 test('REPL: Interrupt a line and carry on', async (t) => {

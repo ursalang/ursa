@@ -82,8 +82,7 @@ npm run coverage
 
 Mark code that the tests cannot reach, such as internal errors, with `c8 ignore`.
 
-To compare the speed of the interpreter, JavaScript and WebAssembly on the
-programs in `test/bench`:
+To measure the speed of the programs in `test/bench`:
 
 ```sh
 npm run bench

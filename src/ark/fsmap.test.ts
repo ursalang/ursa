@@ -1,7 +1,6 @@
 import fs from 'fs'
 import path from 'path'
 import test from 'ava'
-import {run} from 'effection'
 import tmp from 'tmp'
 
 import {dirTest} from '../testutil.js'
@@ -179,9 +178,9 @@ test('Binding a missing directory or a file is an error', (t) => {
 })
 
 // Call a method of a Dir, as Ursa code would.
-async function callDirMethod(dir: ArkDir, name: string, ...args: ArkVal[]): Promise<ArkVal> {
+function callDirMethod(dir: ArkDir, name: string, ...args: ArkVal[]): ArkVal {
   const method = dir.getMethod(name) as NativeFn<ArkVal[]>
-  return run(() => method.body(dir, ...args))
+  return method.body(dir, ...args) as ArkVal
 }
 
 function arkMap(entries: [ArkVal, ArkVal][]) {
@@ -212,20 +211,20 @@ function dirValueToJs(val: unknown): unknown {
   return obj.contents ?? dirValueToJs(obj.entries)
 }
 
-test('Dir.set stores nested DirValues, and Dir.toMap reads them back', async (t) => {
+test('Dir.set stores nested DirValues, and Dir.toMap reads them back', (t) => {
   const tmpDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tmpDir.removeCallback)
   const dir = new ArkDir(new FsMap(tmpDir.name))
-  await callDirMethod(dir, 'set', ArkString('foo'), subdir([
+  callDirMethod(dir, 'set', ArkString('foo'), subdir([
     [ArkString('a'), file('abc')],
     [ArkString('b'), subdir([[ArkString('c'), file('xyz')]])],
   ]))
-  await callDirMethod(dir, 'set', ArkString('hello'), file('Hello'))
+  callDirMethod(dir, 'set', ArkString('hello'), file('Hello'))
   t.deepEqual(new FsMap(tmpDir.name).toStruct(), new Map<string, ValueTree>([
     ['foo', new Map<string, ValueTree>([['a', 'abc'], ['b', new Map([['c', 'xyz']])]])],
     ['hello', 'Hello'],
   ]))
-  const map = await callDirMethod(dir, 'toMap')
+  const map = callDirMethod(dir, 'toMap')
   t.true(map instanceof ArkMap)
   t.deepEqual(dirValueToJs(toJs(map)), new Map<unknown, unknown>([
     ['foo', new Map<unknown, unknown>([['a', 'abc'], ['b', new Map([['c', 'xyz']])]])],
@@ -233,7 +232,7 @@ test('Dir.set stores nested DirValues, and Dir.toMap reads them back', async (t)
   ]))
 })
 
-test('Dir.set of a DirValue with an invalid name or value is an error', async (t) => {
+test('Dir.set of a DirValue with an invalid name or value is an error', (t) => {
   const tmpDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tmpDir.removeCallback)
   const dir = new ArkDir(new FsMap(tmpDir.name))
@@ -250,7 +249,7 @@ test('Dir.set of a DirValue with an invalid name or value is an error', async (t
     ArkNumber(1),
   ]
   for (const value of invalidValues) {
-    await t.throwsAsync(callDirMethod(dir, 'set', ArkString('foo'), value), {instanceOf: FsMapError})
+    t.throws(() => callDirMethod(dir, 'set', ArkString('foo'), value), {instanceOf: FsMapError})
   }
   // Nothing is written if any part of the value is invalid.
   t.deepEqual(fs.readdirSync(tmpDir.name), [])

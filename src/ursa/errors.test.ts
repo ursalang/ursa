@@ -9,7 +9,7 @@ let apply = fn(func: Any): Any { func(4) }
 apply(3)`, `\
 Line 1, col 34:
 > 1 | let apply = fn(func: Any): Any { func(4) }
-                                       ^~~~~~~
+                                       ^~~~
   2 | apply(3)
 
 Invalid call
@@ -92,7 +92,7 @@ BigInt(3)`, `\
 Line 2, col 1:
   1 | use js.BigInt
 > 2 | BigInt(3)
-      ^~~~~~~~~
+      ^~~~~~
 
 Cannot convert JavaScript value 3`)
 

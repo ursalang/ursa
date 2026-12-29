@@ -31,10 +31,7 @@ import {
 import {
   Frame, Environment, Location,
 } from '../ark/compiler-utils.js'
-import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
-import {
-  ArkCompilerError, ArkCompilerErrors, formatTraceback, type TracedCall,
-} from '../ark/error.js'
+import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {type Session} from '../ark/session.js'
 import {
@@ -113,28 +110,6 @@ type ParserIterationNode = IterationNode<ParserOperations>
 type ParserThisNode = ThisNode<{a: ParserArgs}, ParserOperations>
 
 const semantics = grammar.createSemantics<ParserNode, ParserNonterminalNode, ParserIterationNode, ParserThisNode, ParserOperations>()
-
-class UrsaRuntimeError extends Error {
-  constructor(
-    public ark: ArkState,
-    public source: Interval,
-    message: string,
-    options: ErrorOptions = {},
-  ) {
-    super(message, options)
-    const calls: TracedCall[] = []
-    // Exclude top level stack frame from trace-back.
-    for (let state: ArkState = ark; state.outerState !== undefined; state = state.outerState) {
-      calls.push({
-        sourceLoc: state.frame.debug.sourceLoc,
-        fnName: state.outerState.outerState === undefined
-          ? undefined
-          : state.outerState.frame.debug.callerName ?? '(anonymous function)',
-      })
-    }
-    this.message += formatTraceback(calls)
-  }
-}
 
 // Base class for parsing the language, extended directly by classes used
 // only during parsing.
@@ -2337,16 +2312,4 @@ export function compile(
     session.builtinImpls = args.builtinImpls
   }
   return exp
-}
-
-export async function runWithTraceback(ark: ArkState, signal?: AbortSignal): Promise<ArkVal> {
-  try {
-    return await ark.run(signal)
-  } catch (e) {
-    if (e instanceof ArkRuntimeError) {
-      throw new UrsaRuntimeError(e.ark, e.source!, e.message, {cause: e})
-    }
-    /* c8 ignore next 2 -- An internal error. */
-    throw e
-  }
 }

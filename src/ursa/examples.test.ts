@@ -110,7 +110,7 @@ ursaRelaxedTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt']
 
 // Test executable script generation
 test('Executable scripts', async (t) => {
-  for (const target of ['ark', 'js', 'wasm']) {
+  for (const target of ['ark', 'wasm']) {
     const tempExecFile = tmp.fileSync({discardDescriptor: true})
     t.teardown(() => tempExecFile.removeCallback())
     await execa(ursaCommand, [

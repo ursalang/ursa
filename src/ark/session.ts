@@ -4,14 +4,13 @@
 
 import {ArkLet, ArkSequence, type ArkExp} from './code.js'
 import {Environment, type Location} from './compiler-utils.js'
-import {globalTypes, ProgramImpls} from './data.js'
+import {globalTypes} from './data.js'
 import {
   ArkStructType, type ArkType, type ArkTypeAlias, type ArkTypeVar, type BuiltinImpls, type SavedTypeVar, undoTypeVars,
 } from './type.js'
 
 export class Session {
-  // The variables declared so far at the top level. They stay on the
-  // interpreter's stack, in the same order.
+  // The variables declared so far at the top level.
   env = new Environment()
 
   // The types in scope, by name; undefined means just the global types.
@@ -22,9 +21,8 @@ export class Session {
   schemes = new Map<Location, Set<ArkTypeVar>>()
   polymorphic = new Set<ArkTypeVar>()
 
-  // The impls for built-in types, for the compiler, and for the interpreter.
+  // The impls for built-in types.
   builtinImpls: BuiltinImpls = new Map()
-  programImpls = new ProgramImpls()
 
   // The changes made to type variables since the last checkpoint. (The types of
   // some struct members are inferred from their first use.)
@@ -42,7 +40,6 @@ export class Session {
       functions: new Map(ty.functions),
       traits: new Map(ty.traits),
     }))
-    const undoImpls = this.programImpls.checkpoint()
     this.trail = []
     return () => {
       Object.assign(this, {env, types, builtinImpls})
@@ -50,7 +47,6 @@ export class Session {
         Object.assign(ty, saved)
       }
       undoTypeVars(this.trail)
-      undoImpls()
     }
   }
 
