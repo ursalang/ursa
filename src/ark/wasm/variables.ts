@@ -4,12 +4,15 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnd, ArkBreak, ArkCall, ArkEnumDecl, type ArkExp, ArkFn, ArkGlobal, ArkIf, ArkImpl, ArkInvoke, ArkIsVariant,
-  ArkLet, ArkListLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr, ArkProperty, ArkReturn, ArkSequence,
-  ArkSet, ArkStructDecl, ArkStructLiteral, type ArkBoundVar, desugar,
+  ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkEnumDecl, type ArkExp, ArkFn, ArkGlobal, ArkIf, ArkImpl, ArkInvoke, ArkIsVariant,
+  ArkLaunch, ArkLet, ArkListLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr, ArkProperty, ArkReturn, ArkSequence,
+  ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, type ArkBoundVar, desugar,
 } from '../code.js'
 import {builtinDescriptors} from '../data.js'
-import {ArkAnyType, ArkEnumType, type ArkType} from '../type.js'
+import {preludeFns} from '../reader.js'
+import {
+  ArkAnyType, ArkEnumType, ArkInstantiatedType, ArkStructType, type ArkType, prune,
+} from '../type.js'
 
 const builtinDescriptorTypes = new Map([...builtinDescriptors].map(([ty, {name}]) => [`$${name}`, ty]))
 
@@ -17,6 +20,16 @@ const builtinDescriptorTypes = new Map([...builtinDescriptors].map(([ty, {name}]
 export function builtinDescriptorType(exp: ArkGlobal): ArkType | undefined {
   return builtinDescriptorTypes.get(exp.name)
 }
+
+// The type of a generic type's instance, or the enum of a variant.
+export function baseType(ty_: ArkType): ArkType {
+  const ty = prune(ty_)
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  return base instanceof ArkStructType ? base.enumType ?? base : base
+}
+
+// The name given to the top level of a program, and to tasks that it launches.
+export const topLevelName = '(top level)'
 
 // A function, or the top level of a program.
 export class FnInfo {
@@ -26,6 +39,9 @@ export class FnInfo {
 
   // The functions directly inside this one.
   children: FnInfo[] = []
+
+  // The calls in the function.
+  calls: (ArkCall | ArkInvoke)[] = []
 
   // The variables that the function's closure must hold.
   captures = new Set<Variable>()
@@ -38,12 +54,14 @@ export class FnInfo {
   constructor(
     public readonly name: string,
     // Undefined for the top level.
-    public readonly exp?: ArkFn,
+    public readonly exp?: ArkFn | ArkLaunch,
   ) {
-    const params = [
-      ...exp?.params.map((p): [string, ArkType] => [p.name, p.type]) ?? [],
-      ...exp?.hiddenParams.map((name): [string, ArkType] => [name, ArkAnyType]) ?? [],
-    ]
+    const params = exp instanceof ArkFn
+      ? [
+        ...exp.params.map((p): [string, ArkType] => [p.name, p.type]),
+        ...exp.hiddenParams.map((name): [string, ArkType] => [name, ArkAnyType]),
+      ]
+      : []
     this.params = params.map(([paramName, type]) => new Variable(paramName, type, this, false))
   }
 
@@ -51,6 +69,15 @@ export class FnInfo {
   // closure.
   get isStatic(): boolean {
     return this.captures.size === 0
+  }
+
+  // The function's body, and the type of its value.
+  get body(): ArkExp {
+    return this.exp instanceof ArkFn ? this.exp.body : this.exp!.exp
+  }
+
+  get returnType(): ArkType {
+    return this.exp instanceof ArkFn ? this.exp.returnType : desugar(this.exp!.exp).type
   }
 }
 
@@ -93,12 +120,18 @@ type Frame = {
   fn: FnInfo
   locals: Variable[]
   captures: Variable[]
+  // How many expressions have been found so far that suspend the function.
+  suspensions: number
 }
 
 export class ProgramInfo {
-  readonly topLevel = new FnInfo('main')
+  readonly topLevel = new FnInfo(topLevelName)
 
-  private readonly fns = new Map<ArkFn, FnInfo>()
+  private readonly fns = new Map<ArkFn | ArkLaunch, FnInfo>()
+
+  // The expressions that suspend the function they are in, or contain others
+  // that do.
+  private readonly suspending = new Set<ArkExp>()
 
   private readonly boundVars = new Map<ArkBoundVar, Variable>()
 
@@ -117,13 +150,30 @@ export class ProgramInfo {
   // The methods and associated functions given to each type by impls.
   private readonly impls = new Map<ArkType, Map<string, ArkExp[]>>()
 
+  // The functions that may be called as a result of calling each function.
+  private readonly reached = new Map<FnInfo, Set<FnInfo>>()
+
   constructor(program: ArkExp) {
-    this.visit(program, {fn: this.topLevel, locals: [], captures: []}, false)
+    this.visit(program, {
+      fn: this.topLevel, locals: [], captures: [], suspensions: 0,
+    }, false)
     this.findCaptures()
   }
 
-  fn(exp: ArkFn): FnInfo {
+  fn(exp: ArkFn | ArkLaunch): FnInfo {
     return this.fns.get(exp)!
+  }
+
+  // A function in the prelude, if an expression refers to one.
+  private preludeFn(exp: ArkGlobal): FnInfo | undefined {
+    const fnExp = preludeFns.get(exp.name)
+    return fnExp && this.fn(fnExp)
+  }
+
+  // Whether evaluating an expression may suspend the function that it is in.
+  // Only a `yield' does.
+  suspends(exp: ArkExp): boolean {
+    return this.suspending.has(desugar(exp))
   }
 
   boundVar(bv: ArkBoundVar): Variable {
@@ -155,6 +205,9 @@ export class ProgramInfo {
     if (exp instanceof ArkFn) {
       return this.fn(exp)
     }
+    if (exp instanceof ArkGlobal) {
+      return this.preludeFn(exp)
+    }
     if (exp instanceof ArkProperty) {
       const obj = desugar(exp.obj)
       const type = this.describedType(obj)
@@ -164,6 +217,33 @@ export class ProgramInfo {
       return definition === undefined ? undefined : this.calleeOf(definition)
     }
     return undefined
+  }
+
+  // The function that a call calls, if it is always the same one.
+  calleeOfCall(exp: ArkCall | ArkInvoke): FnInfo | undefined {
+    if (exp instanceof ArkCall) {
+      return this.calleeOf(exp.fn)
+    }
+    const definitions = this.methods(baseType(desugar(exp.obj).type), exp.prop)
+    return definitions.length === 1 ? this.calleeOf(definitions[0]) : undefined
+  }
+
+  // Whether calling one function may lead to a call of another.
+  mayCall(caller: FnInfo, callee: FnInfo): boolean {
+    let reached = this.reached.get(caller)
+    if (reached === undefined) {
+      reached = new Set()
+      const pending = [caller]
+      while (pending.length > 0) {
+        const fn = pending.pop()!
+        if (!reached.has(fn)) {
+          reached.add(fn)
+          pending.push(...fn.calls.map((call) => this.calleeOfCall(call)).filter((next) => next !== undefined))
+        }
+      }
+      this.reached.set(caller, reached)
+    }
+    return reached.has(callee)
   }
 
   // The type, which may be a variant of an enum, whose descriptor an expression
@@ -181,12 +261,30 @@ export class ProgramInfo {
 
   private visit(exp_: ArkExp, frame: Frame, inLoop: boolean) {
     const exp = desugar(exp_)
+    const {suspensions} = frame
+    this.visitParts(exp, frame, inLoop)
+    if (exp instanceof ArkYield) {
+      frame.suspensions += 1
+    }
+    if (frame.suspensions > suspensions) {
+      this.suspending.add(exp)
+    }
+  }
+
+  private visitParts(exp: ArkExp, frame: Frame, inLoop: boolean) {
     const visit = (e: ArkExp) => this.visit(e, frame, inLoop)
     if (exp instanceof ArkNamedLoc) {
       const variable = lookUp(exp, frame)
       this.refs.set(exp, variable)
       frame.fn.uses.add(variable)
       variable.isShared ||= variable.owner !== frame.fn
+    } else if (exp instanceof ArkGlobal) {
+      const fnExp = preludeFns.get(exp.name)
+      if (fnExp !== undefined && !this.fns.has(fnExp)) {
+        this.visitFn(fnExp, new FnInfo(exp.name, fnExp), {
+          fn: this.topLevel, locals: [], captures: [], suspensions: 0,
+        })
+      }
     } else if (exp instanceof ArkFn) {
       this.visitFn(exp, new FnInfo('(anonymous function)', exp), frame)
     } else if (exp instanceof ArkLet) {
@@ -200,9 +298,11 @@ export class ProgramInfo {
     } else if (exp instanceof ArkLoop) {
       this.visit(exp.body, frame, true)
     } else if (exp instanceof ArkCall) {
+      frame.fn.calls.push(exp)
       visit(exp.fn)
       exp.args.forEach(visit)
     } else if (exp instanceof ArkInvoke) {
+      frame.fn.calls.push(exp)
       visit(exp.obj)
       exp.args.forEach(visit)
       exp.typeArgs?.args.flat().forEach(visit)
@@ -239,11 +339,18 @@ export class ProgramInfo {
     } else if (exp instanceof ArkAnd || exp instanceof ArkOr) {
       visit(exp.left)
       visit(exp.right)
-    } else if (exp instanceof ArkBreak || exp instanceof ArkReturn) {
+    } else if (exp instanceof ArkBreak || exp instanceof ArkReturn || exp instanceof ArkAwait) {
       visit(exp.exp)
+    } else if (exp instanceof ArkLaunch) {
+      // The task can use all the variables of the function that launches it.
+      const fn = new FnInfo(frame.fn.name, exp)
+      this.fns.set(exp, fn)
+      frame.fn.children.push(fn)
+      this.visit(exp.exp, {
+        fn, locals: [...frame.locals], captures: frame.captures, suspensions: 0,
+      }, false)
     }
-    // Other expressions either have no parts, or are not yet supported, which
-    // is reported when code is generated for them.
+    // Other expressions have no parts.
   }
 
   private visitFns(typeName: string, fns: Map<string, ArkFn>, frame: Frame) {
@@ -275,6 +382,7 @@ export class ProgramInfo {
       fn,
       locals: [...fn.params],
       captures: exp.capturedVars.map((v) => lookUp(v, frame)),
+      suspensions: 0,
     }, false)
   }
 
@@ -283,7 +391,7 @@ export class ProgramInfo {
       const {name, type, isVar} = bv.location
       const variable = new Variable(name, type, frame.fn, frame.fn === this.topLevel && !inLoop)
       const init = desugar(bv.init)
-      if (init.constructor === ArkFn) {
+      if (init instanceof ArkFn) {
         const fn = new FnInfo(name, init)
         if (!isVar) {
           variable.fn = fn

@@ -10,7 +10,7 @@
     "moduleResolution": "NodeNext",
     "composite": true,
     "importHelpers": true,
-    "lib": [ "DOM", "es2023" ],
+    "lib": [ "DOM", "es2024" ],
     "noImplicitAny": true,
     "outDir": "lib",
     "rootDir": "./src",

@@ -22,7 +22,7 @@ import {type ArkExp} from './ark/code.js'
 import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {programToJs} from './ark/serialize.js'
-import {arkToWasm, type WasmProgram, WasmUnsupportedError} from './ark/wasm/compiler.js'
+import {arkToWasm, type WasmProgram} from './ark/wasm/compiler.js'
 import {runWasm} from './ark/wasm/run.js'
 import {type ArkType} from './ark/type.js'
 import {typeEquals} from './ark/type-check.js'
@@ -33,36 +33,6 @@ import version from './version.js'
 export const ursaCommand = './bin/run.js'
 
 const arkTargets = new Set(['ark', 'js', 'wasm'])
-
-// The programs that the WASM target cannot compile yet. A test checks that
-// each fails for that reason, so remove a program from here once it works.
-const wasmUnsupportedPrograms = new Set([
-  'rosettacode/Anagrams',
-  'rosettacode/Averages-Root mean square',
-  'rosettacode/FizzBuzz',
-  'rosettacode/Generator-Exponential',
-  'rosettacode/Hailstone sequence',
-  'rosettacode/Loops-Continue',
-  'rosettacode/Loops-For',
-  'test/advent-of-code-2023-day-25',
-  'test/async',
-  'test/callbacks',
-  'test/else-if',
-  'test/enums',
-  'test/fs',
-  'test/fs-bytes',
-  'test/fs-invalid-key',
-  'test/generator',
-  'test/generators',
-  'test/json',
-  'test/launch',
-  'test/syms',
-  'test/type-annotations',
-  'test/use-jslib-fs',
-  'test/yield',
-])
-
-const wasmUnsupportedMessage = 'The WASM target does not support '
 
 export function run(args: string[], options: ExecaOptions): ResultPromise {
   if (process.env.DEBUG) {
@@ -79,19 +49,6 @@ function arkCompile(source: string) {
 const hasWasmtime = process.env.GITHUB_ACTIONS !== undefined
   || spawnSync('wasmtime', ['--version']).status === 0
 
-// Compile a program to WebAssembly, or return undefined if it needs something
-// that the WASM target does not support yet.
-function tryArkToWasm(exp: ArkExp): WasmProgram | undefined {
-  try {
-    return arkToWasm(exp)
-  } catch (error) {
-    if (error instanceof WasmUnsupportedError) {
-      return undefined
-    }
-    throw error
-  }
-}
-
 // Check that a program gives the same result in Wasmtime as in Node. Programs
 // that use the host, or whose results Wasmtime cannot print, are not checked.
 export async function testWasmtime(t: ExecutionContext, program: WasmProgram, expected: unknown) {
@@ -106,26 +63,24 @@ export async function testWasmtime(t: ExecutionContext, program: WasmProgram, ex
   t.is(Number(stdout.replace('inf', 'Infinity')), Number(expected))
 }
 
-// Check the result of a program on the WASM target, if it supports it, and that
-// its Ark JSON gives the same WebAssembly.
+// Check the result of a program on the WASM target, and that its Ark JSON gives
+// the same WebAssembly.
 async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
   const program = checkSameWasm(t, exp, arkCompile(JSON.stringify(programToJs(exp))))
-  if (program !== undefined) {
-    checkResult(t, runWasm(program), expected)
-    await testWasmtime(t, program, expected)
-  }
+  checkResult(t, await runWasm(program), expected)
+  await testWasmtime(t, program, expected)
 }
 
 // Check that a program and its Ark JSON are compiled to the same WebAssembly,
 // which is returned.
-function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): WasmProgram | undefined {
-  const describe = (program: WasmProgram | undefined) => program && {
+function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): WasmProgram {
+  const describe = (program: WasmProgram) => ({
     ...program,
     bytes: Buffer.from(program.bytes).toString('hex'),
     positions: [...program.positions].map(([offset, {startIdx, endIdx}]) => [offset, startIdx, endIdx]),
-  }
-  const program = tryArkToWasm(exp)
-  t.deepEqual(describe(tryArkToWasm(fromJson)), describe(program))
+  })
+  const program = arkToWasm(exp)
+  t.deepEqual(describe(arkToWasm(fromJson)), describe(program))
   return program
 }
 
@@ -218,11 +173,6 @@ async function doCliTest(
     t.teardown(() => tempFile.removeCallback())
     args.push('run', `--output=${tempFile.name}`, inputFile)
   }
-  if (target === 'wasm' && wasmUnsupportedPrograms.has(inputBasename!)) {
-    const {stderr} = await run([...args, ...extraArgs ?? []], {reject: false})
-    t.true((stderr as string).includes(wasmUnsupportedMessage), stderr as string)
-    return
-  }
   try {
     if (inputBasename !== undefined && replInputBasename !== undefined) {
       args.push('--interactive')
@@ -289,9 +239,6 @@ export function testRuntimeError(title: string, source: string, message: string)
         {reject: false},
       )
       t.is(exitCode, 1)
-      if (target === 'wasm' && (stderr as string).includes(wasmUnsupportedMessage)) {
-        continue
-      }
       t.is(deleteErrorExtent(stderr as string), deleteErrorExtent(`run.js: Error: ${message}`), target)
     }
   })
@@ -406,6 +353,10 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   syntaxErrorExpected?: boolean,
 ) => {
   for (const target of arkTargets) {
+    if (target === 'wasm' && inputBasename !== undefined && replInputBasename !== undefined) {
+      // FIXME: the WASM target does not support interactive mode yet.
+      continue
+    }
     await doCliTest(
       t,
       'ursa',
@@ -449,10 +400,6 @@ const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
   syntaxErrorExpected?: boolean,
 ) => {
   for (const target of arkTargets) {
-    if (target === 'wasm' && wasmUnsupportedPrograms.has(inputBasename!)) {
-      await doCliTest(t, 'ursa', inputBasename, undefined, extraArgs, undefined, target, globalArgs)
-      continue
-    }
     await doDirTest(
       t,
       expectedDirPath,

@@ -482,6 +482,23 @@ export function compile(json: unknown, session?: Session): ArkExp {
 }
 
 // Compile the prelude and add its values to the globals
-const prelude = expToInst(compile(preludeJson))
-const preludeObj = await new ArkState(prelude).run() as ArkStruct
+const prelude = compile(preludeJson)
+const preludeObj = await new ArkState(expToInst(prelude)).run() as ArkStruct
 preludeObj.members.forEach((val, sym) => globals.set(sym, val))
+
+// The functions in the prelude that do not use anything else in it, by name.
+export const preludeFns = new Map<string, ArkFn>()
+let preludeBody = prelude
+while (preludeBody instanceof ArkLet) {
+  for (const {init} of preludeBody.boundVars) {
+    if (init instanceof ArkStructDecl) {
+      // The value of each member is computed by a function.
+      for (const [name, {body}] of init.defaults) {
+        if (body instanceof ArkFn && body.capturedVars.length === 0) {
+          preludeFns.set(name, body)
+        }
+      }
+    }
+  }
+  preludeBody = preludeBody.body
+}

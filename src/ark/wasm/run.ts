@@ -2,18 +2,25 @@
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
+import {type Operation, run} from 'effection'
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkAnyType, ArkBoolean, ArkBytes, ArkList, ArkMap, ArkNumber, ArkString, ArkStruct, ArkStructDescriptor,
-  type ArkVal, ArkVoid, globals, NativeFn, notByteError, toJs,
+  ArkCallable, ArkDir, ArkVal, type ArkBooleanVal, globals, type NativeFn, notByteError, ProgramImpls, toJs,
 } from '../data.js'
 import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
 } from '../error.js'
 import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
-import {boxedVoid, kinds} from './runtime.js'
+import {
+  type AnyValue, Converter, type Inspectors, type Key, type Makers, smallToArk,
+} from './convert.js'
+import {boxedVoid} from './runtime.js'
+import {
+  getValue, launch, type Outcome, runNow, WasmOperation, WasmTask,
+} from './task.js'
+import {topLevelName} from './variables.js'
 
 // The most stack frames to show in a traceback.
 const maxStackFrames = 100
@@ -25,108 +32,6 @@ class WasmRuntimeError extends ArkError {
   }
 }
 
-// A value of type Any, whose representation is described under `Rep'.
-type AnyValue = unknown
-
-// The functions with which to look inside values: see `Runtime.inspectors'.
-type Inspectors = {
-  kind: (val: AnyValue) => number
-  toNum: (val: AnyValue) => number
-  structId: (val: AnyValue) => number
-  length: (val: AnyValue) => number
-  item: (val: AnyValue, index: number) => AnyValue
-}
-
-// Convert the integer that represents a Bool or `void'.
-function smallToArk(val: number): ArkVal {
-  return val === boxedVoid ? ArkVoid() : ArkBoolean(val === 1)
-}
-
-// Converts values from WebAssembly.
-class Converter {
-  // This is set when the program has been loaded.
-  inspectors: Inspectors | undefined
-
-  private readonly structs: Map<number, {descriptor: ArkStructDescriptor, members: string[]}>
-
-  constructor(program: WasmProgram) {
-    this.structs = new Map(program.structs.map(({id, name, members}) => (
-      [id, {descriptor: new ArkStructDescriptor(name, members), members}]
-    )))
-  }
-
-  toArk(val: unknown, rep: JsRep): ArkVal {
-    switch (rep) {
-      case 'Num':
-        return ArkNumber(val as number)
-      case 'Bool':
-        return ArkBoolean(val === 1)
-      case 'Str':
-        return ArkString(val as string)
-      case 'Void':
-      case 'Never':
-        return ArkVoid()
-      case 'Any':
-        return this.anyToArk(val)
-    }
-  }
-
-  anyToArk(val: AnyValue): ArkVal {
-    if (typeof val === 'number') {
-      return smallToArk(val)
-    }
-    if (typeof val === 'string') {
-      return ArkString(val)
-    }
-    if (val instanceof Map) {
-      return new ArkMap(new Map([...val as Map<Key, AnyValue>].map(([k, v]) => [this.keyToArk(k), this.anyToArk(v)])))
-    }
-    const {kind, toNum, structId} = this.inspectors!
-    switch (kind(val)) {
-      case kinds.Num:
-        return ArkNumber(toNum(val))
-      case kinds.Bytes:
-        return new ArkBytes(Uint8Array.from(this.items(val), (item) => toNum(item)))
-      case kinds.List:
-        return new ArkList(this.items(val).map((item) => this.anyToArk(item)))
-      case kinds.object: {
-        const {descriptor, members} = this.structs.get(structId(val))!
-        const items = this.items(val, members.length)
-        return new ArkStruct(descriptor, new Map(members.map((name, i) => [name, this.anyToArk(items[i])])))
-      }
-      default:
-        // FIXME: make functions callable from JavaScript.
-        return new NativeFn([], ArkAnyType, () => {
-          throw new ArkNativeError('Cannot call a function compiled to WebAssembly from JavaScript')
-        })
-    }
-  }
-
-  private keyToArk(key: Key): ArkVal {
-    if (typeof key === 'number') {
-      return ArkNumber(key)
-    }
-    if (typeof key === 'boolean') {
-      return ArkBoolean(key)
-    }
-    return key === undefined ? ArkVoid() : this.anyToArk(key)
-  }
-
-  // The items of a list or byte string, or the members of a struct.
-  private items(val: AnyValue, length = this.inspectors!.length(val)): AnyValue[] {
-    return Array.from({length}, (_, i) => this.inspectors!.item(val, i))
-  }
-
-  // The items of a list, as JavaScript values.
-  listToJs(val: AnyValue): unknown[] {
-    return toJs(this.anyToArk(val)) as unknown[]
-  }
-}
-
-// A key of a map: Nums, Bools and `void' are JavaScript values, so that they are
-// compared by value. Other keys are the same as for Any.
-type Key = unknown
-
 type KeyMap = Map<Key, AnyValue>
 
 // The functions that programs can import, other than those whose names depend
@@ -137,6 +42,7 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     exp: (x: number, y: number) => x ** y,
     toString: (x: number) => x.toString(),
   },
+  math: Math as unknown as Record<string, unknown>,
   str: {
     split: (s: string, sep: string) => s.split(sep),
     iter: (s: string) => [...s],
@@ -176,42 +82,165 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
   },
 }
 
-// Get what a program imports under the given names: see the uses of
-// `Runtime.imported'.
-function makeImport(converter: Converter, module: string, name: string): unknown {
-  switch (module) {
-    case 'string':
-      return name
-    case 'string (JSON)':
-      return JSON.parse(name)
-    case 'error':
-      return () => {
-        throw new ArkNativeError(name)
-      }
-    case 'index':
-      return (index: number) => {
-        throw new ArkNativeError(`${name}: no element at index ${index}`)
-      }
-    case 'byte':
-      return (val: AnyValue) => {
-        throw notByteError(toJs(converter.anyToArk(val)))
-      }
-    case 'list':
-      return name === 'join'
-        ? (list: AnyValue, sep: string) => converter.listToJs(list).join(sep)
-        : (list: AnyValue) => sortedOrder(converter.listToJs(list))
-    case 'global': {
-      const [, globalName, repList] = /^([^(]*)\((.*)\)$/.exec(name)!
-      const reps = repList.split(',').filter((rep) => rep !== '') as JsRep[]
-      return (...args: unknown[]) => {
-        // A Void argument is not passed.
-        const vals = reps.map((rep) => converter.toArk(rep === 'Void' ? undefined : args.shift(), rep))
-        const fn = globals.get(globalName) as NativeFn<ArkVal[]>
-        fn.body(...vals)[Symbol.iterator]().next()
+// The functions that a program exports.
+type Exports = Inspectors & Makers & {
+  main: () => unknown
+  // Call a closure with a list of arguments.
+  run: (task: WasmTask, closure: AnyValue, args: AnyValue) => AnyValue
+}
+
+// These are not in TypeScript's library.
+const {promising, Suspending} = WebAssembly as unknown as {
+  promising: <Args extends unknown[]>(fn: (...args: Args) => unknown) => (...args: Args) => Promise<unknown>
+  Suspending: new (fn: (...args: never[]) => unknown) => WebAssembly.ImportValue
+}
+
+// A program that has been loaded.
+class Instance {
+  private readonly converter: Converter
+
+  private readonly exports: Exports
+
+  // The task that runs the top level of the program.
+  private readonly mainTask = new WasmTask()
+
+  // How to get at the members and methods of the host's objects.
+  private readonly impls = new ProgramImpls()
+
+  constructor(private readonly program: WasmProgram) {
+    this.converter = new Converter(program, (closure, args) => this.callClosure(closure, args))
+    const options = {builtins: ['js-string']}
+    const module = new WebAssembly.Module(program.bytes, options)
+    const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+    for (const {module: moduleName, name} of WebAssembly.Module.imports(module)) {
+      imports[moduleName] ??= Object.create(null) as Record<string, WebAssembly.ImportValue>
+      imports[moduleName][name] = this.makeImport(moduleName, name) as WebAssembly.ImportValue
+    }
+    this.exports = new WebAssembly.Instance(module, imports).exports as unknown as Exports
+    this.converter.functions = this.exports
+  }
+
+  * runMain(): Operation<ArkVal> {
+    const {program, converter, exports, mainTask} = this
+    return converter.toArk(yield* mainTask.run(this.locatingErrors(promising(exports.main))), program.resultRep)
+  }
+
+  // Run a closure in a new task.
+  private runClosure(closure: AnyValue, args: AnyValue): Operation<AnyValue> {
+    const task = new WasmTask()
+    const start = promising(this.exports.run)
+    return task.run(this.locatingErrors(async () => start(task, closure, args)))
+  }
+
+  // Call one of the program's closures from JavaScript.
+  private* callClosure(closure: AnyValue, args: ArkVal[]): Operation<ArkVal> {
+    return this.converter.anyToArk(yield* this.runClosure(closure, this.converter.listFromArk(args)))
+  }
+
+  private locatingErrors(start: () => Promise<AnyValue>): () => Promise<AnyValue> {
+    return async () => {
+      try {
+        return await start()
+      } catch (error) {
+        throw locateError(this.program, error)
       }
     }
-    default:
-      return hostFunctions[module][name]
+  }
+
+  // Get what the program imports under the given names: see the uses of
+  // `Runtime.imported'.
+  private makeImport(module: string, name: string): unknown {
+    const {converter, impls} = this
+    switch (module) {
+      case 'string':
+        return name
+      case 'string (JSON)':
+        return JSON.parse(name)
+      case 'error':
+        return () => {
+          throw new ArkNativeError(name)
+        }
+      case 'index':
+        return (index: number) => {
+          throw new ArkNativeError(`${name}: no element at index ${index}`)
+        }
+      case 'byte':
+        return (val: AnyValue) => {
+          throw notByteError(toJs(converter.anyToArk(val)))
+        }
+      case 'list':
+        return name === 'join'
+          ? (list: AnyValue, sep: string) => converter.listToJs(list).join(sep)
+          : (list: AnyValue) => sortedOrder(converter.listToJs(list))
+      case 'global': {
+        const [, globalName, repList] = /^([^(]*)\((.*)\)$/.exec(name)!
+        const reps = repList.split(',').filter((rep) => rep !== '') as JsRep[]
+        return (...args: unknown[]) => {
+          // A Void argument is not passed.
+          const vals = reps.map((rep) => converter.toArk(rep === 'Void' ? undefined : args.shift(), rep))
+          const fn = globals.get(globalName) as NativeFn<ArkVal[]>
+          runNow(fn.body(...vals))
+        }
+      }
+      case 'value':
+        return () => converter.fromArk(globals.get(name)!)
+      case 'get':
+        return (obj: ArkVal) => converter.fromArk(impls.getProperty(obj, name))
+      case 'set':
+        return (obj: ArkVal, val: AnyValue) => {
+          impls.setProperty(obj, name, converter.anyToArk(val))
+        }
+      case 'method':
+        return (obj: ArkVal) => impls.getMethod(obj, name)
+      case 'host':
+      case 'task':
+        return this.taskFunctions[name]
+      default:
+        return hostFunctions[module][name]
+    }
+  }
+
+  // The functions that work with the host's objects and with tasks.
+  private readonly taskFunctions: Record<string, unknown> = {
+    isObject: (val: AnyValue) => (val instanceof ArkVal ? 1 : 0),
+    isFunction: (val: AnyValue) => (val instanceof ArkCallable ? 1 : 0),
+    isDir: (val: AnyValue) => (val instanceof ArkDir ? 1 : 0),
+    equals: (obj: ArkVal, other: AnyValue) => {
+      const method = this.impls.getMethod(obj, 'equals') as NativeFn<ArkVal[]>
+      const {result} = runNow(method.body(obj, this.converter.anyToArk(other))) as {result: ArkBooleanVal}
+      return result.val ? 1 : 0
+    },
+    result: (outcome: Outcome) => {
+      // The program is now on the stack again, so make a new error, whose stack
+      // shows where in the program it was raised.
+      if ('error' in outcome && outcome.error instanceof ArkNativeError) {
+        throw new ArkNativeError(outcome.error.message, {cause: outcome.error})
+      }
+      return getValue(outcome)
+    },
+    current: () => this.mainTask,
+    call: new Suspending((task: WasmTask, fn: NativeFn<ArkVal[]>, args: AnyValue): Outcome | Promise<Outcome> => {
+      const {converter} = this
+      try {
+        const now = runNow(fn.body(...converter.items(args).map((arg) => converter.anyToArk(arg))))
+        if ('result' in now) {
+          return {value: converter.fromArk(now.result)}
+        }
+        return task.perform({
+          * [Symbol.iterator]() {
+            return converter.fromArk(yield* now.rest)
+          },
+        })
+      } catch (error) {
+        return {error}
+      }
+    }),
+    launch: new Suspending(async (task: WasmTask, closure: AnyValue) => (
+      task.perform(launch(() => this.runClosure(closure, this.converter.listFromArk([]))))
+    )),
+    await: new Suspending((task: WasmTask, operation: AnyValue) => (operation instanceof WasmOperation
+      ? task.perform(operation.task)
+      : {error: new ArkNativeError('Only an Operation can be awaited')})),
   }
 }
 
@@ -244,36 +273,25 @@ function locateError(program: WasmProgram, error: unknown): unknown {
     return error
   }
   const calls: TracedCall[] = []
+  // Stop at the start of the task. If JavaScript called it, there may be earlier
+  // calls, depending on when JavaScript did so.
   for (const [, index, offset] of (error as Error).stack!.matchAll(/wasm-function\[(\d+)\]:0x([\da-f]+)/g)) {
+    if (Number(index) === program.runIndex) {
+      break
+    }
     const sourceLoc = program.positions.get(Number.parseInt(offset, 16))
     // Ignore functions that are not part of the program.
     if (sourceLoc !== undefined) {
       const fnName = program.functionNames[Number(index)]
-      calls.push({sourceLoc, fnName: Number(index) === program.mainIndex ? undefined : fnName})
+      const isTopLevel = Number(index) === program.mainIndex || fnName === topLevelName
+      calls.push({sourceLoc, fnName: isTopLevel ? undefined : fnName})
     }
   }
   return new WasmRuntimeError(message, calls[0]?.sourceLoc, calls.slice(1), {cause: error})
 }
 
-export function runWasm(program: WasmProgram): ArkVal {
-  const options = {builtins: ['js-string']}
-  const module = new WebAssembly.Module(program.bytes, options)
-  const converter = new Converter(program)
-  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
-  for (const {module: moduleName, name} of WebAssembly.Module.imports(module)) {
-    imports[moduleName] ??= Object.create(null) as Record<string, WebAssembly.ImportValue>
-    imports[moduleName][name] = makeImport(converter, moduleName, name) as WebAssembly.ImportValue
-  }
-  const instance = new WebAssembly.Instance(module, imports)
-  const {main, ...inspectors} = instance.exports as unknown as Inspectors & {main: () => unknown}
-  converter.inspectors = inspectors
-  const {stackTraceLimit} = Error
-  Error.stackTraceLimit = maxStackFrames
-  try {
-    return converter.toArk(main(), program.resultRep)
-  } catch (error) {
-    throw locateError(program, error)
-  } finally {
-    Error.stackTraceLimit = stackTraceLimit
-  }
+export async function runWasm(program: WasmProgram): Promise<ArkVal> {
+  Error.stackTraceLimit = Math.max(Error.stackTraceLimit, maxStackFrames)
+  const instance = new Instance(program)
+  return run(() => instance.runMain())
 }

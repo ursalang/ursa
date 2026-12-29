@@ -15,7 +15,7 @@ import {expToInst} from '../flatten.js'
 import {ArkState} from '../interpreter.js'
 import {compile} from '../../ursa/compiler.js'
 import {run, testWasmtime} from '../../testutil.js'
-import {arkToWasm, WasmUnsupportedError} from './compiler.js'
+import {arkToWasm} from './compiler.js'
 import {signed, unsigned} from './encoder.js'
 import {runWasm} from './run.js'
 
@@ -30,7 +30,7 @@ function testGroup(title: string, sources: string[], relaxed = false) {
       const compiled = compile(source, undefined, undefined, {relaxed})
       const expected = toJs(await new ArkState(expToInst(compiled)).run())
       const program = arkToWasm(compiled)
-      t.deepEqual(toJs(runWasm(program)), expected, source)
+      t.deepEqual(toJs(await runWasm(program)), expected, source)
       await testWasmtime(t, program, expected)
     }
   })
@@ -316,20 +316,111 @@ testGroup('Relaxed mode', [
   'let f = fn(g: Any): Num { g(1, 2, 3) }; f(fn(a: Num): Num { a }) + f(fn(): Num { 4 })',
 ], true)
 
-// The interpreter does not distinguish 0 from -0.
-test('Negative zero', (t) => {
-  t.is(toJs(runWasm(compileToWasm('1 / (-4 % 2)'))), -Infinity)
-})
+testGroup('Generators', [
+  // Values computed before a `yield' are kept.
+  `let g = gen(a: Num): Step<Num, Num> {
+       let l = [a, yield 1, yield 2, 7]
+       let m = {"k": yield 3, "n": l.get(yield 0)}
+       let o = Option.Some {value = yield m.get("n").unwrapOr(0)}
+       if (yield 4) == (yield 5) or { yield 6; false } { yield o.unwrapOr(0) }
+       let f = fn(x: Num, y: Num): Num { x - y }
+       yield f(yield 10, yield 20) + l.len()
+   }
+   let run = fn(s: Step<Num, Num>, n: Num, out: List<Num>): List<Num> {
+       match s { Done => out; Yielded { value; next } => run(next(n), n - 1, out.push(value)) }
+   }
+   run(g(9), 3, [])`,
+  // Loops that contain a `yield', and jumps out of them.
+  `let g = gen(n: Num): Num {
+       for i in range(n) {
+           if i == 1 { continue }
+           for j in range(n) { if j == 2 { break }; yield i * 10 + j }
+           if i == 3 { return }
+       }
+   }
+   let l: List<Num> = []; for x in g(5) { l.push(x) }; l`,
+  // A generator with captures, one of them shared, and a struct member.
+  `struct P { var x: Num }
+   let f = fn(k: Num): List<Num> {
+       var total = 0
+       let p = P {x = 0}
+       let g = gen(): Num { total := total + k; yield total; p.x := k; yield p.x }
+       let l: List<Num> = []
+       for x in g() { l.push(1) }
+       l.push(total)
+   }
+   f(3)`,
+  `let g = gen(x: Num): Step<Num, Num> { struct Q { var a: Num }; let q = Q {a = 1}; q.a := yield x; yield q.a }
+   match g(1) { Done => 0; Yielded { next } => match next(5) { Done => 0; Yielded { value } => value } }`,
+  // Values sent to a generator, used at once.
+  `${point}let g = gen(): Step<Point, Num> { yield 10 + (yield 1).x }
+   match g() { Done => 0; Yielded { next } => match next(Point {x = 5}) { Done => 0; Yielded { value } => value } }`,
+  `${shape}let g = gen(): Step<Shape, Bool> { yield [true, (yield true) is Shape.Circle].get(1) }
+   match g() { Done => false; Yielded { next } => match next(Shape.Circle {r = 1}) { Done => false; Yielded { value } => value } }`,
+])
 
-test('A function as a result', (t) => {
-  for (const source of ['fn(): Num { 1 }', 'let f = fn(x: Any): Any { x }; f(f)']) {
-    const fn = runWasm(compileToWasm(source, true))
-    t.true(fn instanceof NativeFn)
-    t.throws(() => (fn as NativeFn<[]>).body()[Symbol.iterator]().next(), {instanceOf: ArkNativeError})
+testGroup('Host functions and values', [
+  // The functions in the prelude can be used as values.
+  'let f = fn(g: Any): Any { g(2) }; match f(range) { Step.Yielded {value} => value; Step.Done => 1 }',
+  '[sqrt(16), exp(0), log(1), sin(0), cos(0), tan(0)]',
+  'let l = [sqrt, cos]; l.get(0)(9) + l.get(1)(0)',
+  '[fromNullable(3).unwrapOr(1), fromNullable(toNullable(Option.None)).unwrapOr(1)]',
+  'let l = [1]; fromNullable(l).unwrapOr([]).push(2); l',
+  'use js.JSON; let o = JSON.parse("{\\"a\\": [1, null, true, \\"s\\"], \\"b\\": {}}"); o.a := 3; o.c := [o.a, 2]; o.c',
+  'use js.Math; let max = Math.max; [Math.max(1, 2, 3), max(4, 5), Math.PI]',
+  'use js.structuredClone; [structuredClone({1: "a", "b": [void], true: b"xy"}), structuredClone(b"abc")]',
+  'use js.structuredClone; let f: fn(x: Num): Num = structuredClone; f(4)',
+  'let d = fs("test"); [d.has("nonesuch"), d.isDir("fs"), d == d, d.get("nonesuch").isNone()]',
+  'trait Count { count: fn(self): Num }; impl<T> Count for Dir<T> { count: fn(self): Num { if self.has("nonesuch") { 1 } else { 2 } } }; let d: Any = fs("test"); d.count()',
+  'let f = fn(x: Any): Any { x }; let n = f(toNullable(Option.None)); [n == n, n == 1]',
+  'argv.len()',
+], true)
+
+testGroup('Tasks', [
+  'let t = launch { sleep(1); 3 }; (await t) + 1',
+  'var n = 0; let ts = [launch { sleep(3); n := n + 1; n }, launch { sleep(1); n := n * 10 + 5; n }]; [await ts.get(0), await ts.get(1)]',
+  'let f = fn(n: Num): Operation<Num> { launch { sleep(1); n * 2 } }; await f(4)',
+  'let l = [1]; let t = launch l; (await t).push(2); l',
+  'let g = gen(): Num { let t = launch 5; yield 1; yield await t }; let l: List<Num> = []; for x in g() { l.push(x) }; l',
+  // Unfinished tasks are stopped when the task that launched them ends.
+  'var n = 0; let t = launch { let u = launch { sleep(5); n := 1 }; 2 }; await t; sleep(20); n',
+  'let t = launch { launch 3 }; await await t',
+])
+
+testGroup('Tail calls', [
+  'let f = fn(n: Num, acc: Num): Num { if n == 0 { acc } else { f(n - 1, acc + n) } }; f(1000000, 0)',
+  `let even = fn(n: Num): Bool { if n == 0 { return true }; let m = n - 1; odd(m) } and
+   let odd = fn(n: Num): Bool { if n == 0 { return false }; return even(n - 1) }; even(100001)`,
+  `struct P { n: Num }; impl P { down: fn(self): Num { if self.n == 0 { 7 } else { (P {n = self.n - 1}).down() } } }
+   (P {n = 100000}).down()`,
+])
+
+test('Errors in tasks', async (t) => {
+  for (const [source, message] of [
+    ['let f = fn(x: Any): Any { await x }\nf(3)', /^Line 1, col 27:[\s\S]*Only an Operation can be awaited[\s\S]*line 2\n {4}f\(3\), at top level$/],
+    ['let f = fn(): Num { sleep(1); [1].get(3) }\nlet t = launch { f() + 1 }\nawait t', /^Line 1, col 31:[\s\S]*\nget: no element at index 3\n[\s\S]*line 2\n[^\n]*, at top level$/],
+    ['let f = fn(x: Any): Any { x.foo }\nf(js)', /^Line 1, col 27:[\s\S]*\nInvalid property\n/],
+    ['let f = fn(x: Any): Any { x.foo() }\nf(js)', /^Line 1, col 27:[\s\S]*\nInvalid method\n/],
+    ['let f = fn(x: Any): Any { x.foo := 1 }\nf(js)', /^Line 1, col 27:[\s\S]*\nInvalid property\n/],
+  ] as const) {
+    const {message: actual} = await t.throwsAsync(runWasm(compileToWasm(source, true)), undefined, source)
+    t.regex(actual, message, source)
   }
 })
 
-test.serial('Errors in native functions', (t) => {
+// The interpreter does not distinguish 0 from -0.
+test('Negative zero', async (t) => {
+  t.is(toJs(await runWasm(compileToWasm('1 / (-4 % 2)'))), -Infinity)
+})
+
+test('A function as a result', async (t) => {
+  for (const source of ['fn(x: Num): Num { x + 1 }', 'let f = fn(x: Any): Any { x }; f(fn(x: Num): Num { x + 1 })']) {
+    const fn = toJs(await runWasm(compileToWasm(source, true))) as (x: number) => Promise<number>
+    t.is(await fn(2), 3)
+  }
+})
+
+test.serial('Errors in native functions', async (t) => {
   const print = globals.get('print')!
   t.teardown(() => globals.set('print', print))
   const failWith = (error: Error) => {
@@ -349,7 +440,7 @@ twice(show)`)
   globals.set('print', new NativeFn(undefined, ArkVoidTraitType, (...args) => {
     throw new ArkNativeError(args.map((arg) => (arg === ArkVoid() ? 'void' : toJs(arg))).join(' '))
   }))
-  t.throws(() => runWasm(program), {
+  await t.throwsAsync(runWasm(program), {
     message: `\
 Line 2, col 5:
   1 | let show = fn(n: Num): Void {
@@ -368,43 +459,27 @@ Traceback (most recent call last)
   // Other errors are internal errors, which are not changed.
   const error = new Error('internal')
   failWith(error)
-  const thrown = t.throws(() => runWasm(program))
+  const thrown = await t.throwsAsync(runWasm(program))
   t.is(thrown, error)
 })
 
-test('Stack overflow', (t) => {
-  const {message} = t.throws(() => runWasm(compileToWasm('let f = fn(n: Num): Num { f(n) + 1 }\nf(1)')))
+test('Stack overflow', async (t) => {
+  const {message} = await t.throwsAsync(runWasm(compileToWasm('let f = fn(n: Num): Num { f(n) + 1 }\nf(1)')))
   t.regex(message, /^Line 1, col 27:/)
   t.regex(message, /\n\nStack overflow\n\nTraceback \(most recent call last\)\n {2}line 1\n {4}.*, in f\n/)
 })
 
-test('A value of the wrong type', (t) => {
-  const {message} = t.throws(() => runWasm(compileToWasm('let f = fn(x: Any): Num { x }\nf(true)', true)))
+test('A value of the wrong type', async (t) => {
+  const {message} = await t.throwsAsync(runWasm(compileToWasm('let f = fn(x: Any): Num { x }\nf(true)', true)))
   t.regex(message, /^Line 1, col 27:/)
   t.regex(message, /\nValue has the wrong type\n\nTraceback .*\n {2}line 2\n {4}f\(true\), at top level$/)
 })
 
-test('Too few arguments', (t) => {
-  const {message} = t.throws(() => (
+test('Too few arguments', async (t) => {
+  const {message} = await t.throwsAsync((
     runWasm(compileToWasm('let f = fn(g: Any): Num { g(1) }; f(fn(a: Num, b: Num): Num { a })', true))
   ))
   t.regex(message, /^Line 1, col 27:[\s\S]*\nValue has the wrong type\n/)
-})
-
-test('Things that are not supported yet', (t) => {
-  for (const [source, what] of [
-    ['let f = fs; 1', "`fs'"],
-    ['let f = fn(a: Dir<Str>): Num { 1 }', 'the type Dir<Str>'],
-    ['let f = fn(a: DirValue<Str>): Num { 1 }', 'the type DirValue<Str>'],
-    ['sleep(1)', "`sleep'"],
-    ['let p = print; 1', "`print'"],
-    ['js', "`js'"],
-    ['let g = gen(): Num { yield 1 }; 1', 'generators'],
-    ['launch 3; 1', 'the type Operation<Num>'],
-  ]) {
-    const error = t.throws(() => compileToWasm(source, true), {instanceOf: WasmUnsupportedError}, source)
-    t.true(error.message.endsWith(`The WASM target does not support ${what} yet`), `${source}: ${error.message}`)
-  }
 })
 
 test('WASM target: command line', async (t) => {

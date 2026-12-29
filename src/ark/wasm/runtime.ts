@@ -6,26 +6,19 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkBooleanTraitType, ArkBytesTraitType, ArkEqTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType,
+  ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType,
   ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes,
 } from '../data.js'
 import {ArkCompilerError} from '../error.js'
 import {
   ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType,
-  ArkTraitType, type ArkType, ArkTypeVar, ArkUnknownType, prune, typeName,
+  type ArkType, ArkUnknownType, prune, typeName,
 } from '../type.js'
 import {
   anyref, arrayref, type Assembler, assembler, type Code, externref, f64, type Func, funcref, type Global, i32, i8,
   ModuleBuilder, nonNullExtern, refNull, type ValType,
 } from './encoder.js'
-
-// An error for a program that uses something that is not yet implemented for
-// this target.
-export class WasmUnsupportedError extends ArkCompilerError {
-  constructor(what: string, sourceLoc?: Interval) {
-    super(`The WASM target does not support ${what} yet`, sourceLoc)
-  }
-}
+import {baseType} from './variables.js'
 
 // How a value is represented. The static type of a value gives its
 // representation:
@@ -38,14 +31,16 @@ export class WasmUnsupportedError extends ArkCompilerError {
 // - a StructRep is a reference to an object: see `Runtime.objectType';
 // - Any, which is also used for type parameters and traits, is an anyref to a
 //   boxed value: a Num is in a struct, a Bool is the i31 0 or 1, `void' is the
-//   i31 `boxedVoid', and others are the same as above.
+//   i31 `boxedVoid', and others are the same as above. It may also be an object
+//   of the host, such as a Dir, an Operation, or a JavaScript object or
+//   function: see `Runtime.host'.
 export type Rep = 'Num' | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
 
 export const boxedVoid = 2
 
 // The kinds of value, as told to JavaScript by the exported function `kind'.
 export const kinds = {
-  Num: 0, Bytes: 1, List: 2, object: 3, other: 4,
+  Num: 0, Bytes: 1, List: 2, object: 3, closure: 4, descriptor: 5,
 }
 
 // The representation of a struct or enum. Each struct, and each variant of an
@@ -69,7 +64,7 @@ type Layout = {
 }
 
 // What JavaScript needs to know about a struct, or a variant of an enum.
-export type StructInfo = {id: number, name: string, members: string[]}
+export type StructInfo = {id: number, name: string, members: string[], isBuiltin: boolean}
 
 // A method of a built-in type. `code' follows its operands: the object and
 // the arguments, each of which is followed by `operandCode'.
@@ -78,13 +73,6 @@ type BuiltinMethod = {
   result: Rep
   code: Code
   operandCode?: Code
-}
-
-// The type of a generic type's instance.
-export function baseType(ty_: ArkType): ArkType {
-  const ty = prune(ty_)
-  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
-  return base instanceof ArkStructType ? base.enumType ?? base : base
 }
 
 const asm = assembler([])
@@ -143,8 +131,6 @@ const builtinReps = new Map<ArkType, Rep>([
   [ArkEqTraitType, 'Any'],
 ])
 
-const unsupportedTypes = new Set([...globalTypes.values()].filter((ty) => ty instanceof ArkTraitType && !builtinReps.has(ty)))
-
 export class Runtime {
   readonly module = new ModuleBuilder()
 
@@ -200,6 +186,19 @@ export class Runtime {
   // Whether JavaScript needs to look inside values.
   isInspected = false
 
+  // Whether the program uses functions and other objects of the host.
+  usesHost = false
+
+  // The closure of a function of the host: its first field is null, and its
+  // second is the function.
+  private readonly hostClosureType = this.module.structType([{type: funcref}, {type: anyref}], this.closureType)
+
+  // The number of parameters of each type given by `codeType'.
+  private readonly arities = new Set<number>()
+
+  // The current task: see `callHost'.
+  private readonly currentTask = this.module.addGlobal({type: externref, isMutable: true, init: asm`ref.null externref`})
+
   private readonly helpers = new Map<string, Func>()
 
   private readonly constants = new Map<string, Global>()
@@ -228,7 +227,7 @@ export class Runtime {
 
   // Representations.
 
-  repOf(ty_: ArkType, sourceLoc?: Interval): Rep {
+  repOf(ty_: ArkType): Rep {
     const ty = baseType(ty_)
     const rep = builtinReps.get(ty)
     if (rep !== undefined) {
@@ -237,13 +236,8 @@ export class Runtime {
     if (ty instanceof ArkFnType) {
       return 'Fn'
     }
-    if (ty instanceof ArkStructType && ty !== globalTypes.get('DirValue')) {
-      return this.structRep(ty)
-    }
-    if (ty instanceof ArkTypeVar || (ty instanceof ArkTraitType && !unsupportedTypes.has(ty))) {
-      return 'Any'
-    }
-    throw new WasmUnsupportedError(`the type ${typeName(ty_)}`, sourceLoc)
+    // Otherwise, it is a type parameter, a trait, or a type of the host's.
+    return ty instanceof ArkStructType ? this.structRep(ty) : 'Any'
   }
 
   private structRep(ty: ArkStructType): StructRep {
@@ -286,6 +280,7 @@ export class Runtime {
   // The type of the function in a closure: it takes the closure and boxed
   // arguments, and returns a boxed result.
   codeType(arity: number): number {
+    this.arities.add(arity)
     return this.module.funcType([this.closureRef, ...Array.from({length: arity}, () => anyref)], [anyref])
   }
 
@@ -355,8 +350,30 @@ export class Runtime {
       case 'Any':
       case 'Void':
       case 'Never':
-        return asm`ref.cast ${this.closureType}`
+        return asm`call ${this.toFn()}`
     }
+  }
+
+  private toFn(): Func {
+    return this.lateFunc('to Fn', {v: anyref}, [this.closureRef], {}, (a) => a`
+      ${this.returnFn(a)} unreachable`)
+  }
+
+  // Get the closure of a boxed value that is called.
+  toCallable(): Func {
+    return this.lateFunc('to callable', {v: anyref}, [this.closureRef], {}, (a) => a`
+      ${this.returnFn(a)} ${this.error('Invalid call')}`)
+  }
+
+  // Return the closure for the value $v, if it is a function.
+  private returnFn(a: Assembler): Code {
+    return a`
+      local.get $v ref.test ${this.closureType}
+      if void local.get $v ref.cast ${this.closureType} return end
+      ${this.usesHost
+        ? a`local.get $v call ${this.host('isFunction', [anyref], [i32])}
+          if void ${this.hostClosure(a`local.get $v`)} return end`
+        : []}`
   }
 
   private toStruct(rep: StructRep): Func {
@@ -466,6 +483,140 @@ export class Runtime {
       ${[...bytes].flatMap((byte) => asm`i32.const ${byte}`)} array.new_fixed ${this.bytesType} ${bytes.length}`)}`
   }
 
+  // The host.
+  //
+  // A program can use objects and functions of the host: values in Ark's globals
+  // that are implemented in JavaScript, those obtained from JavaScript by `js'
+  // and `jslib', Dirs, and Operations. An object of the host is an Any. Its
+  // members and methods are obtained by functions imported from `get', `set'
+  // and `method', under their names. The host makes values that are not its
+  // own objects with the functions given by `makers'.
+
+  // Import a function that takes or returns values of any type.
+  private host(name: string, params: ValType[], results: ValType[], module = 'host'): Func {
+    this.usesHost = true
+    return this.inspecting(module, name, params, results)
+  }
+
+  // The value of one of Ark's globals.
+  hostValue(name: string): Code {
+    const key = `value ${name}`
+    let global = this.constants.get(key)
+    if (global === undefined) {
+      global = this.module.addGlobal({type: anyref, isMutable: true, init: asm`ref.null any`})
+      this.constants.set(key, global)
+      this.init.push(...asm`call ${this.host(name, [], [anyref], 'value')} global.set ${global}`)
+    }
+    return asm`global.get ${global}`
+  }
+
+  private hostClosure(fn: Code): Code {
+    return asm`ref.null funcref ${fn} struct.new ${this.hostClosureType}`
+  }
+
+  private isHostObject(): Func {
+    return this.host('isObject', [anyref], [i32])
+  }
+
+  // Call a function of the host that may suspend the current task, given code
+  // for its arguments. Its first parameter is the current task; there may be a
+  // different one when it returns, as others may have run. It does not raise
+  // errors, as then they would have no traceback; `result' does that.
+  private callHost(func: Func, args: Code): Code {
+    const task = this.currentTask
+    return asm`
+      global.get ${task}
+      global.get ${task} ${args} call ${func}
+      call ${this.func('resume task', {task: externref, outcome: externref}, [anyref], {}, (a) => a`
+        local.get $task global.set ${task}
+        local.get $outcome call ${this.host('result', [externref], [anyref])}`)}`
+  }
+
+  // Start a task that calls the closure on the stack, and give an Operation.
+  launch(): Func {
+    return this.func('launch', {c: this.closureRef}, [anyref], {}, (a) => (
+      this.callHost(this.host('launch', [externref, this.closureRef], [externref], 'task'), a`local.get $c`)
+    ))
+  }
+
+  // Wait for the Operation on the stack, and give its result.
+  await(): Func {
+    return this.func('await', {v: anyref}, [anyref], {}, (a) => (
+      this.callHost(this.host('await', [externref, anyref], [externref], 'task'), a`local.get $v`)
+    ))
+  }
+
+  // Call any closure with a list of arguments. Extra arguments are ignored,
+  // and missing ones are `void'.
+  apply(): Func {
+    return this.lateFunc('apply', {c: this.closureRef, l: this.listRef}, [anyref], {}, (a) => {
+      const code = a`local.get $c struct.get ${this.closureType} 0`
+      const callHost = this.usesHost
+        ? a`
+          ${code} ref.is_null
+          if void
+            ${this.callHost(
+              this.host('call', [externref, anyref, this.listRef], [externref]),
+              a`local.get $c ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} 1 local.get $l`,
+            )} return
+          end`
+        : []
+      const item = this.func('argument', {l: this.listRef, i: i32}, [anyref], {}, (a) => a`
+        local.get $i local.get $l ${this.listLength()} i32.lt_s
+        if anyref local.get $l local.get $i call ${this.listItem()} else ${this.convert('Void', 'Any')} end`)
+      return a`
+        ${callHost}
+        ${[...this.arities].flatMap((arity) => {
+          const type = this.codeType(arity)
+          return a`
+            ${code} ref.test ${type}
+            if void
+              local.get $c ${Array.from({length: arity}, (_, i) => a`local.get $l i32.const ${i} call ${item}`).flat()}
+              ${code} ref.cast ${type} call_ref ${type} return
+            end`
+        })}
+        unreachable`
+    })
+  }
+
+  // The variants of the built-in enums.
+  private builtinVariants(): ArkStructType[] {
+    return [...builtinDescriptors.keys()].filter((ty) => ty instanceof ArkEnumType).flatMap((ty) => [...ty.variants.values()])
+  }
+
+  // The functions with which the host makes values, and calls closures.
+  private makers(): Func[] {
+    const list = {l: anyref}
+    const theList = asm`local.get 0 ref.cast ${this.listType}`
+    return [
+      this.func('newNum', {n: f64}, [anyref], {}, (a) => a`local.get $n ${this.convert('Num', 'Any')}`),
+      this.func('newList', {}, [anyref], {}, (a) => a`
+        i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`),
+      this.func('push', {...list, v: anyref}, [], {}, (a) => a`
+        ${theList} local.get $v ${this.listMethod('push', false)!.code} drop`),
+      this.func('newBytes', list, [anyref], {}, () => asm`${theList} call ${this.bytesFromList()}`),
+      this.lateFunc('newObject', {id: i32, ...list}, [anyref], {}, (a) => a`
+        ${this.builtinVariants().flatMap((variant) => {
+          const {id, fields} = this.layout(variant)
+          return a`
+            local.get $id i32.const ${id} i32.eq
+            if void
+              ${this.newVariant(variant, [...fields.values()].flatMap(({rep}, i) => a`
+                local.get $l ref.cast ${this.listType} i32.const ${i} call ${this.listItem()} ${this.convert('Any', rep)}`))}
+              return
+            end`
+        })}
+        unreachable`),
+      // If a value is a closure of a function of the host, get the function.
+      this.func('hostFunction', {v: anyref}, [anyref], {}, (a) => a`
+        local.get $v ref.cast ${this.closureType} struct.get ${this.closureType} 0 ref.is_null
+        if anyref local.get $v ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} 1 else ref.null any end`),
+      this.func('run', {task: externref, c: anyref, l: anyref}, [anyref], {}, (a) => a`
+        local.get $task global.set ${this.currentTask}
+        local.get $c ref.cast ${this.closureType} local.get $l ref.cast ${this.listType} call ${this.apply()}`),
+    ]
+  }
+
   // Structs.
 
   layout(ty: ArkStructType): Layout {
@@ -549,6 +700,7 @@ export class Runtime {
         ? a`local.get $v ref.cast ${this.objectType} ${this.getField(layout, name)}
           ${this.convert(layout.fields.get(name)!.rep, 'Any')} return`
         : undefined))}
+      ${this.ifHostObject(a, a`local.get $v call ${this.host(name, [anyref], [anyref], 'get')} return`)}
       ${this.invalidProperty(a)}
       unreachable`)
   }
@@ -559,6 +711,7 @@ export class Runtime {
         const field = layout.fields.get(name)
         return field === undefined ? undefined : a`${this.setField(layout, name, a`local.get $v`, a`local.get $x ${this.convert('Any', field.rep)}`)} return`
       })}
+      ${this.ifHostObject(a, a`local.get $v local.get $x call ${this.host(name, [anyref, anyref], [], 'set')} return`)}
       ${this.invalidProperty(a)}`)
   }
 
@@ -652,8 +805,12 @@ export class Runtime {
     return asm`${descriptor} ${members} struct.new ${this.layout(ty).objectType}`
   }
 
-  private newBuiltin(enumName: string, variantName: string, members: Code = []): Code {
-    const variant = (globalTypes.get(enumName) as ArkEnumType).variants.get(variantName)!
+  // A value of a built-in enum.
+  newBuiltin(enumName: string, variantName: string, members: Code = []): Code {
+    return this.newVariant((globalTypes.get(enumName) as ArkEnumType).variants.get(variantName)!, members)
+  }
+
+  private newVariant(variant: ArkStructType, members: Code): Code {
     return members.length === 0
       ? this.builtinVariant(variant)
       : this.newObject(variant, this.builtinVariantDescriptor(variant), members)
@@ -666,7 +823,7 @@ export class Runtime {
       [this.listType, ArkListTraitType],
       [this.bytesType, ArkBytesTraitType],
     ]
-    return this.func('descriptor of', {v: anyref}, [this.descriptorRef], {}, (a) => a`
+    return this.lateFunc('descriptor of', {v: anyref}, [this.descriptorRef], {}, (a) => a`
       local.get $v ref.test ${this.objectType}
       if void local.get $v ref.cast ${this.objectType} struct.get ${this.objectType} 0 return end
       ${cases.flatMap(([type, ty]) => a`
@@ -681,20 +838,33 @@ export class Runtime {
       if void ${this.builtinDescriptor(ArkStringTraitType)} return end
       local.get $v extern.convert_any call ${this.isMap()}
       if void ${this.builtinDescriptor(ArkMapTraitType)} return end
+      ${this.constants.has('$Dir')
+        ? a`local.get $v call ${this.host('isDir', [anyref], [i32])}
+          if void ${this.builtinDescriptor(ArkDirTraitType)} return end`
+        : []}
       ref.null ${this.descriptorType}`)
+  }
+
+  // Code to run if $v is an object of the host.
+  private ifHostObject(a: Assembler, code: Code): Code {
+    return this.usesHost ? a`local.get $v call ${this.isHostObject()} if void ${code} end` : []
   }
 
   // Look up a method of a value when the program runs.
   findMethod(name: string): Func {
     this.dynamicMethods.add(name)
-    return this.func(`find ${name}`, {v: anyref}, [this.closureRef], {d: this.descriptorRef, m: this.closureRef}, (a) => a`
+    return this.lateFunc(`find ${name}`, {v: anyref}, [this.closureRef], {d: this.descriptorRef, m: this.closureRef}, (a) => a`
       local.get $v ref.test ${this.descriptorType}
       if void ${this.error('Invalid method')} end
-      local.get $v call ${this.descriptorOf()} local.tee $d ref.is_null
+      local.get $v call ${this.descriptorOf()} local.tee $d ref.is_null i32.eqz
+      if void
+        local.get $d ${this.getMethod(name)} local.tee $m ref.is_null i32.eqz
+        if void local.get $m return end
+      end
+      ${this.ifHostObject(a, a`${this.hostClosure(a`local.get $v call ${this.host(name, [anyref], [anyref], 'method')}`)} return`)}
+      local.get $d ref.is_null
       if void ${this.error('Invalid object')} end
-      local.get $d ${this.getMethod(name)} local.tee $m ref.is_null
-      if void ${this.error('Invalid method')} end
-      local.get $m`)
+      ${this.error('Invalid method')}`)
   }
 
   // Strings.
@@ -718,7 +888,7 @@ export class Runtime {
     const methods = asm`struct.get ${this.descriptorType} 1`
     const bothAre = (a: Assembler, type: number) => a`
       local.get $x ref.test ${type} local.get $y ref.test ${type} i32.and`
-    return this.func('equals', {x: anyref, y: anyref}, [i32], {
+    return this.lateFunc('equals', {x: anyref, y: anyref}, [i32], {
       d: this.descriptorRef, e: this.descriptorRef, m: this.closureRef,
     }, (a) => a`
       local.get $x ref.test ${this.descriptorType}
@@ -726,6 +896,11 @@ export class Runtime {
         local.get $y ref.test eq
         if i32 local.get $x ref.cast eq local.get $y ref.cast eq ref.eq else i32.const 0 end return
       end
+      ${this.usesHost
+        ? a`
+          local.get $x call ${this.isHostObject()}
+          if void local.get $x local.get $y call ${this.host('equals', [anyref, anyref], [i32])} return end`
+        : []}
       local.get $x call ${this.descriptorOf()} local.tee $d ref.is_null
       if void ${this.error('Invalid object')} end
       local.get $d ${this.getMethod('equals')} local.tee $m ref.is_null i32.eqz
@@ -788,6 +963,29 @@ export class Runtime {
       case 'Never':
         return undefined
     }
+  }
+
+  // Code for one of Ark's mathematical functions, if `name' is one.
+  mathFn(name: string): Code | undefined {
+    if (name === 'sqrt') {
+      return asm`f64.sqrt`
+    }
+    return ['exp', 'log', 'sin', 'cos', 'tan'].includes(name)
+      ? asm`call ${this.imported('math', name, [f64], [f64])}`
+      : undefined
+  }
+
+  // The closure of the same function.
+  mathFnValue(name: string): Code | undefined {
+    const code = this.mathFn(name)
+    return code && asm`global.get ${this.constant(`closure of ${name}`, this.closureRef, () => {
+      const func = this.helper(`${name} (boxed)`, {
+        name, type: this.codeType(1), locals: [], code: [],
+      }, (func) => {
+        func.code = asm`local.get 1 ${this.convert('Any', 'Num')} ${code} ${this.convert('Num', 'Any')}`
+      })
+      return asm`ref.func ${func} struct.new ${this.closureType}`
+    })}`
   }
 
   private numMethod(name: string): BuiltinMethod | undefined {
@@ -1342,15 +1540,18 @@ export class Runtime {
       this.func('kind', v, [i32], {}, (a) => a`
         ${is(a, this.boxedNumType, kinds.Num)} ${is(a, this.bytesType, kinds.Bytes)}
         ${is(a, this.listType, kinds.List)} ${is(a, this.objectType, kinds.object)}
-        i32.const ${kinds.other}`),
+        ${is(a, this.closureType, kinds.closure)}
+        i32.const ${kinds.descriptor}`),
       this.func('toNum', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Num')}`),
       this.func('structId', v, [i32], {}, (a) => a`local.get $v ref.cast ${this.objectType} ${this.typeId()}`),
       this.func('length', v, [i32], {}, (a) => a`
         local.get $v ref.test ${this.bytesType}
-        if i32 local.get $v ref.cast ${this.bytesType} array.len
-        else local.get $v ${list} ${this.listLength()}
-        end`),
-      // Get an item of a List, a byte, or a member of an object.
+        if void local.get $v ref.cast ${this.bytesType} array.len return end
+        local.get $v ref.test ${this.descriptorType}
+        if void global.get ${this.memberCount} return end
+        local.get $v ${list} ${this.listLength()}`),
+      // Get an item of a List, a byte, or a member of an object or descriptor. A
+      // descriptor may not have all the members, in which case get null.
       this.lateFunc('item', {...v, i: i32}, [anyref], {}, (a) => a`
         ${this.forEachLayout(a, (layout) => [...layout.fields].flatMap(([name, {rep}], i) => a`
           local.get $i i32.const ${i} i32.eq
@@ -1361,6 +1562,11 @@ export class Runtime {
         if void
           local.get $v ref.cast ${this.bytesType} local.get $i array.get_u ${this.bytesType}
           f64.convert_i32_s ${this.convert('Num', 'Any')} return
+        end
+        local.get $v ref.test ${this.descriptorType}
+        if void
+          local.get $v ref.cast ${this.descriptorType} struct.get ${this.descriptorType} 2
+          local.get $i array.get ${this.membersType} return
         end
         local.get $v ${list} local.get $i call ${this.listItem()}`),
     ]
@@ -1399,16 +1605,29 @@ export class Runtime {
   }
 
   // Finish the code, and return the functions that JavaScript needs.
-  finish(): {inspectors: Func[], structs: StructInfo[]} {
+  finish(): {exported: Func[], structs: StructInfo[], memberNames: string[], run: Func | undefined} {
+    if (this.usesHost) {
+      // The host may make values of any built-in enum.
+      this.builtinVariants().forEach((variant) => this.builtinVariant(variant))
+      this.init.unshift(...asm`call ${this.host('current', [], [externref], 'task')} global.set ${this.currentTask}`)
+    }
     this.addDynamicMethods()
-    const inspectors = this.isInspected ? this.inspectors() : []
+    const exported = [
+      ...this.isInspected ? this.inspectors() : [],
+      ...this.usesHost ? this.makers() : [],
+    ]
     while (this.unfinished.length > 0) {
       this.unfinished.shift()!()
     }
     this.methodCount.init.push(...asm`i32.const ${this.methodIndices.size}`)
     this.memberCount.init.push(...asm`i32.const ${this.memberIndices.size}`)
-    const structs = [...this.layouts.values()].map(({id, name, fields}) => ({id, name, members: [...fields.keys()]}))
-    return {inspectors, structs}
+    const builtins = new Set<ArkType | undefined>(builtinDescriptors.keys())
+    const structs = [...this.layouts].map(([ty, {id, name, fields}]) => ({
+      id, name, members: [...fields.keys()], isBuiltin: builtins.has(ty.enumType),
+    }))
+    return {
+      exported, structs, memberNames: [...this.memberIndices.keys()], run: this.usesHost ? exported.at(-1) : undefined,
+    }
   }
 }
 

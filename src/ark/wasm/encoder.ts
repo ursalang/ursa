@@ -87,6 +87,7 @@ const op = {
   brIf: [0x0D],
   return: [0x0F],
   call: [0x10],
+  returnCall: [0x12],
   callRef: [0x14],
   drop: [0x1A],
   localGet: [0x20],
@@ -102,6 +103,7 @@ const op = {
   i32LtS: [0x48],
   i32LtU: [0x49],
   i32GtS: [0x4A],
+  i32LeS: [0x4C],
   i32GeS: [0x4E],
   f64Eq: [0x61],
   f64Ne: [0x62],
@@ -122,6 +124,7 @@ const op = {
   f64Abs: [0x99],
   f64Neg: [0x9A],
   f64Trunc: [0x9D],
+  f64Sqrt: [0x9F],
   f64Add: [0xA0],
   f64Sub: [0xA1],
   f64Mul: [0xA2],
@@ -173,10 +176,25 @@ export type Func = {
   importFrom?: [string, string]
 }
 
+// The operand of a branch: how many blocks out from it is its target, and the
+// number of `Levels' (see there) between them.
+export type Branch = {
+  depth: number
+  levels: number
+}
+
+// A place in the code of a level at which a function can be resumed, at any of
+// the resumption points with the numbers given. See `Levels'.
+type Resumption = {
+  first: number
+  last: number
+}
+
 // Code consists of bytes; functions and globals, which stand for their
-// indices, as they are not known until every import is; and source locations,
-// which are those of the instructions that they precede.
-export type Code = (number | Func | Global | Interval)[]
+// indices, as they are not known until every import is; the operands of
+// branches; and source locations, which are those of the instructions that they
+// precede. Until it is finished, code may also have Resumptions.
+export type Code = (number | Func | Global | Branch | Resumption | Interval)[]
 
 function isFunc(item: object): item is Func {
   return 'code' in item
@@ -184,6 +202,14 @@ function isFunc(item: object): item is Func {
 
 function isGlobal(item: object): item is Global {
   return 'init' in item
+}
+
+function isBranch(item: object): item is Branch {
+  return 'depth' in item
+}
+
+function isResumption(item: object): item is Resumption {
+  return 'last' in item
 }
 
 export type Global = {
@@ -272,8 +298,10 @@ export class ModuleBuilder {
           bytes.push(...unsigned(indices.get(item)!))
         } else if (isGlobal(item)) {
           bytes.push(...unsigned(globalIndices.get(item)!))
+        } else if (isBranch(item)) {
+          bytes.push(...unsigned(item.depth))
         } else {
-          locs.push([bytes.length, item])
+          locs.push([bytes.length, item as Interval])
         }
       }
       return {bytes, locs}
@@ -331,12 +359,12 @@ export class ModuleBuilder {
 // The words that can follow instructions in `assembler' code: block types, and
 // heap types.
 const typeWords = new Map<string, ValType>(Object.entries({
-  void: emptyBlock, i32, f64, anyref, externref, any: anyref, i31: i31Heap, eq: [0x6D],
+  void: emptyBlock, i32, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
 }))
 
 const signedOperandOps = new Set(['i32.const', 'ref.test', 'ref.cast', 'ref.null'])
 
-export type Assembler = (text: TemplateStringsArray, ...values: (number | Func | Global | Code)[]) => Code
+export type Assembler = (text: TemplateStringsArray, ...values: (number | Func | Global | Branch | Resumption | Code)[]) => Code
 
 // Returns a function for template literals that contain code as text, with an
 // instruction or operand in each word. The names given stand for the indices
@@ -381,3 +409,83 @@ export function assembler(locals: string[]): Assembler {
     return code
   }
 }
+
+// A function that can be suspended, and later resumed where it left off, is
+// a state machine. When it is resumed, it is called from its start, with a
+// local variable, the target, that holds the number of the resumption point at
+// which to continue; the target is 0 when it is first called.
+//
+// WebAssembly has no jumps into a block. So, each piece of code that is directly
+// inside a block, and may contain a resumption point, is a level. A level
+// starts by checking the target. If the resumption point is in the level,
+// it branches to it; if it is in a block in the level, it branches to the start
+// of that block, whose own level does the same.
+//
+// Values on the operand stack are lost when the function is suspended, so the
+// stack must be empty, other than for blocks outside the level, both at each
+// resumption point and at the start of each block that contains one.
+export class Levels {
+  private depth = 0
+
+  private count = 0
+
+  constructor(private readonly target: number) {}
+
+  // The number of resumption points so far.
+  get resumptionCount(): number {
+    return this.count
+  }
+
+  // The number of levels around the current code.
+  get current(): number {
+    return this.depth
+  }
+
+  // Code to mark a new resumption point, given code that suspends the function,
+  // after setting the target to the number of the resumption point.
+  suspend(suspend: Code): Code {
+    this.count += 1
+    return asm`
+      i32.const ${this.count} local.set ${this.target} ${suspend} ${{first: this.count, last: this.count}}
+      i32.const 0 local.set ${this.target}`
+  }
+
+  // Code to go before a block, if it contains any resumption points, given the
+  // number that there were before it.
+  enterBlock(countBefore: number): Code {
+    return countBefore === this.count ? [] : [{first: countBefore + 1, last: this.count}]
+  }
+
+  // Make the code of a level.
+  level(makeCode: () => Code): Code {
+    this.depth += 1
+    const code = makeCode()
+    this.depth -= 1
+    const resumptions = code.filter((item) => typeof item === 'object' && isResumption(item))
+    const checks = resumptions.flatMap(({last}, i) => (
+      asm`local.get ${this.target} i32.const ${last} i32.le_s br_if ${i + 1}`
+    ))
+    const res = resumptions.length === 0
+      ? []
+      : asm`
+        ${resumptions.flatMap(() => asm`block void`)}
+        local.get ${this.target} if void ${checks} end`
+    // Each resumption is at the end of a block.
+    let blocks = resumptions.length
+    for (const item of code) {
+      if (typeof item === 'object' && isResumption(item)) {
+        blocks -= 1
+        res.push(...op.end)
+      } else {
+        if (typeof item === 'object' && isBranch(item) && item.levels > 0) {
+          item.levels -= 1
+          item.depth += blocks
+        }
+        res.push(item)
+      }
+    }
+    return res
+  }
+}
+
+const asm = assembler([])

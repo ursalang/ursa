@@ -4,6 +4,7 @@
 
 import {once} from 'events'
 import path from 'path'
+import v8 from 'v8'
 import * as readline from 'readline'
 // eslint-disable-next-line n/no-deprecated-api -- Recoverable is only deprecated without `new'.
 import {Recoverable, start as startRepl, type ReplOptions} from 'repl'
@@ -371,7 +372,12 @@ async function runCode(source: string, args: Args) {
       if (args.interactive) {
         throw new Error('The WASM target does not support interactive mode yet')
       }
-      result = runWasm(arkToWasm(exp))
+      // Allow deep recursion. Compiled programs run on their own stacks, whose size
+      // is the smaller of these numbers of kilobytes; the main stack is not
+      // affected, as its size has already been set.
+      v8.setFlagsFromString('--stack-size=64000')
+      v8.setFlagsFromString('--wasm-stack-switching-stack-size=64000')
+      result = await runWasm(arkToWasm(exp))
     } else {
       const refs: ArkRef[] = []
       result = await evalArkJs(arkToJs(exp, prog), prog, session?.programImpls, refs)
