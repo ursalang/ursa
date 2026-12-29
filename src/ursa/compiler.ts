@@ -32,7 +32,9 @@ import {
   Frame, Environment, Location,
 } from '../ark/compiler-utils.js'
 import {type ArkState, ArkRuntimeError} from '../ark/interpreter.js'
-import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
+import {
+  ArkCompilerError, ArkCompilerErrors, formatTraceback, type TracedCall,
+} from '../ark/error.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {type Session} from '../ark/session.js'
 import {
@@ -120,31 +122,17 @@ class UrsaRuntimeError extends Error {
     options: ErrorOptions = {},
   ) {
     super(message, options)
-    const trace = []
+    const calls: TracedCall[] = []
     // Exclude top level stack frame from trace-back.
     for (let state: ArkState = ark; state.outerState !== undefined; state = state.outerState) {
-      const callerName = state.outerState.frame.debug.callerName
-      let fnLocation
-      if (state.outerState.outerState !== undefined) {
-        const fnName = callerName ?? '(anonymous function)'
-        fnLocation = `in ${fnName}`
-      } else {
-        fnLocation = 'at top level'
-      }
-      const sourceLoc = state.frame.debug.sourceLoc
-      if (sourceLoc !== undefined) {
-        const line = sourceLoc.getLineAndColumn()
-        trace.push(`line ${line.lineNum}\n    ${line.line}, ${fnLocation}`)
-      } else {
-        trace.push('(uninstrumented stack frame)')
-      }
+      calls.push({
+        sourceLoc: state.frame.debug.sourceLoc,
+        fnName: state.outerState.outerState === undefined
+          ? undefined
+          : state.outerState.frame.debug.callerName ?? '(anonymous function)',
+      })
     }
-    if (trace.length > 0) {
-      this.message += `
-
-Traceback (most recent call last)
-${trace.map((s) => `  ${s}`).join('\n')}`
-    }
+    this.message += formatTraceback(calls)
   }
 }
 
