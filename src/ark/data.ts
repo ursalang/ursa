@@ -149,10 +149,17 @@ ArkStringTraitType.methods = new Map([
   ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkStringTraitType))],
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkStringTraitType))],
+  ['lt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['leq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['gt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['geq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
+  ['padStart', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('width', ArkNumberTraitType), new ArkTypedId('pad', ArkStringTraitType)], ArkStringTraitType), false, 1)],
+  ['padEnd', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('width', ArkNumberTraitType), new ArkTypedId('pad', ArkStringTraitType)], ArkStringTraitType), false, 1)],
 ])
 
 ArkNumberTraitType.methods = new Map([
   ['toString', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
+  ['toFixed', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('digits', ArkNumberTraitType)], ArkStringTraitType))],
   ['pos', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['neg', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['bitwiseNot', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
@@ -398,7 +405,7 @@ ArkListTraitType.methods = new Map([
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
   ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
   ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
-  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
+  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType), false, 2)],
   ['sorted', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
   ['join', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType))],
@@ -552,7 +559,7 @@ ArkBytesTraitType.methods = new Map([
   ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkSelfType))],
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ArkNumberTraitType))],
-  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType))],
+  ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType), false, 2)],
   ['toStr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], optionType(ArkStringTraitType)))],
   ['iter', iterMethodType(ArkNumberTraitType)],
 ])

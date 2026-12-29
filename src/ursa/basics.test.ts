@@ -2462,7 +2462,47 @@ testGroup('Built-in methods', [
   ['["a", "b"].join("-")', 'a-b', ArkStringTraitType],
   ['let m = {"a": 1, "b": 2}; m.delete("a"); [m.has("a"), m.has("b")]', [false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
   ['(12).toString()', '12', ArkStringTraitType],
+  ['[(3.14159).toFixed(2), (-2).toFixed(3), (2.5).toFixed(0)]', ['3.14', '-2.000', '3'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  ['[1, 2, 3].slice(1)', [2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['[1, 2, 3].slice(-1)', [3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [1, 2]; let m = l.slice(); m.push(3); [l.len(), m.len()]', [2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['b"abcd".slice(2)', new Uint8Array([99, 100]), ArkBytesTraitType],
+  ['b"abcd".slice()', new Uint8Array([97, 98, 99, 100]), ArkBytesTraitType],
+  ['["a".padStart(3), "a".padEnd(3), "7".padStart(3, "0"), "a".padEnd(4, "xy"), "abc".padStart(2)]', ['  a', 'a  ', '007', 'axyx', 'abc'], new ArkInstantiatedType(ArkListTraitType, [ArkStringTraitType])],
+  // The type of a receiver can be found from a method with optional parameters.
+  ['let f = fn(s) { s.padStart(2) }; f("a")', ' a', ArkStringTraitType],
 ])
+
+testGroup('Comparison of strings', [
+  ['["a" < "b", "b" < "a", "a" < "a", "" < "a", "a" < "ab", "Z" < "a"]', [true, false, false, true, true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['["a" <= "b", "b" <= "a", "a" <= "a"]', [true, false, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['["a" > "b", "b" > "a", "a" > "a"]', [false, true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['["a" >= "b", "b" >= "a", "a" >= "a"]', [false, true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  ['let f = fn(s) { s < "b" }; [f("a"), f("c")]', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+  // Operands that could be either numbers or strings are taken to be numbers.
+  ['let f = fn(a, b) { a < b }; [f(1, 2), f(10, 9)]', [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
+])
+
+testCompileError('Comparison of a string with a number', '"a" < 1', `\
+Line 1, col 7:
+> 1 | "a" < 1
+            ^
+
+Expecting Str found Num`)
+
+testCompileError('Too many arguments for a method with optional parameters', '[1].slice(0, 1, 2)', `\
+Line 1, col 1:
+> 1 | [1].slice(0, 1, 2)
+      ^~~~~~~~~~~~~~~~~~
+
+Function with 3 parameters passed 4 arguments`)
+
+testCompileError('Too few arguments for a method with an optional parameter', '"a".padStart()', `\
+Line 1, col 1:
+> 1 | "a".padStart()
+      ^~~~~~~~~~~~~~
+
+Function with 3 parameters passed 1 arguments`)
 
 testGroup('Bytes', [
   ['b""', new Uint8Array(), ArkBytesTraitType],

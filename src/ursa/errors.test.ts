@@ -114,3 +114,17 @@ Line 1, col 1:
       ^~~~~~~~~~~~~~~~~~~~~~
 
 \`/dev/null' is not a file or directory`)
+
+testRuntimeError('Bad number of digits', '(1).toFixed(101)', `\
+Line 1, col 1:
+> 1 | (1).toFixed(101)
+      ^~~~~~~~~~~~~~~~
+
+toFixed: 101 is not a whole number from 0 to 100`)
+
+testRuntimeError('Bad width', '"a".padEnd(2 ** 40)', `\
+Line 1, col 1:
+> 1 | "a".padEnd(2 ** 40)
+      ^~~~~~~~~~~~~~~~~~~
+
+padEnd: 1099511627776 is not a possible width`)

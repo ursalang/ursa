@@ -201,7 +201,16 @@ export class ArkMethodType {
   constructor(
     public type: ArkFnType,
     public isPub: boolean = false,
+    // The number of parameters, at the end, whose arguments may be left out. Only
+    // built-in methods have them.
+    public optionalParams = 0,
   ) {}
+
+  // Whether the method can be given this many arguments, besides `self'.
+  acceptsArgs(num: number): boolean {
+    const max = this.type.params!.length - 1
+    return num <= max && num >= max - this.optionalParams
+  }
 }
 
 export class ArkTraitType {

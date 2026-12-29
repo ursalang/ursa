@@ -66,7 +66,7 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkVoidTraitType,
+  ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType, ArkVoidTraitType,
   ArkOperationTraitType, ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
@@ -952,7 +952,10 @@ class TypeChecker {
     if (exp.typeArgs !== undefined) {
       this.useTypeArgs(exp.typeArgs, [[method.type.typeParameters, fresh]])
     }
-    this.checkArgs(fnType.params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
+    const params = method.acceptsArgs(argTypes.length)
+      ? fnType.params!.slice(0, argTypes.length + 1)
+      : fnType.params
+    this.checkArgs(params, [receiver, ...argTypes], [exp.obj, ...exp.args], exp.sourceLoc)
     return fnType.returnType
   }
 
@@ -1149,9 +1152,8 @@ class TypeChecker {
       const receiver = isGeneric(candidate) ? this.freshInstance(candidate) : candidate
       const {method, env} = findMethod(receiver, d.exp.prop, this.builtinImpls)!
       const fnType = this.methodInstance(method, receiver, env)
-      const params = fnType.params?.slice(1)
-      const argsFit = params === undefined || (params.length === d.argTypes.length
-        && params.every((p, i) => this.unify(p.type, d.argTypes[i])))
+      const argsFit = method.acceptsArgs(d.argTypes.length)
+        && d.argTypes.every((ty, i) => this.unify(fnType.params![i + 1].type, ty))
       fits = argsFit && this.unify(fnType.returnType, d.result)
       return false
     })
@@ -1181,6 +1183,17 @@ class TypeChecker {
       }
     }
     return false
+  }
+
+  // If all that is known of the operands of an eligible deferred comparison is
+  // that they could be either Nums or Strs, assume that they are Nums. Return
+  // true if successful.
+  assumeNumComparison(eligible: (d: Deferred) => boolean): boolean {
+    const d = this.deferred.find((d) => d.exp instanceof ArkInvoke
+      && ['lt', 'leq', 'gt', 'geq'].includes(d.exp.prop) && eligible(d)
+      && [...d.exp.scope.traits, ...d.exp.scope.structs].every((t) => !t.methods.has(d.exp.prop))
+      && this.fitsInvocation(d, ArkNumberTraitType))
+    return d !== undefined && this.unifyWithCandidate(d.receiver, ArkNumberTraitType)
   }
 
   // Infer the type of an eligible deferred property access's object from a
@@ -1340,7 +1353,8 @@ class TypeChecker {
         continue
       }
       if (!this.inferReceiverFromMethodName(eligible)
-        && !this.inferReceiverFromPropertyName(eligible)) {
+        && !this.inferReceiverFromPropertyName(eligible)
+        && !this.assumeNumComparison(eligible)) {
         break
       }
     }

@@ -701,7 +701,10 @@ class Generator {
       const {params, result, code, operandCode = []} = method
       return asm`
         ${this.expAs(obj, rep)} ${operandCode}
-        ${params.flatMap((p, i) => asm`${this.expAs(args[i], p)} ${operandCode}`)}
+        ${params.flatMap((p, i) => (
+          // An argument that is left out is of type Any.
+          i < args.length ? asm`${this.expAs(args[i], p)} ${operandCode}` : runtime.convert('Void', p)
+        ))}
         ${locate(code, sourceLoc)} ${runtime.convert(result, resultRep, sourceLoc)}`
     }
     // Look up the method when the program runs.

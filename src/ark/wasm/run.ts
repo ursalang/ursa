@@ -32,15 +32,34 @@ type KeyMap = Map<Key, AnyValue>
 
 // The functions that programs can import, other than those whose names depend
 // on the program: see `makeImport'.
+// The longest string that `padStart' and `padEnd' will make. JavaScript
+// implementations have different limits, all greater than this.
+const maxWidth = 2 ** 28
+
+function checkWidth(method: string, width: number): number {
+  if (!Number.isSafeInteger(width) || width > maxWidth) {
+    throw new ArkNativeError(`${method}: ${width} is not a possible width`)
+  }
+  return width
+}
+
 const hostFunctions: Record<string, Record<string, unknown>> = {
   num: {
     mod: (x: number, y: number) => x % y,
     exp: (x: number, y: number) => x ** y,
     toString: (x: number) => x.toString(),
+    toFixed: (x: number, digits: number) => {
+      if (!Number.isSafeInteger(digits) || digits < 0 || digits > 100) {
+        throw new ArkNativeError(`toFixed: ${digits} is not a whole number from 0 to 100`)
+      }
+      return x.toFixed(digits)
+    },
   },
   math: Math as unknown as Record<string, unknown>,
   str: {
     split: (s: string, sep: string) => s.split(sep),
+    padStart: (s: string, width: number, pad: string) => s.padStart(checkWidth('padStart', width), pad),
+    padEnd: (s: string, width: number, pad: string) => s.padEnd(checkWidth('padEnd', width), pad),
     iter: (s: string) => [...s],
     encode: (s: string) => new TextEncoder().encode(s),
     decode: (bytes: number[]) => decodeUtf8(Uint8Array.from(bytes)) ?? null,
@@ -323,9 +342,15 @@ export class WasmRunner {
   }
 }
 
-// The indices of an array's items in the order in which JavaScript would sort
-// them.
+// The indices of an array's items in sorted order. If they are all numbers, they
+// are in numerical order, with NaNs last; otherwise, they are in the order in
+// which JavaScript would sort them, that is, as strings.
 function sortedOrder(items: unknown[]): number[] {
+  if (items.every((item) => typeof item === 'number')) {
+    return items.map((_, index) => index).toSorted((i, j) => (
+      Number(Number.isNaN(items[i])) - Number(Number.isNaN(items[j])) || items[i] - items[j]
+    ))
+  }
   const sorted = items.map((item, index) => ({index, toString: () => String(item)})).toSorted()
   const isUndefined = ({index}: {index: number}) => items[index] === undefined
   return [...sorted.filter((item) => !isUndefined(item)), ...sorted.filter(isUndefined)].map(({index}) => index)

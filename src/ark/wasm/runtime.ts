@@ -1101,6 +1101,9 @@ export class Runtime {
     if (name === 'toString') {
       return unary('Str', asm`call ${this.imported('num', 'toString', [f64], [externref])}`)
     }
+    if (name === 'toFixed') {
+      return binary('Str', asm`call ${this.imported('num', 'toFixed', [f64, f64], [externref])}`)
+    }
     const intMethod = intMethods.get(name)
     return intMethod === undefined
       ? numMethods.get(name)
@@ -1192,6 +1195,23 @@ export class Runtime {
         return binary('Bool', asm`call ${this.strEquals()}`, ['Str'])
       case 'add':
         return binary('Str', asm`call ${this.str('concat', [str, str], [nonNullExtern])}`, ['Str'])
+      case 'lt':
+      case 'leq':
+      case 'gt':
+      case 'geq': {
+        // Strings are compared by their UTF-16 code units.
+        const test = {
+          lt: asm`i32.lt_s`, leq: asm`i32.le_s`, gt: asm`i32.gt_s`, geq: asm`i32.ge_s`,
+        }[name]
+        return binary('Bool', asm`call ${this.str('compare', [str, str], [i32])} i32.const 0 ${test}`, ['Str'])
+      }
+      case 'padStart':
+      case 'padEnd':
+        return binary('Str', asm`call ${this.func(`Str.${name}`, {s: str, width: f64, pad: anyref}, [externref], {}, (a) => a`
+          local.get $s local.get $width
+          local.get $pad extern.convert_any call ${this.isStr()}
+          if externref local.get $pad extern.convert_any else ${this.stringConstant(' ')} end
+          call ${this.imported('str', name, [str, f64, str], [externref])}`)}`, ['Num', 'Any'])
       case 'len':
         return unary('Num', asm`call ${this.str('length', [str], [i32])} f64.convert_i32_s`)
       case 'get':
@@ -1521,8 +1541,7 @@ export class Runtime {
       end`)
   }
 
-  // Items are sorted as JavaScript does by default, that is, as strings. The
-  // host returns the order of the items' indices.
+  // The host returns the order of the items' indices: see `sortedOrder'.
   private listSorted(): Func {
     return this.func('List.sorted', {l: this.listRef}, [this.listRef], {
       r: this.listRef, order: externref, i: i32,

@@ -177,8 +177,10 @@ testGroup('Lists', [
   ['let l = [1, 2]; [l.pop().unwrapOr(0), l.pop().unwrapOr(0), l.pop().unwrapOr(7), l.len()]', [2, 1, 7, 0]],
   ['let l = [1, 2, 3, 4]; [l.slice(1, 3), l.slice(-1, 4), l.slice(2, 1), l.slice(0, 99)]', [[2, 3], [4], [], [1, 2, 3, 4]]],
   ['let l = ["a", "b", "c"]; l.slice(1, 3)', ['b', 'c']],
-  // Lists are sorted as strings.
-  ['[10, 9, 1, 100].sorted()', [1, 10, 100, 9]],
+  // Numbers are sorted as numbers, and other values as strings.
+  ['[10, 9, -1, 100, 0.5, -20].sorted()', [-20, -1, 0.5, 9, 10, 100]],
+  ['[1, 0 / 0, 1 / 0, -1 / 0, 0 / 0, 0].sorted()', [-Infinity, 0, 1, Infinity, NaN, NaN]],
+  ['["10", "9", "1"].sorted()', ['1', '10', '9']],
   ['["b", "a", "c"].sorted()', ['a', 'b', 'c']],
   ['let l = [3, 1, 2]; l.sorted(); l', [3, 1, 2]],
   ['["a", "b"].join("-") + [1, 2].join("")', 'a-b12'],
@@ -290,6 +292,10 @@ testGroup('Relaxed mode', [
   ['let f = fn(x: Any, y: Any): Any { x + y }; [f(1, 2), f("a", "b"), f(b"a", b"b")]', [3, 'ab', Uint8Array.of(97, 98)]],
   ['let f = fn(x: Any): Num { x.len() }; f("abc") + f([1]) + f(b"ab")', 6],
   ['let f = fn(x: Any): Any { x.slice(1, void) }; [f([1, 2]), f(b"abc")]', [[2], Uint8Array.of(98, 99)]],
+  ['let f = fn(x: Any): Any { x.slice(1) }; [f([1, 2]), f(b"abc")]', [[2], Uint8Array.of(98, 99)]],
+  ['let f = fn(x: Any, y: Any): Any { x < y }; [f("10", "9"), f(10, 9)]', [true, false]],
+  ['let f = fn(x: Any): Any { [x.padStart(2), x.padStart(2, "0")] }; f("1")', [' 1', '01']],
+  ['let l: List<Any> = [10, "9", 1]; l.sorted()', [1, 10, '9']],
   ['let f = fn(x: Any): Any { not x }; f(true)', false],
   ['let f = fn(x: Any): Any { x.unwrapOr(3) }; let o: Option<Num> = None; f(o)', 3],
   ['let f = fn(x: Any): Any { x.get("a") }; f({"a": 1}).value', 1],
