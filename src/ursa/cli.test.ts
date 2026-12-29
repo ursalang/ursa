@@ -140,6 +140,17 @@ test('REPL: Type aliases', replTest, [
   ['struct P { y: Num }'],
   ['Q {x = 1}', {error: 'Struct P cannot be used here: it is hidden by another type named P'}],
 ])
+test('REPL: Bounds of written types', replTest, [
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct P { x: Num }'],
+  ['let f = fn(b: Box<P>): Num {b.v.x}', {error: 'P does not implement Show, the bound of T'}],
+  ['impl Show for P { show: fn(self) {"p"} }'],
+  ['let f = fn(b: Box<P>): Num {b.v.x}'],
+  ['f(Box {v = P {x = 1}})', '1'],
+  ['struct Tree { kids: List<Box<Tree>> }; impl Show for Tree { show: fn(self) {"tree"} }'],
+  ['Tree {kids = []}.show()', "'tree'"],
+  ['typealias A<T: Show> = Box<T>'],
+  ['let g = fn(a: A<Num>): Num {1}', {error: 'Num does not implement Show, the bound of T'}],
+])
 test('REPL: Impls for built-in types', replTest, [
   ['trait Show { show: fn(self): Str; name: fn(): Str }'],
   ['impl Show for Num { show: fn(self): Str {"n"}; name: fn(): Str {"Num"} }'],

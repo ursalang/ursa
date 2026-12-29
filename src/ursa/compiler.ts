@@ -70,6 +70,9 @@ type ParserArgs = {
   // Where user-defined traits are used as the types of values, which is
   // checked once their methods are declared.
   traitUses: [ArkTraitType, Interval][]
+  // The type arguments of the generic types and aliases written in the
+  // program, whose bounds are checked by the type checker.
+  typeUses: [Map<ArkTypeVar, ArkType>, Interval][]
   // The program's impls for built-in types.
   builtinImpls: BuiltinImpls
   // Whether this is the top level of the program.
@@ -1058,20 +1061,11 @@ function declareMembers(a: ParserArgs, members: ParserNode, structType: ArkStruc
 function makeAlias(a: ParserArgs, decl: ParserNode): ArkTypeAlias {
   const [_typealias, ident, typeParams, _eq, typeNode] = decl.children
   const typeVars = newTypeVars(typeParams)
-  return new ArkTypeAlias(ident.sourceString, typeVars, () => {
-    const bounded = typeParams.children.at(0)?.children[1].asIteration().children.find(
-      (p) => p.children[1].children.length > 0,
-    )
-    if (bounded !== undefined) {
-      a.errors.push(new ArkCompilerError('The type parameters of a type alias cannot have bounds', bounded.source))
-      return ArkUnknownType
-    }
-    return typeNode.toType({
-      ...withTypeParams(a, typeParams, typeVars),
-      // If the alias is of a trait, what matters is where the alias is used.
-      inBound: typeNode.children[0].ctorName === 'NamedType',
-    })
-  })
+  return new ArkTypeAlias(ident.sourceString, typeVars, () => typeNode.toType({
+    ...withTypeParams(a, typeParams, typeVars),
+    // If the alias is of a trait, what matters is where the alias is used.
+    inBound: typeNode.children[0].ctorName === 'NamedType',
+  }))
 }
 
 // Declare the structs, enums, traits, type aliases and impls declared in a
@@ -1223,6 +1217,7 @@ function compileDefaults(
         types: a.types,
         builtinImpls: a.builtinImpls,
         traitUses: a.traitUses,
+        typeUses: a.typeUses,
         relaxed: a.relaxed,
         decls: a.decls,
         laterLets: a.laterLets,
@@ -1875,6 +1870,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
         types: this.args.a.types,
         builtinImpls: this.args.a.builtinImpls,
         traitUses: this.args.a.traitUses,
+        typeUses: this.args.a.typeUses,
         decls: this.args.a.decls,
         relaxed: this.args.a.relaxed,
         errors: this.args.a.errors,
@@ -2208,6 +2204,12 @@ function namedType(a: ParserArgs, ident: ParserNode, typeArgs?: ParserNode): Ark
     ))
     return ArkUnknownType
   }
+  if (args !== undefined) {
+    a.typeUses.push([
+      new Map(typeParams.map((param, i) => [param, args[i]])),
+      ident.source.coverageWith(typeArgs!.source),
+    ])
+  }
   if (basicTy instanceof ArkTypeAlias) {
     const aliasType = basicTy.getType()
     if (aliasType === undefined) {
@@ -2321,6 +2323,7 @@ export function compile(
     topScope,
     types: session?.types,
     traitUses: [] as [ArkTraitType, Interval][],
+    typeUses: [] as [Map<ArkTypeVar, ArkType>, Interval][],
     builtinImpls: new Map(session?.builtinImpls),
     sessionStructs: session?.structs(),
     relaxed: options.relaxed,
@@ -2332,7 +2335,7 @@ export function compile(
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))
   }
   if (args.errors.length === 0) {
-    const typeErrors = typecheck(exp, options.relaxed, args.builtinImpls, session)
+    const typeErrors = typecheck(exp, options.relaxed, args.builtinImpls, session, args.typeUses)
     if (typeErrors.length > 0) {
       throw new ArkCompilerErrors(typeErrors.map((e) => e.message))
     }

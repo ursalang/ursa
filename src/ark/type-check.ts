@@ -252,6 +252,12 @@ export function substitute(ty: ArkType, env: Map<ArkTypeVar, ArkType>): ArkType 
 export function expandAlias(alias: ArkTypeAlias, aliasType: ArkType, typeArgs?: ArkType[]): ArkType {
   const args = typeArgs ?? alias.typeParameters.map((p) => new ArkTypeVar(undefined, p.name))
   const env = new Map(alias.typeParameters.map((p, i) => [p, args[i]]))
+  // Type arguments that are not given must still satisfy the alias's bounds.
+  if (typeArgs === undefined) {
+    alias.typeParameters.forEach((p, i) => {
+      (args[i] as ArkTypeVar).bounds = p.bounds.map((b) => substitute(b, env))
+    })
+  }
   const ty = mapType(aliasType, (t) => {
     if (t instanceof ArkTypeVar && !t.isRigid && !env.has(t)) {
       env.set(t, new ArkTypeVar(undefined, t.name))
@@ -562,7 +568,7 @@ class TypeChecker {
 
   // An instance of a generic type whose type arguments are to be inferred.
   freshInstance(ty: ArkStructType | ArkTraitType): ArkInstantiatedType {
-    return new ArkInstantiatedType(ty, ty.typeParameters.map(() => this.newVar()))
+    return new ArkInstantiatedType(ty, ty.typeParameters.map((p) => new ArkTypeVar(this.level, p.name)))
   }
 
   // Give a level to type variables made by the compiler, which have none.
@@ -1396,6 +1402,28 @@ class TypeChecker {
     }
     this.useLoc = undefined
     return ok
+  }
+
+  // Check that the type arguments of a type or alias written in the program
+  // satisfy the bounds of its type parameters. The impls that they need may
+  // come after the type, so that the type of a struct's member may need an impl
+  // for the struct.
+  checkWrittenType(typeArgs: Map<ArkTypeVar, ArkType>, source: Interval) {
+    for (const [param, arg] of typeArgs) {
+      this.adopt(arg, this.level)
+      if (!this.satisfiesBounds(arg, param.bounds.map((b) => substitute(b, typeArgs)), param)
+        && !this.isReported(this.boundFailure!, source)) {
+        this.error(this.boundFailure!, source)
+      }
+    }
+  }
+
+  // Whether an error has been reported for an expression that includes
+  // `source`, such as a literal of the type there.
+  isReported(message: string, source: Interval): boolean {
+    return this.errors.some((e) => e.source !== undefined
+      && e.source.startIdx <= source.startIdx && e.source.endIdx >= source.endIdx
+      && e.message === new ArkCompilerError(message, e.source).message)
   }
 
   // Check the members of a literal of a declared struct.
@@ -2311,6 +2339,8 @@ export function typecheck(
   builtinImpls: BuiltinImpls = new Map(),
   // In interactive mode, what is known from earlier lines.
   session?: Session,
+  // The type arguments written in the program, and where.
+  typeUses: [Map<ArkTypeVar, ArkType>, Interval][] = [],
 ): ArkCompilerError[] {
   const checker = new TypeChecker(builtinImpls)
   if (session !== undefined) {
@@ -2325,6 +2355,13 @@ export function typecheck(
   if (!relaxed) {
     checker.checkForAny()
   }
+  // Checking the types must not affect inference, so undo any changes.
+  checker.tryUnifying(() => {
+    for (const [typeArgs, source] of typeUses) {
+      checker.checkWrittenType(typeArgs, source)
+    }
+    return false
+  })
   checker.resolveTypes()
   return checker.errors
 }

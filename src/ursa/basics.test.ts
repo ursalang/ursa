@@ -1470,6 +1470,154 @@ Line 1, col 117:
 
 Struct Box already implements A`)
 
+testGroup('Bounds of the types written in a program', [
+  // A type parameter with the bound that a type needs.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; struct S<T: Show> { b: Box<T> }; let f = fn<T: Show>(b: Box<T>): Str { b.v.show() }; f(S {b = Box {v = Yes {x = 1}}}.b)', 'yes', ArkStringTraitType],
+  // Self satisfies the super-traits of a trait.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; trait M: Show { m: fn(self, b: Box<Self>): Str }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; impl M for Yes { m: fn(self, b) { b.v.show() } }; let y = Yes {x = 1}; y.m(Box {v = y})', 'yes', ArkStringTraitType],
+  // Type arguments that are not given are not checked.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let f = fn(b: Box): Num { 1 }; 1', 1, ArkNumberTraitType],
+  // A type may come before the impl that it needs, even in an inner block.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let f = fn(b: Box<Yes>): Num { let o: Option<Box<Yes>> = None; b.v.x }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; f(Box {v = Yes {x = 1}})', 1, ArkNumberTraitType],
+  // So a struct's members may need its own impls.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct Tree { kids: List<Box<Tree>> }; impl Show for Tree { show: fn(self) { "tree" } }; Tree {kids = [Box {v = Tree {kids = []}}]}.kids.get(0).v.show()', 'tree', ArkStringTraitType],
+])
+
+testRelaxedGroup('Any satisfies the bounds of written types', [
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let f = fn(b: Box<Any>): Num { 1 }; 1', 1, ArkNumberTraitType],
+])
+
+testCompileError('Type of a parameter that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(b: Box<Num>): Num { 1 }', `\
+Line 1, col 73:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(b: Box<Num>): Num { 1 }
+                                                                              ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Return type that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(): Option<Box<Num>> { None }', `\
+Line 1, col 80:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(): Option<Box<Num>> { None }
+                                                                                     ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type annotation that does not satisfy a bound', 'trait Show { show: fn(self): Str }; enum E<T: Show> { A {v: T}; B }; let e: E<Num> = E.B; 1', `\
+Line 1, col 77:
+> 1 | trait Show { show: fn(self): Str }; enum E<T: Show> { A {v: T}; B }; let e: E<Num> = E.B; 1
+                                                                                  ^~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type inside another type that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let o: Option<Box<Num>> = None; 1', `\
+Line 1, col 81:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let o: Option<Box<Num>> = None; 1
+                                                                                      ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type inside a function type that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(g: fn(b: Box<Num>): Num): Num { 1 }', `\
+Line 1, col 79:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn(g: fn(b: Box<Num>): Num): Num { 1 }
+                                                                                    ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type of a struct member that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S { b: Box<Num> }; 1', `\
+Line 1, col 81:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S { b: Box<Num> }; 1
+                                                                                      ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type of a variant member that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; enum E { A {b: Box<Num>}; B }; 1', `\
+Line 1, col 82:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; enum E { A {b: Box<Num>}; B }; 1
+                                                                                       ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type in a trait that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; trait M { m: fn(self, b: Box<Num>): Num }; 1', `\
+Line 1, col 92:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; trait M { m: fn(self, b: Box<Num>): Num }; 1
+                                                                                                 ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Self that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; trait M { m: fn(self, b: Box<Self>): Num }; 1', `\
+Line 1, col 92:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; trait M { m: fn(self, b: Box<Self>): Num }; 1
+                                                                                                 ^~~~~~~~~
+
+Self does not implement Show, the bound of T`)
+
+testCompileError('Type parameter of a struct without the bound that a member needs', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { b: Box<T> }; 1', `\
+Line 1, col 84:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { b: Box<T> }; 1
+                                                                                         ^~~~~~
+
+T does not implement Show, the bound of T`)
+
+testCompileError('Type parameter of a function without the bound that a parameter needs', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn<T>(b: Box<T>): Num { 1 }', `\
+Line 1, col 76:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; fn<T>(b: Box<T>): Num { 1 }
+                                                                                 ^~~~~~
+
+T does not implement Show, the bound of T`)
+
+testCompileError('Trait in an impl that does not satisfy a bound', 'trait Show { show: fn(self): Str }; trait Get<T: Show> { get: fn(self): T }; struct G { x: Num }; impl Get<Num> for G { get: fn(self) { self.x } }; 1', `\
+Line 1, col 104:
+> 1 | trait Show { show: fn(self): Str }; trait Get<T: Show> { get: fn(self): T }; struct G { x: Num }; impl Get<Num> for G { get: fn(self) { self.x } }; 1
+                                                                                                             ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Trait in a bound that does not satisfy a bound', 'trait Show { show: fn(self): Str }; trait Get<T: Show> { get: fn(self): T }; fn<T: Get<Num>>(x: T): Num { x.get() }', `\
+Line 1, col 84:
+> 1 | trait Show { show: fn(self): Str }; trait Get<T: Show> { get: fn(self): T }; fn<T: Get<Num>>(x: T): Num { x.get() }
+                                                                                         ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type argument in an expression that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { l: List<T> }; impl<T> S<T> { new: fn(): Self { S {l = []} } }; S<Box<Num>>.new(); 1', `\
+Line 1, col 146:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { l: List<T> }; impl<T> S<T> { new: fn(): Self { S {l = []} } }; S<Box<Num>>.new(); 1
+                                                                                                                                                       ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type that does not satisfy the condition of an impl', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; let o: Option<Box<Box<Num>>> = None; 1', `\
+Line 1, col 153:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; let o: Option<Box<Box<Num>>> = None; 1
+                                                                                                                                                              ^~~~~~~~
+
+Num does not implement Show, the bound of T
+
+Line 1, col 149:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; impl<T: Show> Show for Box<T> { show: fn(self) { self.v.show() } }; let o: Option<Box<Box<Num>>> = None; 1
+                                                                                                                                                          ^~~~~~~~~~~~~
+
+Box<Num> does not implement Show, as Num does not implement Show, the bound of T`)
+
+testCompileError('Value and annotation that do not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let b: Box<Num> = Box<Num> {v = 1}; 1', `\
+Line 1, col 85:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let b: Box<Num> = Box<Num> {v = 1}; 1
+                                                                                          ^~~~~~~~~~~~~~~~
+
+Num does not implement Show, the bound of T
+
+Line 1, col 74:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; let b: Box<Num> = Box<Num> {v = 1}; 1
+                                                                               ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Variant that does not satisfy a bound', 'trait Show { show: fn(self): Str }; enum E<T: Show> { A {v: T}; B }; E.A {v = 1}; 1', `\
+Line 1, col 79:
+> 1 | trait Show { show: fn(self): Str }; enum E<T: Show> { A {v: T}; B }; E.A {v = 1}; 1
+                                                                                    ^
+
+Num does not implement Show, the bound of T`)
+
 testCompileError('Struct literal that does not satisfy a bound', 'trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box {v = 1}', `\
 Line 1, col 67:
 > 1 | trait A { a: fn(self): Num }; struct Box<T: A> { v: T }; Box {v = 1}
@@ -2978,12 +3126,71 @@ Line 1, col 28:
 
 A does not take type arguments`)
 
-testCompileError('Type alias with a bound', 'typealias A<T: Num> = List<T>; 1', `\
-Line 1, col 13:
-> 1 | typealias A<T: Num> = List<T>; 1
-                  ^~~~~~
+testGroup('Type aliases with bounds', [
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; typealias A<T: Show> = Box<T>; let f = fn<T: Show>(a: A<T>): Str { a.v.show() }; f(A<Yes> {v = Yes {x = 1}})', 'yes', ArkStringTraitType],
+  // The type arguments may be left out.
+  ['trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; typealias A<T: Show> = Box<T>; let a: A = Box {v = Yes {x = 1}}; a.v.show()', 'yes', ArkStringTraitType],
+  // A bound that the type does not need.
+  ['trait Show { show: fn(self): Str }; struct Yes { x: Num }; impl Show for Yes { show: fn(self) { "yes" } }; typealias A<T: Show> = List<T>; let l: A = [Yes {x = 1}]; l.get(0).show()', 'yes', ArkStringTraitType],
+  // A bound may refer to an earlier type parameter.
+  ['trait Get<T> { get: fn(self): T }; struct G { x: Num }; impl Get<Num> for G { get: fn(self) { self.x } }; typealias P<T, U: Get<T>> = Map<T, U>; let m: P<Num, G> = {1: G {x = 2}}; m.get(1).unwrapOr(G {x = 3}).get()', 2, ArkNumberTraitType],
+])
 
-The type parameters of a type alias cannot have bounds`)
+testCompileError('Type alias of a type that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A = Box<Num>; 1', `\
+Line 1, col 81:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A = Box<Num>; 1
+                                                                                      ^~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type alias without the bound that its type needs', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T> = Box<T>; 1', `\
+Line 1, col 84:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T> = Box<T>; 1
+                                                                                         ^~~~~~
+
+T does not implement Show, the bound of T`)
+
+testCompileError('Type alias whose type argument does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; fn(b: A<Num>): Num { 1 }', `\
+Line 1, col 104:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; fn(b: A<Num>): Num { 1 }
+                                                                                                             ^~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type alias with a bound that its type does not need', 'trait Show { show: fn(self): Str }; typealias A<T: Show> = List<T>; let l: A<Num> = [1]; 1', `\
+Line 1, col 76:
+> 1 | trait Show { show: fn(self): Str }; typealias A<T: Show> = List<T>; let l: A<Num> = [1]; 1
+                                                                                 ^~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type alias with a bound whose type argument is inferred', 'trait Show { show: fn(self): Str }; typealias A<T: Show> = List<T>; let l: A = [1]; 1', `\
+Line 1, col 80:
+> 1 | trait Show { show: fn(self): Str }; typealias A<T: Show> = List<T>; let l: A = [1]; 1
+                                                                                     ^~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Type alias of a type alias with a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; typealias C<T> = List<A<T>>; 1', `\
+Line 1, col 120:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; typealias C<T> = List<A<T>>; 1
+                                                                                                                             ^~~~
+
+T does not implement Show, the bound of T`)
+
+testCompileError('Type alias in an expression that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; A<Num> {v = 1}; 1', `\
+Line 1, col 98:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; typealias A<T: Show> = Box<T>; A<Num> {v = 1}; 1
+                                                                                                       ^~~~~~~~~~~~~~
+
+Num does not implement Show, the bound of T`)
+
+testCompileError('Function of a type alias that does not satisfy a bound', 'trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { l: List<T> }; impl<T> S<T> { new: fn(): Self { S {l = []} } }; typealias A<T: Show> = S<Box<T>>; A<Num>.new(); 1', `\
+Line 1, col 178:
+> 1 | trait Show { show: fn(self): Str }; struct Box<T: Show> { v: T }; struct S<T> { l: List<T> }; impl<T> S<T> { new: fn(): Self { S {l = []} } }; typealias A<T: Show> = S<Box<T>>; A<Num>.new(); 1
+                                                                                                                                                                                       ^~~~~~
+
+Num does not implement Show, the bound of T`)
 
 testCompileError('Type alias of a generic function type', 'typealias Id = fn<T>(x: T): T; let id: Id = fn<T>(x: T): T { x }; id(1)', `\
 Line 1, col 40:
