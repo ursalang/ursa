@@ -136,11 +136,13 @@ export class WasmRunner {
   private load(program: WasmProgram) {
     const options = {builtins: ['js-string']}
     const module = new WebAssembly.Module(program.bytes, options)
-    const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
-    for (const {module: moduleName, name} of WebAssembly.Module.imports(module)) {
-      imports[moduleName] ??= Object.create(null) as Record<string, WebAssembly.ImportValue>
-      imports[moduleName][name] = this.makeImport(moduleName, name) as WebAssembly.ImportValue
-    }
+    // Make each import when it is asked for: Safari's `Module.imports' can't
+    // describe those whose types are not JavaScript's.
+    const imports = new Proxy<WebAssembly.Imports>({}, {
+      get: (_, moduleName) => new Proxy<WebAssembly.ModuleImports>({}, {
+        get: (_target, name) => this.makeImport(moduleName as string, name as string),
+      }),
+    })
     const {exports} = new WebAssembly.Instance(module, imports)
     for (const [name, value] of Object.entries(exports)) {
       if (value instanceof WebAssembly.Global) {
