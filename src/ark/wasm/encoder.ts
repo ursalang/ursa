@@ -1,0 +1,285 @@
+// Write WebAssembly modules in the binary format.
+// © Reuben Thomas 2026
+// Released under the GPL version 3, or (at your option) any later version.
+
+/* eslint-disable @stylistic/array-element-newline -- code is easier to read with one instruction on each line. */
+
+import {type Interval} from 'ohm-js'
+
+type Bytes = number[]
+
+// An unsigned number, in LEB128.
+export function unsigned(n: number): Bytes {
+  const res = []
+  do {
+    const byte = n % 128
+    n = Math.floor(n / 128)
+    res.push(n > 0 ? byte + 128 : byte)
+  } while (n > 0)
+  return res
+}
+
+// A signed number, in LEB128.
+export function signed(n: number): Bytes {
+  const res = []
+  for (;;) {
+    const byte = n & 127
+    n >>= 7
+    if ((n === 0 && byte < 64) || (n === -1 && byte >= 64)) {
+      return [...res, byte]
+    }
+    res.push(byte + 128)
+  }
+}
+
+export function float64(x: number): Bytes {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, x, true)
+  return Array.from({length: 8}, (_, i) => view.getUint8(i))
+}
+
+function sized(bytes: Bytes): Bytes {
+  return [...unsigned(bytes.length), ...bytes]
+}
+
+function name(s: string): Bytes {
+  return sized([...new TextEncoder().encode(s)])
+}
+
+function vector(items: Bytes[]): Bytes {
+  return [...unsigned(items.length), ...items.flat()]
+}
+
+function section(id: number, items: Bytes[]): Bytes {
+  return items.length === 0 ? [] : [id, ...sized(vector(items))]
+}
+
+// Value types.
+export type ValType = Bytes
+export const i32: ValType = [0x7F]
+export const f64: ValType = [0x7C]
+export const anyref: ValType = [0x6E]
+export const funcref: ValType = [0x70]
+// A reference, which may be null, to a value of the type with the given index.
+export function refNull(type: number): ValType {
+  return [0x63, ...signed(type)]
+}
+
+// The type of a block that has no result.
+export const emptyBlock: Bytes = [0x40]
+
+// Instructions, with their immediate operands where those are fixed.
+export const op = {
+  unreachable: [0x00],
+  block: [0x02],
+  loop: [0x03],
+  if: [0x04],
+  else: [0x05],
+  end: [0x0B],
+  br: [0x0C],
+  return: [0x0F],
+  call: [0x10],
+  callRef: [0x14],
+  drop: [0x1A],
+  localGet: [0x20],
+  localSet: [0x21],
+  localTee: [0x22],
+  globalGet: [0x23],
+  globalSet: [0x24],
+  i32Const: [0x41],
+  f64Const: [0x44],
+  i32Eqz: [0x45],
+  i32Eq: [0x46],
+  i32Ne: [0x47],
+  f64Eq: [0x61],
+  f64Ne: [0x62],
+  f64Lt: [0x63],
+  f64Gt: [0x64],
+  f64Le: [0x65],
+  f64Ge: [0x66],
+  i32And: [0x71],
+  i32Or: [0x72],
+  i32Xor: [0x73],
+  i32Shl: [0x74],
+  i32ShrS: [0x75],
+  i32ShrU: [0x76],
+  i64RemS: [0x81],
+  f64Abs: [0x99],
+  f64Neg: [0x9A],
+  f64Trunc: [0x9D],
+  f64Add: [0xA0],
+  f64Sub: [0xA1],
+  f64Mul: [0xA2],
+  f64Div: [0xA3],
+  f64Copysign: [0xA6],
+  i32WrapI64: [0xA7],
+  f64ConvertI32S: [0xB7],
+  f64ConvertI32U: [0xB8],
+  f64ConvertI64S: [0xB9],
+  refNull: [0xD0],
+  refFunc: [0xD2],
+  structNew: [0xFB, 0x00],
+  structNewDefault: [0xFB, 0x01],
+  structGet: [0xFB, 0x02],
+  structSet: [0xFB, 0x05],
+  refTest: [0xFB, 0x14],
+  refCast: [0xFB, 0x16],
+  refI31: [0xFB, 0x1C],
+  i31GetS: [0xFB, 0x1D],
+  i64TruncSatF64S: [0xFC, 0x06],
+}
+
+// The heap type of small integers, an operand of `op.refTest' and
+// `op.refCast'.
+export const i31Heap: Bytes = [0x6C]
+
+// A function, which may be imported.
+export type Func = {
+  name: string
+  // The index of the function's type.
+  type: number
+  // The types of its local variables, other than its parameters.
+  locals: ValType[]
+  code: Code
+  // For an imported function, the module and name that it is imported from.
+  importFrom?: [string, string]
+}
+
+// Code consists of bytes; functions, which stand for their indices, as they
+// are not known until every import is; and source locations, which are those of
+// the instructions that they precede.
+export type Code = (number | Func | Interval)[]
+
+function isFunc(item: Func | Interval): item is Func {
+  return 'code' in item
+}
+
+type Global = {
+  type: ValType
+  isMutable: boolean
+  init: Code
+}
+
+// Where instructions are in a module, by their offset from its start.
+export type SourcePositions = Map<number, Interval>
+
+export class ModuleBuilder {
+  private readonly types: Bytes[] = []
+
+  private readonly typeIndices = new Map<string, number>()
+
+  private readonly functions: Func[] = []
+
+  private readonly globals: Global[] = []
+
+  // The index of a type, which is added if it is new.
+  private addType(type: Bytes): number {
+    const key = type.join(',')
+    let index = this.typeIndices.get(key)
+    if (index === undefined) {
+      index = this.types.length
+      this.types.push(type)
+      this.typeIndices.set(key, index)
+    }
+    return index
+  }
+
+  funcType(params: ValType[], results: ValType[]): number {
+    return this.addType([0x60, ...vector(params), ...vector(results)])
+  }
+
+  // A struct type that may have subtypes, and may be a subtype of another.
+  structType(fields: {type: ValType, isMutable?: boolean}[], superType?: number): number {
+    return this.addType([
+      0x50,
+      ...vector(superType === undefined ? [] : [unsigned(superType)]),
+      0x5F,
+      ...vector(fields.map(({type, isMutable}) => [...type, isMutable ? 1 : 0])),
+    ])
+  }
+
+  addFunction(func: Func): Func {
+    this.functions.push(func)
+    return func
+  }
+
+  // Returns the index of the global.
+  addGlobal(global: Global): number {
+    this.globals.push(global)
+    return this.globals.length - 1
+  }
+
+  // Write the module, which exports the given functions under their names.
+  build(exported: Func[]): {bytes: Uint8Array<ArrayBuffer>, functions: Func[], positions: SourcePositions} {
+    const imports = this.functions.filter((f) => f.importFrom !== undefined)
+    const defined = this.functions.filter((f) => f.importFrom === undefined)
+    const functions = [...imports, ...defined]
+    const indices = new Map(functions.map((f, i) => [f, i]))
+    const referenced = new Set<Func>()
+
+    // Returns the source locations in the code by their offsets from its start.
+    const assemble = (code: Code): {bytes: Bytes, locs: [number, Interval][]} => {
+      const bytes: Bytes = []
+      const locs: [number, Interval][] = []
+      for (const item of code) {
+        if (typeof item === 'number') {
+          bytes.push(item)
+        } else if (isFunc(item)) {
+          if (bytes.at(-1) === op.refFunc[0]) {
+            referenced.add(item)
+          }
+          bytes.push(...unsigned(indices.get(item)!))
+        } else {
+          locs.push([bytes.length, item])
+        }
+      }
+      return {bytes, locs}
+    }
+
+    const bodies = defined.map((f) => {
+      const {bytes, locs} = assemble(f.code)
+      const locals = vector(f.locals.map((type) => [1, ...type]))
+      const body = [...locals, ...bytes, ...op.end]
+      const start = unsigned(body.length).length + locals.length
+      return {
+        bytes: sized(body),
+        locs: locs.map(([offset, loc]): [number, Interval] => [start + offset, loc]),
+      }
+    })
+    const globals = this.globals.map(({type, isMutable, init}) => [
+      ...type, isMutable ? 1 : 0, ...assemble(init).bytes, ...op.end,
+    ])
+    const start = [
+      0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0,
+      ...section(1, this.types),
+      ...section(2, imports.map((f) => [
+        ...name(f.importFrom![0]), ...name(f.importFrom![1]), 0, ...unsigned(f.type),
+      ])),
+      ...section(3, defined.map((f) => unsigned(f.type))),
+      ...section(6, globals),
+      ...section(7, exported.map((f) => [...name(f.name), 0, ...unsigned(indices.get(f)!)])),
+      // Functions used by `ref.func' must be declared.
+      ...referenced.size === 0
+        ? []
+        : section(9, [[3, 0, ...vector([...referenced].map((f) => unsigned(indices.get(f)!)))]]),
+    ]
+    const code = section(10, bodies.map(({bytes}) => bytes))
+    const names = [
+      ...name('name'),
+      1, ...sized(vector(functions.map((f, i) => [...unsigned(i), ...name(f.name)]))),
+    ]
+    const positions: SourcePositions = new Map()
+    let offset = start.length + code.length
+    for (const {bytes, locs} of bodies.toReversed()) {
+      offset -= bytes.length
+      for (const [locOffset, loc] of locs) {
+        positions.set(offset + locOffset, loc)
+      }
+    }
+    return {
+      bytes: Uint8Array.from([...start, ...code, 0, ...sized(names)]),
+      functions,
+      positions,
+    }
+  }
+}

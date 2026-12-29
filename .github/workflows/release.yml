@@ -26,6 +26,8 @@ jobs:
           node-version: 26
       - name: Install Topiary
         run: cargo install topiary-cli --locked
+      - name: Install Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
       - name: Install dependencies
         run: npm install
       # The slow tests can take nearly 5 minutes, AVA's usual timeout here.

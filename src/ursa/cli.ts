@@ -35,6 +35,8 @@ import {
   arkToJs, evalArkJs, preludeJs, runtimeContext,
 } from '../ark/compiler/index.js'
 import {expToInst} from '../ark/flatten.js'
+import {arkToWasm} from '../ark/wasm/compiler.js'
+import {runWasm} from '../ark/wasm/run.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -75,7 +77,7 @@ strictness.add_argument('--strict', {
   action: 'store_false', dest: 'relaxed', help: 'forbid the type Any [default otherwise]',
 })
 parser.add_argument('--target', {
-  default: 'ark', choices: ['ark', 'js'], help: 'compile target to use [default: ark]',
+  default: 'ark', choices: ['ark', 'js', 'wasm'], help: 'compile target to use [default: ark]',
 })
 
 const subparsers = parser.add_subparsers({description: 'action to take'})
@@ -365,6 +367,11 @@ async function runCode(source: string, args: Args) {
       const flat = expToInst(exp, session?.programImpls)
       ark.inst = flat
       result = await runWithTraceback(ark)
+    } else if (args.target === 'wasm') {
+      if (args.interactive) {
+        throw new Error('The WASM target does not support interactive mode yet')
+      }
+      result = runWasm(arkToWasm(exp))
     } else {
       const refs: ArkRef[] = []
       result = await evalArkJs(arkToJs(exp, prog), prog, session?.programImpls, refs)
@@ -427,6 +434,12 @@ async function compileCommand(args: Args) {
       output += `#!/usr/bin/env -S ${process.argv0} --no-warnings ${process.argv[1]} --syntax=json run\n`
     }
     output += serializeVal(exp)
+  } else if (args.target === 'wasm') {
+    if (args.executable) {
+      throw new Error('The WASM target does not support executables yet')
+    }
+    fs.writeFileSync(outputFile, arkToWasm(exp).bytes)
+    return
   } else if (args.executable) {
     // Read prelude but elide the "use strict" line.
     const prelude = preludeJs.slice(preludeJs.indexOf('\n') + 1)

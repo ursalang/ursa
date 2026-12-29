@@ -6,6 +6,7 @@ import assert from 'assert'
 import util from 'util'
 import fs from 'fs'
 import path from 'path'
+import {spawnSync} from 'child_process'
 import tmp from 'tmp'
 import test, {type ExecutionContext, type Macro} from 'ava'
 import {
@@ -21,6 +22,8 @@ import {type ArkExp} from './ark/code.js'
 import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {valToJs} from './ark/serialize.js'
+import {arkToWasm, type WasmProgram, WasmUnsupportedError} from './ark/wasm/compiler.js'
+import {runWasm} from './ark/wasm/run.js'
 import {type ArkType} from './ark/type.js'
 import {typeEquals} from './ark/type-check.js'
 import {compile as ursaCompile} from './ursa/compiler.js'
@@ -29,7 +32,69 @@ import version from './version.js'
 
 export const ursaCommand = './bin/run.js'
 
-const arkTargets = new Set(['ark', 'js'])
+const arkTargets = new Set(['ark', 'js', 'wasm'])
+
+// The programs that the WASM target cannot compile yet. A test checks that
+// each fails for that reason, so remove a program from here once it works.
+const wasmUnsupportedPrograms = new Set([
+  'rosettacode/Anagrams',
+  'rosettacode/Averages-Arithmetic mean',
+  'rosettacode/Averages-Mode',
+  'rosettacode/Averages-Root mean square',
+  'rosettacode/FizzBuzz',
+  'rosettacode/Generator-Exponential',
+  'rosettacode/Hailstone sequence',
+  'rosettacode/Hello world-Text',
+  'rosettacode/Loops-Continue',
+  'rosettacode/Loops-For',
+  'test/advent-of-code-2023-day-25',
+  'test/async',
+  'test/bad-byte',
+  'test/bad-index',
+  'test/bytes',
+  'test/callbacks',
+  'test/double-list',
+  'test/else-if',
+  'test/enums',
+  'test/fs',
+  'test/fs-bytes',
+  'test/fs-invalid-key',
+  'test/generator',
+  'test/generators',
+  'test/is',
+  'test/json',
+  'test/launch',
+  'test/literal-string',
+  'test/map-keys-to-list',
+  'test/mixed-lets-and-exps',
+  'test/mutated-capture',
+  'test/mutual-recursion',
+  'test/print',
+  'test/repeated-closure',
+  'test/runtime-error-traceback',
+  'test/string-line-continuation',
+  'test/structs',
+  'test/sum-list-break',
+  'test/sum-list-for',
+  'test/sum-list-iterator',
+  'test/sum-list-return',
+  'test/sum-map-for',
+  'test/sum-map-iterator',
+  'test/sum-map-iterator-invalid-method',
+  'test/sum-map-iterator-invalid-property',
+  'test/sum-map-values',
+  'test/syms',
+  'test/traits',
+  'test/two-closures',
+  'test/two-double-closures',
+  'test/two-sequential-loops',
+  'test/type-aliases',
+  'test/type-annotations',
+  'test/use-jslib-fs',
+  'test/yield',
+])
+
+const wasmUnsupportedMessage = 'The WASM target does not support '
 
 export function run(args: string[], options: ExecaOptions): ResultPromise {
   if (process.env.DEBUG) {
@@ -40,6 +105,46 @@ export function run(args: string[], options: ExecaOptions): ResultPromise {
 
 function arkCompile(source: string) {
   return doArkCompile(JSON.parse(source))
+}
+
+// Whether Wasmtime is installed. It is needed when testing in GitHub Actions.
+const hasWasmtime = process.env.GITHUB_ACTIONS !== undefined
+  || spawnSync('wasmtime', ['--version']).status === 0
+
+// Compile a program to WebAssembly, or return undefined if it needs something
+// that the WASM target does not support yet.
+function tryArkToWasm(exp: ArkExp): WasmProgram | undefined {
+  try {
+    return arkToWasm(exp)
+  } catch (error) {
+    if (error instanceof WasmUnsupportedError) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+// Check that a program gives the same result in Wasmtime as in Node. Programs
+// that use the host, or whose results Wasmtime cannot print, are not checked.
+export async function testWasmtime(t: ExecutionContext, program: WasmProgram, expected: unknown) {
+  if (!hasWasmtime || !['Num', 'Bool'].includes(program.resultRep)
+    || WebAssembly.Module.imports(new WebAssembly.Module(program.bytes)).length > 0) {
+    return
+  }
+  const tempFile = tmp.fileSync({postfix: '.wasm'})
+  t.teardown(() => tempFile.removeCallback())
+  fs.writeFileSync(tempFile.name, program.bytes)
+  const {stdout} = await execa('wasmtime', ['run', '--invoke', 'main', tempFile.name])
+  t.is(Number(stdout.replace('inf', 'Infinity')), Number(expected))
+}
+
+// Check the result of a program on the WASM target, if it supports it.
+async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
+  const program = tryArkToWasm(exp)
+  if (program !== undefined) {
+    t.deepEqual(toJs(runWasm(program)), expected)
+    await testWasmtime(t, program, expected)
+  }
 }
 
 function doTestGroup(
@@ -72,6 +177,7 @@ function doTestGroup(
         t.deepEqual(toJs(resArk), expected)
         t.deepEqual(toJs(resJs), expected)
       }
+      await testWasm(t, compiled, expected)
     }
   })
 }
@@ -126,6 +232,11 @@ async function doCliTest(
     tempFile = tmp.fileSync()
     t.teardown(() => tempFile.removeCallback())
     args.push('run', `--output=${tempFile.name}`, inputFile)
+  }
+  if (target === 'wasm' && wasmUnsupportedPrograms.has(inputBasename!)) {
+    const {stderr} = await run([...args, ...extraArgs ?? []], {reject: false})
+    t.true((stderr as string).includes(wasmUnsupportedMessage), stderr as string)
+    return
   }
   try {
     if (inputBasename !== undefined && replInputBasename !== undefined) {
@@ -191,6 +302,9 @@ export function testRuntimeError(title: string, source: string, message: string)
         {reject: false},
       )
       t.is(exitCode, 1)
+      if (target === 'wasm' && (stderr as string).includes(wasmUnsupportedMessage)) {
+        continue
+      }
       t.is(deleteErrorExtent(stderr as string), deleteErrorExtent(`run.js: Error: ${message}`), target)
     }
   })
@@ -349,6 +463,10 @@ const reformattingCliDirTest = (globalArgs: string[]) => test.macro(async (
   syntaxErrorExpected?: boolean,
 ) => {
   for (const target of arkTargets) {
+    if (target === 'wasm' && wasmUnsupportedPrograms.has(inputBasename!)) {
+      await doCliTest(t, 'ursa', inputBasename, undefined, extraArgs, undefined, target, globalArgs)
+      continue
+    }
     await doDirTest(
       t,
       expectedDirPath,

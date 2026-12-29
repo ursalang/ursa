@@ -12,6 +12,7 @@ jobs:
         with:
           node-version: 26
       - run: cargo install topiary-cli --locked
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
       - run: |
           npm install
           npm run coverage
