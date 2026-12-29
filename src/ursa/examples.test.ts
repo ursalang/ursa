@@ -127,7 +127,10 @@ test('Executable scripts', async (t) => {
 })
 
 // Complex tests
-test('Web server', async (t) => {
+// This runs before the other tests, not at the same time, as they format and
+// compile programs in this process, which could stop it from getting the
+// server's response in time.
+test.serial('Web server', async (t) => {
   t.timeout(60000)
   const proc = run(['--relaxed', './test/web-server.ursa'], {
     buffer: false, stdout: 'pipe', stderr: 'inherit', detached: true, reject: false,
