@@ -1,0 +1,11 @@
+// A loop that assigns to local variables.
+let sum = fn(n: Num): Num {
+    var i = 0
+    var total = 0
+    loop {
+        if i == n { break total }
+        i := i + 1
+        total := total + i % 7
+    }
+}
+sum(100000)

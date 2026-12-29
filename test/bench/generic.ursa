@@ -1,0 +1,13 @@
+// Calls of a generic function, in which numbers are boxed.
+let twice = fn<T>(f: fn(x: T): T, x: T): T { f(f(x)) }
+let run = fn(times: Num): Num {
+    var i = 0
+    var total = 0
+    let inc = fn(n: Num): Num { n + 1 }
+    loop {
+        if i == times { break total }
+        i := i + 1
+        total := twice(inc, total)
+    }
+}
+run(20000)

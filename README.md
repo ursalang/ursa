@@ -71,6 +71,9 @@ npm test
 
 The tests of the REPL need Python 3, to run it in a terminal.
 
+Programs compiled to WebAssembly are also tested on [Wasmtime](https://wasmtime.dev),
+if it is installed.
+
 To check that the tests cover all the code, as CI does:
 
 ```sh
@@ -78,6 +81,13 @@ npm run coverage
 ```
 
 Mark code that the tests cannot reach, such as internal errors, with `c8 ignore`.
+
+To compare the speed of the interpreter, JavaScript and WebAssembly on the
+programs in `test/bench`:
+
+```sh
+npm run bench
+```
 
 ### Releasing
 

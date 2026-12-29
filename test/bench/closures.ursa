@@ -1,0 +1,17 @@
+// Making closures, and calling functions that are values.
+let compose = fn(f: fn(n: Num): Num, g: fn(n: Num): Num): fn(n: Num): Num {
+    fn(n: Num): Num { f(g(n)) }
+}
+let adder = fn(k: Num): fn(n: Num): Num {
+    fn(n: Num): Num { n + k }
+}
+let run = fn(times: Num): Num {
+    var i = 0
+    var total = 0
+    loop {
+        if i == times { break total }
+        i := i + 1
+        total := compose(adder(i), adder(1))(total) % 1000
+    }
+}
+run(20000)
