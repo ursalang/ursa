@@ -329,6 +329,10 @@ export function ArkString(s: string) {
   return intern<ArkStringVal, string>(ArkStringVal, s)
 }
 
+// Operation<T>: a task started by `launch', whose result is of type T.
+const OperationResultType = new ArkTypeVar(undefined, 'T')
+export const ArkOperationTraitType = new ArkTraitType('Operation', new Map(), new Set([ArkStructTraitType]), [OperationResultType])
+
 export class ArkOperation extends ArkVal {
   constructor(public operation: Operation<ArkVal>) {
     super()
@@ -357,6 +361,7 @@ export class NativeOperation extends ArkCallable {
   }
 }
 
+// A function whose result may be a promise.
 // ts-unused-exports:disable-next-line
 export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
   public body: (...args: [...T]) => Operation<ArkVal>
@@ -364,12 +369,13 @@ export class NativeAsyncFn<T extends ArkVal[]> extends ArkCallable {
   constructor(
     params: ArkTypedId[] | undefined,
     returnType: ArkType,
-    innerBody: (...args: [...T]) => Promise<ArkVal>,
+    innerBody: (...args: [...T]) => ArkVal | Promise<ArkVal>,
   ) {
     super(params, returnType)
     this.body = function* body(...args: [...T]) {
       try {
-        return yield* call(() => innerBody(...args))
+        const result = innerBody(...args)
+        return result instanceof Promise ? yield* call(() => result) : result
       } catch (error) {
         // An error from a function of the program that JavaScript called
         // already has a location.
@@ -1200,6 +1206,11 @@ for (const [k, v] of globals.entries()) {
 // FFI
 class ArkFromJsError extends Error {}
 
+function isThenable(val: unknown): val is PromiseLike<unknown> {
+  return (typeof val === 'object' || typeof val === 'function') && val !== null
+    && 'then' in val && typeof val.then === 'function'
+}
+
 function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal {
   if (x === undefined) {
     return ArkVoid()
@@ -1219,18 +1230,11 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
   if (typeof x === 'function') {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     const fn: Function = thisObj ? x.bind(thisObj) : x
-    if (asMethod) {
-      return new NativeAsyncFn(
-        undefined,
-        ArkAnyType,
-        async (_this, ...args) => fromJs(await fn(...args.map(toJs))),
-      )
+    const callFn = (...args: ArkVal[]) => {
+      const result: unknown = fn(...args.map(toJs))
+      return isThenable(result) ? Promise.resolve(result).then((val) => fromJs(val)) : fromJs(result)
     }
-    return new NativeAsyncFn(
-      undefined,
-      ArkAnyType,
-      async (...args) => fromJs(await fn(...args.map(toJs))),
-    )
+    return new NativeAsyncFn(undefined, ArkAnyType, asMethod ? (_this, ...args) => callFn(...args) : callFn)
   }
   if (x instanceof Uint8Array) {
     return new ArkBytes(Uint8Array.from(x))
@@ -1309,6 +1313,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Map', ArkMapTraitType],
   ['Dir', ArkDirTraitType],
   ['DirValue', ArkDirValueType],
+  ['Operation', ArkOperationTraitType],
   ['Option', ArkOptionType],
   ['Result', ArkResultType],
   ['Step', ArkStepType],

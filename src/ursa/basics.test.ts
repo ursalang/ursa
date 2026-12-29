@@ -153,6 +153,19 @@ Line 1, col 1:
 return used outside a function`)
 })
 
+test('Errors in launch and await', (t) => {
+  for (const [source, message] of [
+    // A launched task is not part of the function or loop that launches it.
+    ['loop { launch { break } }', /break used outside a loop$/],
+    ['loop { launch { continue } }', /continue used outside a loop$/],
+    ['fn(): Num { launch { return 1 }; 2 }', /return used outside a function$/],
+    ['gen(): Num { launch { yield 1 }; yield 2 }', /yield /],
+    ['await 3', /Only an Operation can be awaited, not a value of type Num$/],
+  ] as const) {
+    t.throws(() => compile(source), {instanceOf: ArkCompilerError, message}, source)
+  }
+})
+
 testGroup('return', [
   ['fn (): Num { return 3 }()', 3, ArkNumberTraitType],
 ])

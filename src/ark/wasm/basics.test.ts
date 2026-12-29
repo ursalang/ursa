@@ -400,7 +400,7 @@ test('Things that are not supported yet', (t) => {
     ['let p = print; 1', "`print'"],
     ['js', "`js'"],
     ['let g = gen(): Num { yield 1 }; 1', 'generators'],
-    ['launch 3; 1', 'this kind of expression (Launch)'],
+    ['launch 3; 1', 'the type Operation<Num>'],
   ]) {
     const error = t.throws(() => compileToWasm(source, true), {instanceOf: WasmUnsupportedError}, source)
     t.true(error.message.endsWith(`The WASM target does not support ${what} yet`), `${source}: ${error.message}`)

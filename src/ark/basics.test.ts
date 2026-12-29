@@ -41,6 +41,8 @@ testErrors('Expressions used in the wrong place', [
   [['continue'], 'continue used outside a loop'],
   [['return', 1], 'return used outside a function'],
   [['yield', 1], 'yield used outside a function'],
+  [['loop', ['launch', ['break']]], 'break used outside a loop'],
+  [['fn', [], 'Num', ['launch', ['return', 1]]], 'return used outside a function'],
   [['fn', [], 'Num', ['yield', 1]], 'yield may only be used in a generator'],
 ])
 
@@ -109,7 +111,8 @@ testErrors('Malformed programs', [
 ])
 
 testGroup('Functions with less common types', [
-  ['[["fn",[["s","Struct"],["d","Dir"],["u","Unknown"]],"Num",["return"]],1,2,3]', undefined, ArkNumberTraitType],
+  ['[["fn",[["s","Struct"],["d","Dir"],["u","Unknown"]],"Num",["return",4]],1,2,3]', 4, ArkNumberTraitType],
+  ['[["fn",[],"Void",["return"]]]', undefined, ArkVoidTraitType],
 ])
 
 testGroup('Concrete values', [

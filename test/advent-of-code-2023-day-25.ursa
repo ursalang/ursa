@@ -52,7 +52,7 @@ let clone_graph_without_edges = fn(graph: Map, edges: List): Map {
     return ret
 }
 
-let dfs = fn(node: List, graph: Map, visited: Map): Num {
+let dfs = fn(node: Str, graph: Map, visited: Map): Num {
     if visited.has(node) {
         return 0
     }

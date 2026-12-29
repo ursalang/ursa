@@ -2074,7 +2074,10 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   Exp_launch(_launch, exp) {
-    return new ArkLaunch(exp.toExp(this.args.a), this.source)
+    // The task is not part of the function or loop that launches it.
+    return new ArkLaunch(exp.toExp({
+      ...this.args.a, outerFn: undefined, outerLoop: undefined, inGenerator: false,
+    }), this.source)
   },
 
   Statement_break(_break, exp) {

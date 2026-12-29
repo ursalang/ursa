@@ -67,7 +67,7 @@ import {
 import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkListTraitType, ArkMapTraitType, ArkVoidTraitType,
-  ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
+  ArkOperationTraitType, ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
   typeName, prune, isGeneric, type ArkTypeAlias, type SavedTypeVar, undoTypeVars,
@@ -1783,9 +1783,18 @@ class TypeChecker {
       this.inferAnnotated(exp.exp, exp.annotation)
       return exp.annotation
     } else if (exp instanceof ArkLaunch) {
-      return this.given(this.facts, () => this.infer(exp.exp)) // FIXME: should be Operation<T>
+      const ty = this.given(this.facts, () => this.infer(exp.exp))
+      return new ArkInstantiatedType(ArkOperationTraitType, [ty])
     } else if (exp instanceof ArkAwait) {
-      return this.infer(exp.exp) // FIXME: should be T where exp is Operation<T>
+      const ty = this.infer(exp.exp)
+      if (isDynamic(prune(ty))) {
+        return ArkAnyType
+      }
+      const resultType = this.newVar()
+      if (!this.unify(new ArkInstantiatedType(ArkOperationTraitType, [resultType]), ty)) {
+        this.error(`Only an Operation can be awaited, not a value of type ${typeName(ty)}`, exp.sourceLoc)
+      }
+      return resultType
     } else if (exp instanceof ArkBreak) {
       const ty = this.infer(exp.exp)
       const loop = this.loops.get(exp.loop)

@@ -361,7 +361,10 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
             throw new ArkCompilerError(`Invalid '${value[0]}'`)
           }
           const Constructor = value[0] === 'launch' ? ArkLaunch : ArkAwait
-          return new Constructor(doCompile(program, env, value[1], outerFn, outerLoop))
+          // A task is not part of the function or loop that launches it.
+          return new Constructor(value[0] === 'launch'
+            ? doCompile(program, env, value[1])
+            : doCompile(program, env, value[1], outerFn, outerLoop))
         }
         case 'return':
         case 'yield': {
