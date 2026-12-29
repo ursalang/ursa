@@ -496,6 +496,11 @@ test('eval command', async (t) => {
   t.is(stdout, '7')
 })
 
+test('Print a function', async (t) => {
+  const {stdout} = await run(['eval', 'let f = fn(): Num { 1 }; print(f)'], {})
+  t.is(stdout, '[AsyncFunction (anonymous)]')
+})
+
 test('Run a program from standard input', async (t) => {
   const {stdout} = await run(['run', '-'], {input: 'print("hi")'})
   t.is(stdout, 'hi')

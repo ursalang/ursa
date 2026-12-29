@@ -37,7 +37,8 @@ export type Makers = {
   push: (list: AnyValue, item: AnyValue) => void
   newBytes: (list: AnyValue) => AnyValue
   newObject: (id: number, members: AnyValue) => AnyValue
-  hostFunction: (closure: AnyValue) => ArkVal | null
+  // Missing if the program does not use functions of the host.
+  hostFunction?: (closure: AnyValue) => ArkVal | null
 }
 
 // Convert the integer that represents a Bool or `void'.
@@ -136,7 +137,7 @@ export class Converter {
       }
       case kinds.closure: {
         const {callClosure} = this
-        return hostFunction(val) ?? new NativeFn(undefined, ArkAnyType, async (...args: ArkVal[]) => callClosure(val, args))
+        return hostFunction?.(val) ?? new NativeFn(undefined, ArkAnyType, async (...args: ArkVal[]) => callClosure(val, args))
       }
       default: {
         const {memberNames} = this
