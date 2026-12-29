@@ -581,7 +581,8 @@ Traceback (most recent call last)
 })
 
 test('Run-time error in Ark JSON compiled from Ursa', async (t) => {
-  for (const target of ['ark']) {
+  // The JavaScript target cannot show the source, as it is not in a file.
+  for (const target of ['ark', 'wasm']) {
     const {stdout: json} = await run(['compile', '--output=-', 'test/bad-index.ursa'], {})
     const {stderr} = await run(['--syntax=json', `--target=${target}`, 'run', '-'], {input: json as string, reject: false})
     const expected = fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})

@@ -2,117 +2,41 @@
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
-/* eslint-disable @stylistic/array-element-newline -- code is easier to read with one instruction on each line. */
-
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkAnd, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGlobal, ArkIf, ArkInvoke, ArkLet,
-  ArkLiteral, ArkLoop, ArkNamedLoc, ArkOr, ArkReturn, ArkSequence, ArkSet, ArkTyped, ArkYield,
+  ArkAnd, ArkBreak, ArkCall, ArkContinue, ArkEnumDecl, ArkError, type ArkExp, ArkFn, ArkGlobal, ArkIf,
+  ArkImpl, ArkInvoke, ArkIsVariant, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr,
+  ArkProperty, ArkReturn, ArkSequence, ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, desugar,
 } from '../code.js'
 import {
-  ArkBooleanTraitType, ArkBooleanVal, ArkNumberTraitType, ArkNumberVal, ArkVoidTraitType, type ArkVal, ArkVoid,
+  ArkBooleanVal, ArkBytes, ArkConcreteVal, ArkListTraitType, ArkNumberTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
+  ArkVoid, associatedFnName,
 } from '../data.js'
-import {ArkCompilerError} from '../error.js'
 import {
-  ArkAnyType, ArkFnType, ArkNonterminatingType, type ArkType, ArkTypeVar, ArkUnknownType, prune, typeName,
+  ArkFnType, ArkInstantiatedType, type ArkStructType, type ArkType, prune, typeName,
 } from '../type.js'
 import {
-  anyref, type Code, emptyBlock, f64, float64, type Func, funcref, i31Heap, i32, ModuleBuilder, op, refNull,
-  signed, type SourcePositions, unsigned, type ValType,
+  anyref, assembler, type Code, emptyBlock, f64, type Func, funcref, type Global, i32, refNull,
+  type SourcePositions, type ValType,
 } from './encoder.js'
-import {type FnInfo, ProgramInfo, type Variable} from './variables.js'
+import {
+  baseType, locate, type Rep, Runtime, type StructInfo, StructRep, WasmUnsupportedError,
+} from './runtime.js'
+import {
+  builtinDescriptorType, type FnInfo, ProgramInfo, type Variable,
+} from './variables.js'
 
-// An error for a program that uses something that is not yet implemented for
-// this target.
-export class WasmUnsupportedError extends ArkCompilerError {
-  constructor(what: string, sourceLoc?: Interval) {
-    super(`The WASM target does not support ${what} yet`, sourceLoc)
-  }
-}
+export {WasmUnsupportedError} from './runtime.js'
 
-// How a value is represented. The static type of a value gives its
-// representation:
-// - Num is an f64, and Bool an i32;
-// - Void has no representation, as it has only one value;
-// - Never is for expressions that do not return a value;
-// - Fn is a reference to a closure: see `Generator.closureType';
-// - Any, which is also used for type parameters, is an anyref to a boxed
-//   value: a Num is in a struct, a Bool is the i31 0 or 1, `void' is the i31
-//   `boxedVoid', and a function is the same as for Fn.
-export type Rep = 'Num' | 'Bool' | 'Void' | 'Never' | 'Fn' | 'Any'
-
-export const boxedVoid = 2
-
-function repOf(ty_: ArkType, sourceLoc?: Interval): Rep {
-  const ty = prune(ty_)
-  switch (ty) {
-    case ArkNumberTraitType:
-      return 'Num'
-    case ArkBooleanTraitType:
-      return 'Bool'
-    case ArkVoidTraitType:
-      return 'Void'
-    case ArkNonterminatingType:
-      return 'Never'
-    case ArkAnyType:
-    case ArkUnknownType:
-      return 'Any'
-    default:
-  }
-  if (ty instanceof ArkFnType) {
-    return 'Fn'
-  }
-  if (ty instanceof ArkTypeVar) {
-    return 'Any'
-  }
-  throw new WasmUnsupportedError(`the type ${typeName(ty)}`, sourceLoc)
-}
-
-// The methods of Num whose results have the given representation, and the
-// instructions for them, which follow the operands.
-const numMethods = new Map<string, [Rep, Code]>([
-  ['equals', ['Bool', op.f64Eq]],
-  ['notEquals', ['Bool', op.f64Ne]],
-  ['lt', ['Bool', op.f64Lt]],
-  ['leq', ['Bool', op.f64Le]],
-  ['gt', ['Bool', op.f64Gt]],
-  ['geq', ['Bool', op.f64Ge]],
-  ['pos', ['Num', []]],
-  ['neg', ['Num', op.f64Neg]],
-  ['add', ['Num', op.f64Add]],
-  ['sub', ['Num', op.f64Sub]],
-  ['mul', ['Num', op.f64Mul]],
-  ['div', ['Num', op.f64Div]],
-])
-
-// The methods of Num that work on 32-bit integers, and the instructions for
-// them, which follow the operands, and leave a Num.
-const intMethods = new Map<string, Code>([
-  ['bitwiseNot', [...op.i32Const, ...signed(-1), ...op.i32Xor, ...op.f64ConvertI32S]],
-  ['bitwiseAnd', [...op.i32And, ...op.f64ConvertI32S]],
-  ['bitwiseOr', [...op.i32Or, ...op.f64ConvertI32S]],
-  ['bitwiseXor', [...op.i32Xor, ...op.f64ConvertI32S]],
-  ['shiftLeft', [...op.i32Shl, ...op.f64ConvertI32S]],
-  ['shiftRight', [...op.i32ShrS, ...op.f64ConvertI32S]],
-  ['shiftRightArith', [...op.i32ShrU, ...op.f64ConvertI32U]],
-])
-
-const boolMethods = new Map<string, Code>([
-  ['equals', op.i32Eq],
-  ['notEquals', op.i32Ne],
-  ['not', op.i32Eqz],
-])
-
-const voidMethods = new Map<string, Code>([
-  ['equals', [...op.i32Const, 1]],
-  ['notEquals', [...op.i32Const, 0]],
-])
+// How a value is passed to JavaScript, which can only look inside a value if it
+// is an Any.
+export type JsRep = 'Num' | 'Bool' | 'Str' | 'Void' | 'Never' | 'Any'
 
 export type WasmProgram = {
   bytes: Uint8Array<ArrayBuffer>
   // The representation of the program's result.
-  resultRep: Rep
+  resultRep: JsRep
   // The names of the module's functions, by index.
   functionNames: string[]
   // The index of the function that is the top level of the program.
@@ -120,6 +44,8 @@ export type WasmProgram = {
   // The source locations of instructions that may raise errors, or are on the
   // stack when one is raised.
   positions: SourcePositions
+  // The structs, and variants of enums, whose values JavaScript may be given.
+  structs: StructInfo[]
 }
 
 // The state of the code generator for one function.
@@ -137,33 +63,48 @@ type FnState = {
   blocks: (ArkLoop | 'continue' | 'if')[]
 }
 
+const asm = assembler([])
+
+// The greatest length of an array made by one instruction in V8.
+const maxFixedLength = 10000
+
+// Functions in Ark's globals that take any arguments, and return nothing.
+const outputFns = new Set(['debug', 'print', 'write'])
+
+function jsRep(rep: Rep): JsRep {
+  return rep instanceof StructRep || rep === 'Bytes' || rep === 'List' || rep === 'Map' || rep === 'Fn' ? 'Any' : rep
+}
+
+// The type of an expression, without any annotation.
+function typeOf(exp: ArkExp): ArkType {
+  return desugar(exp).type
+}
+
+// Whether a type is a List of Nums.
+function isListOfNums(ty_: ArkType): boolean {
+  const ty = prune(ty_)
+  return ty instanceof ArkInstantiatedType && ty.baseType === ArkListTraitType
+    && prune([...ty.typeArguments.values()][0]) === ArkNumberTraitType
+}
+
 // Generates code. Methods that return Code return code that leaves a value,
 // except where noted. Code for an expression leaves a value with the
 // representation of the expression's type.
 class Generator {
-  private readonly module = new ModuleBuilder()
+  private readonly runtime = new Runtime()
+
+  private readonly module = this.runtime.module
 
   private readonly info: ProgramInfo
-
-  // The types of a boxed Num, and of a closure: a struct whose first field is a
-  // function with the type given by `codeType'. The closure of a function with
-  // captures has a subtype, with a field for each capture.
-  private readonly boxedNumType = this.module.structType([{type: f64}])
-
-  private readonly closureType = this.module.structType([{type: funcref}])
-
-  private readonly closureRef = refNull(this.closureType)
 
   private readonly funcs = new Map<FnInfo, Func>()
 
   private readonly wrappers = new Map<FnInfo, Func>()
 
   // The globals that hold variables, and the closures of static functions.
-  private readonly variableGlobals = new Map<Variable, number>()
+  private readonly variableGlobals = new Map<Variable, Global>()
 
-  private readonly closureGlobals = new Map<FnInfo, number>()
-
-  private readonly helpers = new Map<string, Func>()
+  private readonly closureGlobals = new Map<FnInfo, Global>()
 
   private state!: FnState
 
@@ -172,68 +113,51 @@ class Generator {
   }
 
   compile(): WasmProgram {
-    const resultRep = repOf(this.program.type, this.program.sourceLoc)
+    const {runtime} = this
+    if (prune(typeOf(this.program)) === ArkStructTraitType) {
+      throw new WasmUnsupportedError('a struct with no declaration as the result of a program', this.program.sourceLoc)
+    }
+    const resultRep = jsRep(this.repOf(this.program))
+    runtime.isInspected ||= resultRep === 'Any'
     const main: Func = {
-      name: 'main', type: this.module.funcType([], this.results(resultRep)), locals: [], code: [],
+      name: 'main', type: this.module.funcType([], runtime.results(resultRep)), locals: [], code: [],
     }
     this.module.addFunction(main)
     this.state = {
       info: this.info.topLevel, func: main, paramCount: 0, closureLocal: undefined, locals: new Map(), blocks: [],
     }
-    main.code = this.exp(this.program)
-    const exported = [main]
-    if (resultRep === 'Any') {
-      // JavaScript cannot look inside a boxed Num.
-      exported.push(this.module.addFunction({
-        name: 'unboxNum',
-        type: this.module.funcType([anyref], [f64]),
-        locals: [],
-        code: [...op.localGet, 0, ...this.convert('Any', 'Num')],
-      }))
-    }
-    const {bytes, functions, positions} = this.module.build(exported)
+    const code = this.expAs(this.program, resultRep)
+    const {inspectors, structs} = runtime.finish()
+    main.code = asm`${runtime.init} ${code}`
+    const {bytes, functions, positions} = this.module.build([main, ...inspectors])
     return {
-      bytes, resultRep, functionNames: functions.map((f) => f.name), mainIndex: functions.indexOf(main), positions,
+      bytes,
+      resultRep,
+      functionNames: functions.map((f) => f.name),
+      mainIndex: functions.indexOf(main),
+      positions,
+      structs,
     }
   }
 
   // Types.
 
-  // The value types that hold a representation: none or one.
-  private results(rep: Rep): ValType[] {
-    switch (rep) {
-      case 'Num':
-        return [f64]
-      case 'Bool':
-        return [i32]
-      case 'Fn':
-        return [this.closureRef]
-      case 'Any':
-        return [anyref]
-      case 'Void':
-      case 'Never':
-        return []
-    }
+  private repOf(exp: ArkExp): Rep {
+    return this.runtime.repOf(typeOf(exp), exp.sourceLoc)
   }
 
   private blockType(rep: Rep): Code {
-    return this.results(rep)[0] ?? emptyBlock
-  }
-
-  // The type of the function in a closure: it takes the closure and boxed
-  // arguments, and returns a boxed result.
-  private codeType(arity: number): number {
-    return this.module.funcType([this.closureRef, ...Array.from({length: arity}, () => anyref)], [anyref])
+    return this.runtime.results(rep)[0] ?? emptyBlock
   }
 
   private cellType(v: Variable): number {
-    return this.module.structType([{type: this.results(this.repOfVariable(v))[0], isMutable: true}])
+    return this.module.structType([{type: this.runtime.results(this.repOfVariable(v))[0], isMutable: true}])
   }
 
   private closureTypeOf(fn: FnInfo): number {
     return this.module.structType(
       [{type: funcref}, ...this.capturesOf(fn).map((v) => ({type: this.storageType(v)}))],
-      this.closureType,
+      this.runtime.closureType,
     )
   }
 
@@ -243,61 +167,16 @@ class Generator {
   }
 
   private storageType(v: Variable): ValType {
-    return v.isInCell ? refNull(this.cellType(v)) : this.results(this.repOfVariable(v))[0]
+    return v.isInCell ? refNull(this.cellType(v)) : this.runtime.results(this.repOfVariable(v))[0]
   }
 
   private repOfVariable(v: Variable): Rep {
-    return repOf(v.type, v.owner.exp?.sourceLoc)
+    return this.runtime.repOf(v.type, v.owner.exp?.sourceLoc)
   }
 
   // Whether a variable holds no information.
   private isEmpty(v: Variable): boolean {
-    return this.results(this.repOfVariable(v)).length === 0
-  }
-
-  // Convert the value on the stack from one representation to another.
-  private convert(from: Rep, to: Rep, sourceLoc?: Interval): Code {
-    if (from === to) {
-      return []
-    }
-    if (from === 'Never') {
-      return op.unreachable
-    }
-    const loc = sourceLoc === undefined ? [] : [sourceLoc]
-    if (from === 'Any') {
-      switch (to) {
-        case 'Num':
-          return [
-            ...loc, ...op.refCast, ...signed(this.boxedNumType),
-            ...op.structGet, ...unsigned(this.boxedNumType), 0,
-          ]
-        case 'Bool':
-          return [...loc, ...op.refCast, ...i31Heap, ...op.i31GetS]
-        case 'Fn':
-          return [...loc, ...op.refCast, ...signed(this.closureType)]
-        case 'Any':
-        case 'Void':
-        case 'Never':
-          return op.drop
-      }
-    }
-    if (to === 'Any') {
-      switch (from) {
-        case 'Num':
-          return [...op.structNew, ...unsigned(this.boxedNumType)]
-        case 'Bool':
-          return op.refI31
-        case 'Void':
-          return [...op.i32Const, boxedVoid, ...op.refI31]
-        case 'Fn':
-          return []
-      }
-    }
-    if (to !== 'Void') {
-      /* c8 ignore next 2 */
-      throw new Error(`cannot convert ${from} to ${to}`)
-    }
-    return op.drop
+    return this.runtime.results(this.repOfVariable(v)).length === 0
   }
 
   // Variables.
@@ -317,19 +196,21 @@ class Generator {
     return local
   }
 
-  private globalOf(v: Variable): number {
+  private globalOf(v: Variable): Global {
     let global = this.variableGlobals.get(v)
     if (global === undefined) {
-      const rep = this.repOfVariable(v)
-      const init = {
-        Num: [...op.f64Const, ...float64(0)],
-        Bool: [...op.i32Const, 0],
-        Fn: [...op.refNull, ...signed(this.closureType)],
-        Any: [...op.refNull, ...anyref],
-        Void: [],
-        Never: [],
-      }[rep]
-      global = this.module.addGlobal({type: this.storageType(v), isMutable: true, init})
+      const type = this.storageType(v)
+      let init: Code
+      if (type === f64) {
+        init = asm`f64.const 0`
+      } else if (type === i32) {
+        init = asm`i32.const 0`
+      } else {
+        // The type of a reference to a value of a given type ends with that
+        // type.
+        init = asm`ref.null ${type.length > 1 ? type.slice(1) : type}`
+      }
+      global = this.module.addGlobal({type, isMutable: true, init})
       this.variableGlobals.set(v, global)
     }
     return global
@@ -339,32 +220,27 @@ class Generator {
   private getStored(v: Variable): Code {
     const {info, closureLocal} = this.state
     if (v.isGlobal) {
-      return [...op.globalGet, ...unsigned(this.globalOf(v))]
+      return asm`global.get ${this.globalOf(v)}`
     }
     if (v.owner === info) {
-      return [...op.localGet, ...unsigned(this.localOf(v))]
+      return asm`local.get ${this.localOf(v)}`
     }
     const index = this.capturesOf(info).indexOf(v) + 1
-    return [
-      ...op.localGet, ...unsigned(closureLocal!),
-      ...op.structGet, ...unsigned(this.closureTypeOf(info)), ...unsigned(index),
-    ]
+    return asm`local.get ${closureLocal!} struct.get ${this.closureTypeOf(info)} ${index}`
   }
 
   private getVariable(v: Variable): Code {
     if (v.isStaticFn) {
-      return [...op.globalGet, ...unsigned(this.closureGlobal(v.fn!))]
+      return asm`global.get ${this.closureGlobal(v.fn!)}`
     }
     if (v.fn !== undefined && v.fn === this.state.info) {
-      return [...op.localGet, ...unsigned(this.state.closureLocal!)]
+      return asm`local.get ${this.state.closureLocal!}`
     }
     if (this.isEmpty(v)) {
       return []
     }
-    return [
-      ...this.getStored(v),
-      ...v.isInCell ? [...op.structGet, ...unsigned(this.cellType(v)), 0] : [],
-    ]
+    const stored = this.getStored(v)
+    return v.isInCell ? asm`${stored} struct.get ${this.cellType(v)} 0` : stored
   }
 
   // Set a variable to the value on the stack. Leaves nothing.
@@ -373,17 +249,10 @@ class Generator {
       return []
     }
     if (v.isInCell) {
-      const temp = this.newLocal(this.results(this.repOfVariable(v))[0])
-      return [
-        ...op.localSet, ...unsigned(temp),
-        ...this.getStored(v),
-        ...op.localGet, ...unsigned(temp),
-        ...op.structSet, ...unsigned(this.cellType(v)), 0,
-      ]
+      const temp = this.newLocal(this.runtime.results(this.repOfVariable(v))[0])
+      return asm`local.set ${temp} ${this.getStored(v)} local.get ${temp} struct.set ${this.cellType(v)} 0`
     }
-    return v.isGlobal
-      ? [...op.globalSet, ...unsigned(this.globalOf(v))]
-      : [...op.localSet, ...unsigned(this.localOf(v))]
+    return v.isGlobal ? asm`global.set ${this.globalOf(v)}` : asm`local.set ${this.localOf(v)}`
   }
 
   // Functions.
@@ -398,11 +267,11 @@ class Generator {
       if (exp.constructor !== ArkFn) {
         throw new WasmUnsupportedError('generators', exp.sourceLoc)
       }
-      const closureParams = fn.isStatic ? [] : [this.closureRef]
-      const params = fn.params.flatMap((p) => this.results(this.repOfVariable(p)))
+      const closureParams = fn.isStatic ? [] : [this.runtime.closureRef]
+      const params = fn.params.flatMap((p) => this.runtime.results(this.repOfVariable(p)))
       func = {
         name: fn.name,
-        type: this.module.funcType([...closureParams, ...params], this.results(this.returnRep(fn))),
+        type: this.module.funcType([...closureParams, ...params], this.runtime.results(this.returnRep(fn))),
         locals: [],
         code: [],
       }
@@ -429,9 +298,7 @@ class Generator {
     if (!fn.isStatic) {
       const type = this.closureTypeOf(fn)
       this.state.closureLocal = this.newLocal(refNull(type))
-      code.push(
-        ...op.localGet, 0, ...op.refCast, ...signed(type), ...op.localSet, ...unsigned(this.state.closureLocal),
-      )
+      code.push(...asm`local.get 0 ref.cast ${type} local.set ${this.state.closureLocal}`)
       index += 1
     }
     for (const p of fn.params) {
@@ -440,268 +307,394 @@ class Generator {
         index += 1
       }
     }
-    const {body} = fn.exp!
-    return [...code, ...this.expAs(body, this.returnRep(fn))]
+    return [...code, ...this.expAs(fn.exp!.body, this.returnRep(fn))]
   }
 
   private returnRep(fn: FnInfo): Rep {
-    return repOf(fn.exp!.returnType, fn.exp!.sourceLoc)
+    return this.runtime.repOf(fn.exp!.returnType, fn.exp!.sourceLoc)
   }
 
-  // The function in a function's closure: see `codeType'.
+  // The function in a function's closure: see `Runtime.codeType'.
   private wrapper(fn: FnInfo): Func {
     let func = this.wrappers.get(fn)
     if (func === undefined) {
       func = {
-        name: fn.name, type: this.codeType(fn.params.length), locals: [], code: [],
+        name: fn.name, type: this.runtime.codeType(fn.params.length), locals: [], code: [],
       }
       this.module.addFunction(func)
       this.wrappers.set(fn, func)
-      func.code = [
-        ...fn.isStatic ? [] : [...op.localGet, 0],
-        ...fn.params.flatMap((p, i) => [
-          ...op.localGet, ...unsigned(i + 1), ...this.convert('Any', this.repOfVariable(p)),
-        ]),
-        ...op.call, this.fnFunc(fn),
-        ...this.convert(this.returnRep(fn), 'Any'),
-      ]
+      const params = fn.params.flatMap((p, i) => (
+        asm`local.get ${i + 1} ${this.runtime.convert('Any', this.repOfVariable(p))}`
+      ))
+      func.code = asm`
+        ${fn.isStatic ? [] : asm`local.get 0`} ${params} call ${this.fnFunc(fn)}
+        ${this.runtime.convert(this.returnRep(fn), 'Any')}`
     }
     return func
   }
 
   // The global that holds the closure of a static function.
-  private closureGlobal(fn: FnInfo): number {
+  private closureGlobal(fn: FnInfo): Global {
     let global = this.closureGlobals.get(fn)
     if (global === undefined) {
       // Set the code later, as the function may refer to its own closure.
-      const init: Code = []
-      global = this.module.addGlobal({type: this.closureRef, isMutable: false, init})
+      global = this.module.addGlobal({type: this.runtime.closureRef, isMutable: false, init: []})
       this.closureGlobals.set(fn, global)
-      init.push(...op.refFunc, this.wrapper(fn), ...op.structNew, ...unsigned(this.closureType))
+      global.init = asm`ref.func ${this.wrapper(fn)} struct.new ${this.runtime.closureType}`
     }
     return global
   }
 
   private closure(fn: FnInfo): Code {
     if (fn.isStatic) {
-      return [...op.globalGet, ...unsigned(this.closureGlobal(fn))]
+      return asm`global.get ${this.closureGlobal(fn)}`
     }
-    return [
-      ...op.refFunc, this.wrapper(fn),
-      // A variable in a cell shares the cell.
-      ...this.capturesOf(fn).flatMap((v) => (v.isInCell ? this.getStored(v) : this.getVariable(v))),
-      ...op.structNew, ...unsigned(this.closureTypeOf(fn)),
-    ]
+    // A variable in a cell shares the cell.
+    const captures = this.capturesOf(fn).flatMap((v) => (v.isInCell ? this.getStored(v) : this.getVariable(v)))
+    return asm`ref.func ${this.wrapper(fn)} ${captures} struct.new ${this.closureTypeOf(fn)}`
   }
 
   private call(exp: ArkCall): Code {
-    const {fn, args, sourceLoc} = exp
+    const {args, sourceLoc} = exp
+    const fn = desugar(exp.fn)
     // Like the interpreter, report errors at the location of the function.
-    const loc = fn.sourceLoc ?? sourceLoc
-    const locs = loc === undefined ? [] : [loc]
+    const loc = exp.fn.sourceLoc ?? sourceLoc
+    const rep = this.repOf(exp)
     if (fn instanceof ArkGlobal) {
-      return this.callGlobal(fn, args, locs, repOf(exp.type, sourceLoc))
+      return this.callGlobal(fn, args, loc, rep)
     }
-    const callee = fn instanceof ArkNamedLoc ? this.info.ref(fn).fn : undefined
+    const callee = this.info.calleeOf(fn)
     if (callee !== undefined) {
-      return [
-        ...callee.isStatic ? [] : this.exp(fn),
-        ...args.flatMap((arg, i) => this.expAs(arg, this.repOfVariable(callee.params[i]))),
-        ...locs, ...op.call, this.fnFunc(callee),
-        ...this.convert(this.returnRep(callee), repOf(exp.type, sourceLoc), loc),
-      ]
+      return asm`
+        ${callee.isStatic ? [] : this.expAs(fn, 'Fn')}
+        ${args.flatMap((arg, i) => this.expAs(arg, this.repOfVariable(callee.params[i])))}
+        ${this.missingArgs(callee, args.length, loc)} ${this.callFn(callee, rep, loc)}`
     }
-    const closure = this.newLocal(this.closureRef)
-    const closureCode = [
-      ...op.localGet, ...unsigned(closure),
-      ...op.structGet, ...unsigned(this.closureType), 0,
+    const closure = this.newLocal(this.runtime.closureRef)
+    const type = prune(fn.type)
+    const isFn = type instanceof ArkFnType
+    const params = isFn ? type.params : undefined
+    const boxedArgs = [
+      ...args.map((arg) => this.expAs(arg, 'Any')),
+      // Arguments that are not given are of type Void.
+      ...(params ?? []).slice(args.length).map(() => this.runtime.convert('Void', 'Any')),
     ]
-    const callClosure = (arity: number, pushArgs: Code) => [
-      ...op.localGet, ...unsigned(closure),
-      ...pushArgs,
-      ...closureCode,
-      ...locs, ...op.refCast, ...signed(this.codeType(arity)),
-      ...locs, ...op.callRef, ...unsigned(this.codeType(arity)),
-    ]
-    const fnRep = repOf(fn.type, fn.sourceLoc)
-    const result = this.convert('Any', repOf(exp.type, sourceLoc), loc)
-    if (fnRep === 'Fn') {
-      return [
-        ...this.exp(fn),
-        ...op.localSet, ...unsigned(closure),
-        ...callClosure(args.length, args.flatMap((arg) => this.expAs(arg, 'Any'))),
-        ...result,
-      ]
+    return asm`
+      ${isFn ? this.expAs(fn, 'Fn') : asm`${this.expAs(fn, 'Any')} ${this.checkCallable(loc)}`}
+      local.set ${closure}
+      ${this.callClosure(closure, boxedArgs, params !== undefined, loc)}
+      ${this.runtime.convert('Any', rep, loc)}`
+  }
+
+  // The arguments that a call does not give, which must be of type Void.
+  private missingArgs(fn: FnInfo, given: number, loc: Interval | undefined): Code {
+    return fn.params.slice(given).flatMap((p) => this.runtime.convert('Void', this.repOfVariable(p), loc))
+  }
+
+  // Call a known function, when its closure, if it needs one, and its arguments
+  // are on the stack.
+  private callFn(fn: FnInfo, rep: Rep, loc: Interval | undefined): Code {
+    return asm`
+      ${locate(asm`call ${this.fnFunc(fn)}`, loc)}
+      ${this.runtime.convert(this.returnRep(fn), rep, loc)}`
+  }
+
+  // Call a closure in a local variable, given the code for each of its
+  // arguments, which are boxed, as is the result. If the number of its
+  // parameters is not known to be the same, then, like the interpreter, ignore
+  // extra arguments.
+  private callClosure(closure: number, args: Code[], isArityKnown: boolean, loc: Interval | undefined): Code {
+    const {closureType} = this.runtime
+    const locs = loc === undefined ? [] : [loc]
+    const codeOf = asm`local.get ${closure} struct.get ${closureType} 0`
+    const callWith = (arity: number, pushArgs: Code) => {
+      const type = this.runtime.codeType(arity)
+      return asm`
+        local.get ${closure} ${pushArgs} ${codeOf} ${locs} ref.cast ${type} ${locs} call_ref ${type}`
     }
-    // The number of parameters is not known. Like the interpreter, ignore
-    // extra arguments.
-    const argLocals = args.map(() => this.newLocal(anyref))
-    let call: Code = [...locs, ...op.unreachable]
+    if (isArityKnown) {
+      return callWith(args.length, args.flat())
+    }
+    const locals = args.map(() => this.newLocal(anyref))
+    let call: Code = asm`${locs} unreachable`
     for (let arity = 0; arity <= args.length; arity += 1) {
-      call = [
-        ...closureCode, ...op.refTest, ...signed(this.codeType(arity)),
-        ...op.if, ...anyref,
-        ...callClosure(arity, argLocals.slice(0, arity).flatMap((local) => [...op.localGet, ...unsigned(local)])),
-        ...op.else,
-        ...call,
-        ...op.end,
-      ]
+      const pushArgs = locals.slice(0, arity).flatMap((local) => asm`local.get ${local}`)
+      call = asm`
+        ${codeOf} ref.test ${this.runtime.codeType(arity)}
+        if anyref ${callWith(arity, pushArgs)} else ${call} end`
     }
-    return [
-      ...this.exp(fn),
-      ...this.checkCallable(fnRep, locs),
-      ...op.localSet, ...unsigned(closure),
-      ...args.flatMap((arg, i) => [...this.expAs(arg, 'Any'), ...op.localSet, ...unsigned(argLocals[i])]),
-      ...call,
-      ...result,
-    ]
+    return asm`${args.flatMap((arg, i) => asm`${arg} local.set ${locals[i]}`)} ${call}`
   }
 
-  // Check that the value on the stack is a closure.
-  private checkCallable(rep: Rep, locs: Interval[]): Code {
+  // Check that the boxed value on the stack is a closure.
+  private checkCallable(loc: Interval | undefined): Code {
+    const {closureType, closureRef} = this.runtime
     const value = this.newLocal(anyref)
-    return [
-      ...this.convert(rep, 'Any'),
-      ...op.localTee, ...unsigned(value),
-      ...op.refTest, ...signed(this.closureType),
-      ...op.if, ...this.closureRef,
-      ...op.localGet, ...unsigned(value), ...op.refCast, ...signed(this.closureType),
-      ...op.else,
-      ...locs, ...op.call, this.imported('error', 'Invalid call', [], []),
-      ...op.unreachable,
-      ...op.end,
-    ]
+    return asm`
+      local.tee ${value} ref.test ${closureType}
+      if ${closureRef} local.get ${value} ref.cast ${closureType}
+      else ${locate(this.runtime.error('Invalid call'), loc)}
+      end`
   }
 
-  // Call a function in Ark's globals. The representations of the arguments
-  // are part of the name under which it is imported.
-  private callGlobal(fn: ArkGlobal, args: ArkExp[], locs: Interval[], rep: Rep): Code {
-    if (fn.name !== 'print') {
+  // Call a function in Ark's globals.
+  private callGlobal(fn: ArkGlobal, args: ArkExp[], loc: Interval | undefined, rep: Rep): Code {
+    const {runtime} = this
+    if (fn.name === 'bytes') {
+      return asm`
+        ${this.expAs(args[0], 'List')} ${locate(asm`call ${runtime.bytesFromList()}`, loc)}
+        ${runtime.convert('Bytes', rep)}`
+    }
+    if (!outputFns.has(fn.name)) {
       throw new WasmUnsupportedError(`\`${fn.name}'`, fn.sourceLoc)
     }
-    const reps = args.map((arg) => repOf(arg.type, arg.sourceLoc))
-    if (reps.some((r) => r === 'Fn' || r === 'Any')) {
-      throw new WasmUnsupportedError('printing a value that is not a Num, Bool or Void', fn.sourceLoc)
-    }
-    return [
-      ...args.flatMap((arg) => this.exp(arg)),
-      ...locs, ...op.call,
-      this.imported('global', `${fn.name}(${reps.join(',')})`, reps.flatMap((r) => this.results(r)), []),
-      ...this.convert('Void', rep),
-    ]
-  }
-
-  private helper(name: string, makeFunc: () => Func): Func {
-    let func = this.helpers.get(name)
-    if (func === undefined) {
-      func = this.module.addFunction(makeFunc())
-      this.helpers.set(name, func)
-    }
-    return func
-  }
-
-  private imported(module: string, name: string, params: ValType[], results: ValType[]): Func {
-    return this.helper(`${module}.${name}`, () => ({
-      name, type: this.module.funcType(params, results), locals: [], code: [], importFrom: [module, name],
-    }))
+    // The representations of the arguments are part of the name under which the
+    // function is imported.
+    const reps = args.map((arg) => jsRep(this.repOf(arg)))
+    runtime.isInspected ||= reps.includes('Any')
+    const func = runtime.imported('global', `${fn.name}(${reps.join(',')})`, reps.flatMap((r) => runtime.results(r)), [])
+    return asm`
+      ${args.flatMap((arg, i) => this.expAs(arg, reps[i]))}
+      ${locate(asm`call ${func}`, loc)}
+      ${runtime.convert('Void', rep)}`
   }
 
   // Methods.
 
   private invoke(exp: ArkInvoke): Code {
-    const {obj, prop, args, sourceLoc} = exp
-    const rep = repOf(obj.type, obj.sourceLoc)
-    const [resultRep, code, operandCode] = this.method(rep, prop) ?? []
-    if (code === undefined) {
-      throw new WasmUnsupportedError(`the method \`${prop}' of ${typeName(obj.type)}`, sourceLoc)
+    const {runtime} = this
+    const {obj, prop, sourceLoc} = exp
+    const args = [...exp.args, ...exp.typeArgs?.args.flat() ?? []]
+    const rep = this.repOf(obj)
+    const resultRep = this.repOf(exp)
+    const definitions = this.info.methods(baseType(typeOf(obj)), prop)
+    const callee = definitions.length === 1 ? this.info.calleeOf(definitions[0]) : undefined
+    if (prop === 'equals' && !(rep === 'Num' && definitions.length === 0)) {
+      return asm`${this.equals(exp, rep, callee, definitions)} ${runtime.convert('Bool', resultRep)}`
     }
-    return [
-      ...[obj, ...args].flatMap((arg) => [...this.expAs(arg, rep), ...operandCode ?? []]),
-      ...code,
-      ...this.convert(resultRep!, repOf(exp.type, sourceLoc)),
-    ]
-  }
-
-  // For a method of a type with the given representation, the representation
-  // of its result, the instructions for it, which follow its operands, and any
-  // that follow each operand.
-  private method(rep: Rep, prop: string): [Rep, Code, Code?] | undefined {
-    if (rep === 'Num') {
-      if (prop === 'mod') {
-        return ['Num', [...op.call, this.mod()]]
+    if (callee !== undefined) {
+      const pushArgs = asm`
+        ${args.flatMap((arg, i) => this.expAs(arg, this.repOfVariable(callee.params[i + 1])))}
+        ${this.missingArgs(callee, args.length + 1, sourceLoc)}`
+      const selfRep = this.repOfVariable(callee.params[0])
+      if (callee.isStatic) {
+        return asm`${this.expAs(obj, selfRep)} ${pushArgs} ${this.callFn(callee, resultRep, sourceLoc)}`
       }
-      if (prop === 'exp') {
-        return ['Num', [...op.call, this.imported('num', 'exp', [f64, f64], [f64])]]
-      }
-      const intCode = intMethods.get(prop)
-      return intCode === undefined
-        ? numMethods.get(prop)
-        : ['Num', intCode, [...op.call, this.toInt32()]]
+      const self = this.newLocal(anyref)
+      return asm`
+        ${this.expAs(obj, 'Any')} local.tee ${self} ${locate(asm`call ${runtime.findMethod(prop)}`, sourceLoc)}
+        local.get ${self} ${runtime.convert('Any', selfRep, sourceLoc)}
+        ${pushArgs} ${this.callFn(callee, resultRep, sourceLoc)}`
     }
-    const code = {Bool: boolMethods, Void: voidMethods}[rep as string]?.get(prop)
-    return code === undefined ? undefined : ['Bool', code]
+    const method = definitions.length === 0 ? runtime.builtinMethod(rep, prop, isListOfNums(typeOf(obj))) : undefined
+    if (method !== undefined) {
+      const {params, result, code, operandCode = []} = method
+      return asm`
+        ${this.expAs(obj, rep)} ${operandCode}
+        ${params.flatMap((p, i) => asm`${this.expAs(args[i], p)} ${operandCode}`)}
+        ${locate(code, sourceLoc)} ${runtime.convert(result, resultRep, sourceLoc)}`
+    }
+    /* c8 ignore next 3 -- Every method of the built-in types that are supported is implemented. */
+    if (rep !== 'Any' && definitions.length === 0) {
+      throw new WasmUnsupportedError(`the method \`${prop}' of ${typeName(typeOf(obj))}`, sourceLoc)
+    }
+    // Look up the method when the program runs.
+    const self = this.newLocal(anyref)
+    const argLocals = args.map(() => this.newLocal(anyref))
+    const closure = this.newLocal(runtime.closureRef)
+    return asm`
+      ${this.expAs(obj, 'Any')} local.set ${self}
+      ${args.flatMap((arg, i) => asm`${this.expAs(arg, 'Any')} local.set ${argLocals[i]}`)}
+      local.get ${self} ${locate(asm`call ${runtime.findMethod(prop)}`, sourceLoc)} local.set ${closure}
+      ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), false, sourceLoc)}
+      ${runtime.convert('Any', resultRep, sourceLoc)}`
   }
 
-  // Convert a Num to a 32-bit integer, as JavaScript's bitwise operators do:
-  // discard the fraction, then take the remainder modulo 2^32. NaN and the
-  // infinities give 0.
-  private toInt32(): Func {
-    return this.helper('toInt32', () => {
-      const x = [...op.localGet, 0]
-      const twoTo32 = [...op.f64Const, ...float64(2 ** 32)]
-      const convert = [...op.i64TruncSatF64S, ...op.i32WrapI64]
-      return {
-        name: 'toInt32',
-        type: this.module.funcType([f64], [i32]),
-        locals: [],
-        code: [
-          ...x, ...op.f64Abs, ...op.f64Const, ...float64(2 ** 63), ...op.f64Lt,
-          ...op.if, ...i32,
-          ...x, ...convert,
-          ...op.else,
-          // These operations are exact for a finite number. An infinity gives
-          // NaN, which is converted to 0.
-          ...x, ...x, ...twoTo32, ...op.f64Div, ...op.f64Trunc, ...twoTo32, ...op.f64Mul, ...op.f64Sub, ...convert,
-          ...op.end,
-        ],
+  private equals(exp: ArkInvoke, rep: Rep, callee: FnInfo | undefined, definitions: ArkExp[]): Code {
+    const {obj, args, sourceLoc} = exp
+    const otherRep = this.repOf(args[0])
+    if (rep === otherRep) {
+      // A struct declared in a function has an `equals' for each time that the
+      // function is called.
+      if (callee?.isStatic && this.info.isDeclaredOnce(baseType(typeOf(obj)))) {
+        return asm`
+          ${this.expAs(obj, this.repOfVariable(callee.params[0]))}
+          ${this.expAs(args[0], this.repOfVariable(callee.params[1]))}
+          ${this.callFn(callee, 'Bool', sourceLoc)}`
       }
-    })
+      if (definitions.length === 0) {
+        const method = rep instanceof StructRep ? {code: asm`ref.eq`} : this.runtime.builtinMethod(rep, 'equals')
+        if (method !== undefined) {
+          return asm`${this.exp(obj)} ${this.exp(args[0])} ${method.code}`
+        }
+      }
+    }
+    return asm`
+      ${this.expAs(obj, 'Any')} ${this.expAs(args[0], 'Any')}
+      ${locate(asm`call ${this.runtime.equals()}`, sourceLoc)}`
   }
 
-  // The remainder of a division, which has the sign of the dividend. If both
-  // operands are integers that an i64 can hold, use integer division;
-  // otherwise, call the host.
-  private mod(): Func {
-    return this.helper('mod', () => {
-      const x = [...op.localGet, 0]
-      const y = [...op.localGet, 1]
-      const isInteger = (n: Code) => [
-        ...n, ...n, ...op.f64Trunc, ...op.f64Eq,
-        ...n, ...op.f64Abs, ...op.f64Const, ...float64(2 ** 63), ...op.f64Lt, ...op.i32And,
-      ]
-      return {
-        name: 'mod',
-        type: this.module.funcType([f64, f64], [f64]),
-        locals: [],
-        code: [
-          ...isInteger(x), ...isInteger(y), ...op.i32And,
-          ...y, ...op.f64Const, ...float64(0), ...op.f64Ne, ...op.i32And,
-          ...op.if, ...f64,
-          ...x, ...op.i64TruncSatF64S, ...y, ...op.i64TruncSatF64S, ...op.i64RemS, ...op.f64ConvertI64S,
-          ...x, ...op.f64Copysign,
-          ...op.else,
-          ...x, ...y, ...op.call, this.imported('num', 'mod', [f64, f64], [f64]),
-          ...op.end,
-        ],
+  // Structs, enums and traits.
+
+  // Get a closure for each member of a struct or trait's descriptor, and set
+  // it. Leaves nothing.
+  private setMembers(descriptor: Code, members: Map<string, ArkExp>): Code {
+    return [...members].flatMap(([name, exp]) => (
+      this.runtime.setMember(descriptor, name, this.expAs(exp, 'Any'))
+    ))
+  }
+
+  private structDecl(exp: ArkStructDecl): Code {
+    const {runtime} = this
+    const descriptor = this.newLocal(runtime.descriptorRef)
+    return asm`
+      ${runtime.newDescriptor(runtime.layout(exp.structType).id)} local.set ${descriptor}
+      ${this.setMembers(asm`local.get ${descriptor}`, exp.defaults)}
+      local.get ${descriptor}`
+  }
+
+  private enumDecl({enumType, defaults}: ArkEnumDecl): Code {
+    const {runtime} = this
+    const descriptor = this.newLocal(runtime.descriptorRef)
+    const variantDescriptor = this.newLocal(runtime.descriptorRef)
+    const theDescriptor = asm`local.get ${descriptor}`
+    const theVariant = asm`local.get ${variantDescriptor}`
+    const variants = [...enumType.variants].flatMap(([name, variant]) => asm`
+      ${runtime.newDescriptor(
+        runtime.layout(variant).id,
+        asm`${theDescriptor} struct.get ${runtime.descriptorType} 1`,
+      )}
+      local.set ${variantDescriptor}
+      ${this.setMembers(theVariant, defaults.get(name) ?? new Map<string, ArkExp>())}
+      ${runtime.setMember(theDescriptor, name, enumType.unitVariants.has(name) ? runtime.newObject(variant, theVariant) : theVariant)}`)
+    return asm`${runtime.newDescriptor(0)} local.set ${descriptor} ${variants} ${theDescriptor}`
+  }
+
+  private impl(exp: ArkImpl): Code {
+    const {runtime} = this
+    const descriptor = this.newLocal(runtime.descriptorRef)
+    const theDescriptor = asm`local.get ${descriptor}`
+    const locals = [...exp.methods].map(([name, method]): [string, Code, number] => (
+      [name, this.expAs(method, 'Any'), this.newLocal(anyref)]
+    ))
+    return asm`
+      ${this.descriptor(exp.descriptor)} local.set ${descriptor}
+      ${locals.flatMap(([, code, local]) => asm`${code} local.set ${local}`)}
+      ${locals.flatMap(([name, , local]) => (name.startsWith(associatedFnName(''))
+        ? runtime.setMember(theDescriptor, name, asm`local.get ${local}`)
+        : runtime.setMethod(theDescriptor, name, asm`local.get ${local} ${runtime.convert('Any', 'Fn')}`)))}`
+  }
+
+  // Code for an expression that gives a descriptor.
+  private descriptor(exp: ArkExp): Code {
+    return asm`${this.expAs(exp, 'Any')} ref.cast ${this.runtime.descriptorType}`
+  }
+
+  private structLiteral(exp: ArkStructLiteral): Code {
+    const {runtime} = this
+    if (exp.descriptor === undefined) {
+      // Only the program's own code can get at such a struct, so represent it
+      // by a descriptor.
+      const descriptor = this.newLocal(runtime.descriptorRef)
+      return asm`
+        ${runtime.newDescriptor(0)} local.set ${descriptor}
+        ${this.setMembers(asm`local.get ${descriptor}`, exp.members)}
+        local.get ${descriptor}`
+    }
+    const structType = this.info.describedType(desugar(exp.descriptor)) as ArkStructType
+    const {fields} = runtime.layout(structType)
+    // Evaluate the members in the order they are given.
+    const locals = new Map<string, number>()
+    const code = [...exp.members].flatMap(([name, member]) => {
+      const {index, rep} = fields.get(name)!
+      const value = this.expAs(member, rep)
+      if (index === undefined) {
+        return value
       }
+      const local = this.newLocal(runtime.results(rep)[0])
+      locals.set(name, local)
+      return asm`${value} local.set ${local}`
     })
+    const members = [...fields].flatMap(([name, {index}]) => (
+      index === undefined ? [] : asm`local.get ${locals.get(name)!}`
+    ))
+    const descriptor = this.newLocal(runtime.descriptorRef)
+    return asm`
+      ${this.descriptor(exp.descriptor)} local.set ${descriptor}
+      ${code} ${runtime.newObject(structType, asm`local.get ${descriptor}`, members)}`
+  }
+
+  private property(exp: ArkProperty): Code {
+    const {runtime} = this
+    const {obj, prop, sourceLoc} = exp
+    const rep = this.repOf(obj)
+    const resultRep = this.repOf(exp)
+    if (rep instanceof StructRep) {
+      const layouts = rep.variants.filter((v) => v.members.has(prop)).map((v) => runtime.layout(v))
+      const last = layouts.pop()
+      if (last !== undefined) {
+        const object = this.newLocal(runtime.objectRef)
+        const get = (layout: typeof last) => asm`
+          local.get ${object} ${sourceLoc === undefined ? [] : [sourceLoc]} ${runtime.getField(layout, prop)}
+          ${runtime.convert(layout.fields.get(prop)!.rep, resultRep, sourceLoc)}`
+        let code = get(last)
+        for (const layout of layouts) {
+          code = asm`
+            local.get ${object} ${runtime.typeId()} i32.const ${layout.id} i32.eq
+            if ${this.blockType(resultRep)} ${get(layout)} else ${code} end`
+        }
+        return asm`${this.exp(obj)} local.set ${object} ${code}`
+      }
+    }
+    if (prune(typeOf(obj)) === ArkStructTraitType) {
+      return asm`
+        ${this.descriptor(obj)} ${runtime.getMember(prop)}
+        ${runtime.convert('Any', resultRep, sourceLoc)}`
+    }
+    return asm`
+      ${this.expAs(obj, 'Any')} ${locate(asm`call ${runtime.getProperty(prop)}`, sourceLoc)}
+      ${runtime.convert('Any', resultRep, sourceLoc)}`
+  }
+
+  private setProperty(lexp: ArkProperty, exp: ArkExp, rep: Rep): Code {
+    const {runtime} = this
+    const {obj, prop, sourceLoc} = lexp
+    const objRep = this.repOf(obj)
+    const layout = objRep instanceof StructRep && objRep.variants.length === 1
+      ? runtime.layout(objRep.variants[0])
+      : undefined
+    const field = layout?.fields.get(prop)
+    const valueRep = field === undefined ? 'Any' : field.rep
+    const [type] = runtime.results(valueRep) as (ValType | undefined)[]
+    if (type === undefined) {
+      return asm`${this.exp(obj)} drop ${this.expAs(exp, valueRep)} ${runtime.convert(valueRep, rep)}`
+    }
+    const object = this.newLocal(anyref)
+    const value = this.newLocal(type)
+    const theObject = asm`local.get ${object}`
+    const theValue = asm`local.get ${value}`
+    return asm`
+      ${this.expAs(obj, 'Any')} local.set ${object}
+      ${this.expAs(exp, valueRep)} local.set ${value}
+      ${field === undefined
+        ? asm`${theObject} ${theValue} ${locate(asm`call ${runtime.setProperty(prop)}`, sourceLoc)}`
+        : runtime.setField(layout!, prop, theObject, theValue)}
+      ${theValue} ${runtime.convert(valueRep, rep, sourceLoc)}`
+  }
+
+  private isVariant(exp: ArkIsVariant): Code {
+    const rep = this.repOf(exp.exp)
+    const variant = rep instanceof StructRep ? rep.variants.find((v) => v.name === exp.variant) : undefined
+    return variant === undefined
+      ? asm`${this.expAs(exp.exp, 'Any')} call ${this.runtime.isVariantNamed(exp.variant)}`
+      : asm`${this.exp(exp.exp)} ${this.runtime.isVariant(variant)}`
   }
 
   // Expressions.
 
   // Code for an expression, whose value is given the representation `rep'.
   private expAs(exp: ArkExp, rep: Rep): Code {
-    return [...this.exp(exp), ...this.convert(repOf(exp.type, exp.sourceLoc), rep, exp.sourceLoc)]
+    return [...this.exp(exp), ...this.runtime.convert(this.repOf(exp), rep, exp.sourceLoc)]
   }
 
   private inBlock(block: FnState['blocks'][number], makeCode: () => Code): Code {
@@ -712,46 +705,60 @@ class Generator {
   }
 
   // The depth of the innermost block that satisfies a condition.
-  private depthOf(predicate: (block: FnState['blocks'][number]) => boolean): Code {
+  private depthOf(predicate: (block: FnState['blocks'][number]) => boolean): number {
     const {blocks} = this.state
-    return unsigned(blocks.length - 1 - blocks.findLastIndex(predicate))
+    return blocks.length - 1 - blocks.findLastIndex(predicate)
   }
 
   private ifElse(cond: ArkExp, rep: Rep, thenCode: () => Code, elseCode: () => Code): Code {
-    return [
-      ...this.expAs(cond, 'Bool'),
-      ...op.if, ...this.blockType(rep),
-      ...this.inBlock('if', thenCode),
-      ...op.else,
-      ...this.inBlock('if', elseCode),
-      ...op.end,
-      ...rep === 'Never' ? op.unreachable : [],
-    ]
+    return asm`
+      ${this.expAs(cond, 'Bool')}
+      if ${this.blockType(rep)} ${this.inBlock('if', thenCode)} else ${this.inBlock('if', elseCode)} end
+      ${rep === 'Never' ? asm`unreachable` : []}`
   }
 
   private literal(val: ArkVal, sourceLoc?: Interval): Code {
     if (val instanceof ArkNumberVal) {
-      return [...op.f64Const, ...float64(val.val)]
+      return asm`f64.const ${val.val}`
     }
     if (val instanceof ArkBooleanVal) {
-      return [...op.i32Const, val.val ? 1 : 0]
+      return asm`i32.const ${val.val ? 1 : 0}`
+    }
+    if (val instanceof ArkStringVal) {
+      return this.runtime.stringConstant(val.val)
+    }
+    if (val instanceof ArkBytes) {
+      return this.runtime.bytesConstant(val.val)
     }
     if (val === ArkVoid()) {
       return []
     }
+    /* c8 ignore next 2 -- All literals, and all concrete values of globals, are dealt with above. */
     throw new WasmUnsupportedError(`the type ${typeName(val.type)}`, sourceLoc)
+  }
+
+  private global(exp: ArkGlobal, rep: Rep): Code {
+    const type = builtinDescriptorType(exp)
+    if (type !== undefined) {
+      this.runtime.repOf(type, exp.sourceLoc)
+      return this.runtime.builtinDescriptor(type)
+    }
+    if (!(exp.val instanceof ArkConcreteVal)) {
+      throw new WasmUnsupportedError(`\`${exp.name}'`, exp.sourceLoc)
+    }
+    const {val, sourceLoc} = exp
+    return asm`${this.literal(val, sourceLoc)} ${this.runtime.convert(this.runtime.repOf(val.type), rep)}`
   }
 
   private let(exp: ArkLet): Code {
     const variables = exp.boundVars.map((bv) => this.info.boundVar(bv))
     for (const bv of exp.boundVars) {
       // Report an unsupported type here, where its location is known.
-      repOf(bv.location.type, bv.init.sourceLoc ?? exp.sourceLoc)
+      this.runtime.repOf(bv.location.type, bv.init.sourceLoc ?? exp.sourceLoc)
     }
-    const code: Code = variables.filter((v) => v.isInCell && !this.isEmpty(v)).flatMap((v) => [
-      ...op.structNewDefault, ...unsigned(this.cellType(v)),
-      ...op.localSet, ...unsigned(this.localOf(v)),
-    ])
+    let code: Code = variables.filter((v) => v.isInCell && !this.isEmpty(v)).flatMap((v) => (
+      asm`struct.new_default ${this.cellType(v)} local.set ${this.localOf(v)}`
+    ))
     for (const [i, bv] of exp.boundVars.entries()) {
       const v = variables[i]
       if (v.isStaticFn) {
@@ -759,78 +766,120 @@ class Generator {
         // that is not supported.
         this.fnFunc(v.fn!)
       } else {
-        code.push(...this.expAs(bv.init, this.repOfVariable(v)), ...this.setVariable(v))
+        code = asm`${code} ${this.expAs(bv.init, this.repOfVariable(v))} ${this.setVariable(v)}`
       }
     }
-    return [...code, ...this.expAs(exp.body, repOf(exp.type, exp.sourceLoc))]
+    return [...code, ...this.expAs(exp.body, this.repOf(exp))]
   }
 
-  private exp(exp: ArkExp): Code {
+  private list(exp: ArkListLiteral): Code {
+    const {numsType, itemsType, listType} = this.runtime
+    const [type, rep]: [number, Rep] = isListOfNums(exp.type) ? [numsType, 'Num'] : [itemsType, 'Any']
+    const items = exp.list.map((item) => this.expAs(item, rep))
+    // An instruction can only make a list of limited length; add any more items
+    // to it.
+    const first = items.splice(0, maxFixedLength)
+    const push = this.runtime.builtinMethod('List', 'push', rep === 'Num')!.code
+    return asm`
+      ${first.flat()} array.new_fixed ${type} ${first.length} i32.const ${first.length} struct.new ${listType}
+      ${items.flatMap((item) => asm`${item} ${push}`)}`
+  }
+
+  private map(exp: ArkMapLiteral): Code {
+    const {runtime} = this
+    const set = runtime.mapMethod('set')!.code
+    const entries = [...exp.map].flatMap(([key, value]) => (
+      asm`${this.expAs(key, 'Any')} ${this.expAs(value, 'Any')} ${set}`
+    ))
+    return asm`${runtime.newMap()} ${entries}`
+  }
+
+  private exp(exp_: ArkExp): Code {
+    const exp = desugar(exp_)
     const {sourceLoc} = exp
-    if (exp instanceof ArkLiteral || exp instanceof ArkGlobal) {
-      return this.literal(exp.val, sourceLoc)
+    const {runtime} = this
+    const rep = this.repOf(exp)
+    // The type of an expression may be a trait to which its value is converted.
+    if (exp instanceof ArkLiteral) {
+      return asm`${this.literal(exp.val, sourceLoc)} ${runtime.convert(runtime.repOf(exp.val.type), rep)}`
     }
-    const rep = repOf(exp.type, sourceLoc)
+    if (exp instanceof ArkGlobal) {
+      return this.global(exp, rep)
+    }
     if (exp instanceof ArkNamedLoc) {
       const v = this.info.ref(exp)
-      return [...this.getVariable(v), ...this.convert(this.repOfVariable(v), rep, sourceLoc)]
+      return [...this.getVariable(v), ...runtime.convert(this.repOfVariable(v), rep, sourceLoc)]
     } else if (exp instanceof ArkSequence) {
       return exp.exps.flatMap((e, i) => (
         this.expAs(e, i < exp.exps.length - 1 ? 'Void' : rep)
       ))
     } else if (exp instanceof ArkLet) {
       return this.let(exp)
-    } else if (exp instanceof ArkSet && exp.lexp instanceof ArkNamedLoc) {
-      const v = this.info.ref(exp.lexp)
+    } else if (exp instanceof ArkSet) {
+      if (exp.lexp instanceof ArkProperty) {
+        return this.setProperty(exp.lexp, exp.exp, rep)
+      }
+      const v = this.info.ref(exp.lexp as ArkNamedLoc)
       const varRep = this.repOfVariable(v)
-      return [
-        ...this.expAs(exp.exp, varRep),
-        ...this.setVariable(v),
-        ...this.getVariable(v), ...this.convert(varRep, rep, sourceLoc),
-      ]
+      return asm`
+        ${this.expAs(exp.exp, varRep)} ${this.setVariable(v)}
+        ${this.getVariable(v)} ${runtime.convert(varRep, rep, sourceLoc)}`
     } else if (exp instanceof ArkIf) {
       const {elseExp} = exp
       return elseExp === undefined
         // The value of an `if' without an `else' is always `void'.
         ? [
           ...this.ifElse(exp.cond, 'Void', () => this.expAs(exp.thenExp, 'Void'), () => []),
-          ...this.convert('Void', rep),
+          ...runtime.convert('Void', rep),
         ]
         : this.ifElse(exp.cond, rep, () => this.expAs(exp.thenExp, rep), () => this.expAs(elseExp, rep))
     } else if (exp instanceof ArkAnd) {
-      return this.ifElse(exp.left, 'Bool', () => this.expAs(exp.right, 'Bool'), () => [...op.i32Const, 0])
+      return asm`
+        ${this.ifElse(exp.left, 'Bool', () => this.expAs(exp.right, 'Bool'), () => asm`i32.const 0`)}
+        ${runtime.convert('Bool', rep)}`
     } else if (exp instanceof ArkOr) {
-      return this.ifElse(exp.left, 'Bool', () => [...op.i32Const, 1], () => this.expAs(exp.right, 'Bool'))
+      return asm`
+        ${this.ifElse(exp.left, 'Bool', () => asm`i32.const 1`, () => this.expAs(exp.right, 'Bool'))}
+        ${runtime.convert('Bool', rep)}`
     } else if (exp instanceof ArkLoop) {
-      return [
-        ...op.block, ...this.blockType(rep),
-        ...this.inBlock(exp, () => [
-          ...op.loop, ...emptyBlock,
-          ...this.inBlock('continue', () => this.expAs(exp.body, 'Void')),
-          ...op.br, 0,
-          ...op.end,
-        ]),
-        ...op.unreachable,
-        ...op.end,
-        ...rep === 'Never' ? op.unreachable : [],
-      ]
+      const body = this.inBlock(exp, () => (
+        this.inBlock('continue', () => this.expAs(exp.body, 'Void'))
+      ))
+      return asm`
+        block ${this.blockType(rep)} loop void ${body} br 0 end unreachable end
+        ${rep === 'Never' ? asm`unreachable` : []}`
     } else if (exp instanceof ArkBreak) {
-      return [
-        ...this.expAs(exp.exp, repOf(exp.loop.type, exp.loop.sourceLoc)),
-        ...op.br, ...this.depthOf((block) => block === exp.loop),
-      ]
+      return asm`
+        ${this.expAs(exp.exp, this.repOf(exp.loop))}
+        br ${this.depthOf((block) => block === exp.loop)}`
     } else if (exp instanceof ArkContinue) {
-      return [...op.br, ...this.depthOf((block) => block === 'continue')]
+      return asm`br ${this.depthOf((block) => block === 'continue')}`
     } else if (exp instanceof ArkReturn && !(exp instanceof ArkYield)) {
-      return [...this.expAs(exp.exp, this.returnRep(this.state.info)), ...op.return]
+      return asm`${this.expAs(exp.exp, this.returnRep(this.state.info))} return`
     } else if (exp instanceof ArkFn) {
       return this.closure(this.info.fn(exp))
     } else if (exp instanceof ArkCall) {
       return this.call(exp)
     } else if (exp instanceof ArkInvoke) {
       return this.invoke(exp)
-    } else if (exp instanceof ArkTyped) {
-      return this.expAs(exp.exp, rep)
+    } else if (exp instanceof ArkStructDecl) {
+      return this.structDecl(exp)
+    } else if (exp instanceof ArkEnumDecl) {
+      return this.enumDecl(exp)
+    } else if (exp instanceof ArkImpl) {
+      return this.impl(exp)
+    } else if (exp instanceof ArkStructLiteral) {
+      return this.structLiteral(exp)
+    } else if (exp instanceof ArkProperty) {
+      return this.property(exp)
+    } else if (exp instanceof ArkIsVariant) {
+      return asm`${this.isVariant(exp)} ${runtime.convert('Bool', rep)}`
+    } else if (exp instanceof ArkError) {
+      return locate(runtime.error(exp.message), sourceLoc)
+    } else if (exp instanceof ArkListLiteral) {
+      return this.list(exp)
+    } else if (exp instanceof ArkMapLiteral) {
+      return asm`${this.map(exp)} ${runtime.convert('Map', rep)}`
     }
     throw new WasmUnsupportedError(describe(exp), sourceLoc)
   }

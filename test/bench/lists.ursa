@@ -1,0 +1,23 @@
+// Find the primes less than 5000 with a sieve, which is a list of Nums.
+let limit = 5000
+let sieve: List<Num> = []
+loop {
+    if sieve.len() == limit { break }
+    sieve.push(1)
+}
+var count = 0
+var i = 2
+loop {
+    if i == limit { break }
+    if sieve.get(i) == 1 {
+        count := count + 1
+        var j = i * i
+        loop {
+            if j >= limit { break }
+            sieve.set(j, 0)
+            j := j + i
+        }
+    }
+    i := i + 1
+}
+count

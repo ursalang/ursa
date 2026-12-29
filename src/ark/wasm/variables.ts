@@ -4,11 +4,19 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnd, ArkBreak, ArkCall, type ArkExp, ArkFn, ArkIf, ArkInvoke, ArkLet, ArkLocal,
-  ArkLoop, type ArkNamedLoc, ArkNamedLoc as NamedLoc, ArkOr, ArkReturn, ArkSequence, ArkSet, ArkTyped,
-  type ArkBoundVar,
+  ArkAnd, ArkBreak, ArkCall, ArkEnumDecl, type ArkExp, ArkFn, ArkGlobal, ArkIf, ArkImpl, ArkInvoke, ArkIsVariant,
+  ArkLet, ArkListLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr, ArkProperty, ArkReturn, ArkSequence,
+  ArkSet, ArkStructDecl, ArkStructLiteral, type ArkBoundVar, desugar,
 } from '../code.js'
-import {type ArkType} from '../type.js'
+import {builtinDescriptors} from '../data.js'
+import {ArkAnyType, ArkEnumType, type ArkType} from '../type.js'
+
+const builtinDescriptorTypes = new Map([...builtinDescriptors].map(([ty, {name}]) => [`$${name}`, ty]))
+
+// The built-in type whose descriptor a global variable is, if it is one.
+export function builtinDescriptorType(exp: ArkGlobal): ArkType | undefined {
+  return builtinDescriptorTypes.get(exp.name)
+}
 
 // A function, or the top level of a program.
 export class FnInfo {
@@ -32,7 +40,11 @@ export class FnInfo {
     // Undefined for the top level.
     public readonly exp?: ArkFn,
   ) {
-    this.params = exp?.params.map((p) => new Variable(p.name, p.type, this, false)) ?? []
+    const params = [
+      ...exp?.params.map((p): [string, ArkType] => [p.name, p.type]) ?? [],
+      ...exp?.hiddenParams.map((name): [string, ArkType] => [name, ArkAnyType]) ?? [],
+    ]
+    this.params = params.map(([paramName, type]) => new Variable(paramName, type, this, false))
   }
 
   // Whether the function has no captures, so that it can be called without a
@@ -96,6 +108,15 @@ export class ProgramInfo {
   // it is set.
   private readonly earlierFns = new Map<Variable, FnInfo[]>()
 
+  // For a variable that holds the descriptor of a struct or enum, its type;
+  // and for one that holds that of a trait, the trait's default methods.
+  private readonly descriptorTypes = new Map<Variable, ArkType>()
+
+  private readonly traitMembers = new Map<Variable, Map<string, ArkExp>>()
+
+  // The methods and associated functions given to each type by impls.
+  private readonly impls = new Map<ArkType, Map<string, ArkExp[]>>()
+
   constructor(program: ArkExp) {
     this.visit(program, {fn: this.topLevel, locals: [], captures: []}, false)
     this.findCaptures()
@@ -113,9 +134,55 @@ export class ProgramInfo {
     return this.refs.get(exp)!
   }
 
-  private visit(exp: ArkExp, frame: Frame, inLoop: boolean) {
+  // The definitions of a method, or associated function, that the program gives
+  // to a type.
+  methods(ty: ArkType, name: string): ArkExp[] {
+    return this.impls.get(ty)?.get(name) ?? []
+  }
+
+  // Whether a type has only one descriptor.
+  isDeclaredOnce(ty: ArkType): boolean {
+    const variable = [...this.descriptorTypes].find(([, t]) => t === ty)?.[0]
+    return variable === undefined || variable.isTopLevel
+  }
+
+  // The function that an expression gives, if it is always the same one.
+  calleeOf(exp_: ArkExp): FnInfo | undefined {
+    const exp = desugar(exp_)
+    if (exp instanceof ArkNamedLoc) {
+      return this.ref(exp).fn
+    }
+    if (exp instanceof ArkFn) {
+      return this.fn(exp)
+    }
+    if (exp instanceof ArkProperty) {
+      const obj = desugar(exp.obj)
+      const type = this.describedType(obj)
+      const definitions = type === undefined ? [] : this.methods(type, exp.prop)
+      const member = obj instanceof ArkNamedLoc ? this.traitMembers.get(this.ref(obj))?.get(exp.prop) : undefined
+      const definition = definitions.length === 1 ? definitions[0] : member
+      return definition === undefined ? undefined : this.calleeOf(definition)
+    }
+    return undefined
+  }
+
+  // The type, which may be a variant of an enum, whose descriptor an expression
+  // gives, if it is known.
+  describedType(exp: ArkExp): ArkType | undefined {
+    if (exp instanceof ArkGlobal) {
+      return builtinDescriptorType(exp)
+    }
+    if (exp instanceof ArkProperty) {
+      const type = this.describedType(desugar(exp.obj))
+      return type instanceof ArkEnumType ? type.variants.get(exp.prop) : undefined
+    }
+    return exp instanceof ArkNamedLoc ? this.descriptorTypes.get(this.ref(exp)) : undefined
+  }
+
+  private visit(exp_: ArkExp, frame: Frame, inLoop: boolean) {
+    const exp = desugar(exp_)
     const visit = (e: ArkExp) => this.visit(e, frame, inLoop)
-    if (exp instanceof NamedLoc) {
+    if (exp instanceof ArkNamedLoc) {
       const variable = lookUp(exp, frame)
       this.refs.set(exp, variable)
       frame.fn.uses.add(variable)
@@ -126,7 +193,7 @@ export class ProgramInfo {
       this.visitLet(exp, frame, inLoop)
     } else if (exp instanceof ArkSet) {
       visit(exp.lexp)
-      if (exp.lexp instanceof NamedLoc) {
+      if (exp.lexp instanceof ArkNamedLoc) {
         this.ref(exp.lexp).isAssigned = true
       }
       visit(exp.exp)
@@ -138,6 +205,29 @@ export class ProgramInfo {
     } else if (exp instanceof ArkInvoke) {
       visit(exp.obj)
       exp.args.forEach(visit)
+      exp.typeArgs?.args.flat().forEach(visit)
+    } else if (exp instanceof ArkProperty || exp instanceof ArkIsVariant) {
+      visit(exp instanceof ArkProperty ? exp.obj : exp.exp)
+    } else if (exp instanceof ArkStructDecl) {
+      this.visitFns(exp.structType.name, exp.defaults, frame)
+    } else if (exp instanceof ArkEnumDecl) {
+      for (const [name, defaults] of exp.defaults) {
+        this.visitFns(`${exp.enumType.name}.${name}`, defaults, frame)
+      }
+    } else if (exp instanceof ArkImpl) {
+      this.visitImpl(exp, frame, inLoop)
+    } else if (exp instanceof ArkStructLiteral) {
+      if (exp.descriptor !== undefined) {
+        visit(exp.descriptor)
+      }
+      exp.members.forEach(visit)
+    } else if (exp instanceof ArkListLiteral) {
+      exp.list.forEach(visit)
+    } else if (exp instanceof ArkMapLiteral) {
+      for (const [key, value] of exp.map) {
+        visit(key)
+        visit(value)
+      }
     } else if (exp instanceof ArkSequence) {
       exp.exps.forEach(visit)
     } else if (exp instanceof ArkIf) {
@@ -149,11 +239,33 @@ export class ProgramInfo {
     } else if (exp instanceof ArkAnd || exp instanceof ArkOr) {
       visit(exp.left)
       visit(exp.right)
-    } else if (exp instanceof ArkBreak || exp instanceof ArkReturn || exp instanceof ArkTyped) {
+    } else if (exp instanceof ArkBreak || exp instanceof ArkReturn) {
       visit(exp.exp)
     }
     // Other expressions either have no parts, or are not yet supported, which
     // is reported when code is generated for them.
+  }
+
+  private visitFns(typeName: string, fns: Map<string, ArkFn>, frame: Frame) {
+    for (const [name, fn] of fns) {
+      this.visitFn(fn, new FnInfo(`${typeName}.${name}`, fn), frame)
+    }
+  }
+
+  private visitImpl(exp: ArkImpl, frame: Frame, inLoop: boolean) {
+    this.visit(exp.descriptor, frame, inLoop)
+    const type = this.describedType(desugar(exp.descriptor))!
+    const methods = this.impls.get(type) ?? new Map<string, ArkExp[]>()
+    this.impls.set(type, methods)
+    for (const [name, method_] of exp.methods) {
+      const method = desugar(method_)
+      if (method instanceof ArkFn) {
+        this.visitFn(method, new FnInfo(name, method), frame)
+      } else {
+        this.visit(method, frame, inLoop)
+      }
+      methods.set(name, [...methods.get(name) ?? [], method])
+    }
   }
 
   private visitFn(exp: ArkFn, fn: FnInfo, frame: Frame) {
@@ -170,24 +282,33 @@ export class ProgramInfo {
     for (const bv of exp.boundVars) {
       const {name, type, isVar} = bv.location
       const variable = new Variable(name, type, frame.fn, frame.fn === this.topLevel && !inLoop)
-      if (bv.init.constructor === ArkFn) {
-        const fn = new FnInfo(name, bv.init)
+      const init = desugar(bv.init)
+      if (init.constructor === ArkFn) {
+        const fn = new FnInfo(name, init)
         if (!isVar) {
           variable.fn = fn
           fn.variable = variable
         }
-        this.fns.set(bv.init, fn)
+        this.fns.set(init, fn)
+      }
+      if (init instanceof ArkStructDecl) {
+        this.descriptorTypes.set(variable, init.structType)
+      } else if (init instanceof ArkEnumDecl) {
+        this.descriptorTypes.set(variable, init.enumType)
+      } else if (init instanceof ArkStructLiteral && init.descriptor === undefined) {
+        this.traitMembers.set(variable, init.members)
       }
       this.boundVars.set(bv, variable)
       frame.locals[bv.index] = variable
     }
     const firstChild = frame.fn.children.length
     for (const bv of exp.boundVars) {
-      const fn = this.fns.get(bv.init as ArkFn)
+      const init = desugar(bv.init) as ArkFn
+      const fn = this.fns.get(init)
       if (fn === undefined) {
-        this.visit(bv.init, frame, inLoop)
+        this.visit(init, frame, inLoop)
       } else {
-        this.visitFn(bv.init as ArkFn, fn, frame)
+        this.visitFn(init, fn, frame)
       }
       this.earlierFns.set(this.boundVar(bv), frame.fn.children.slice(firstChild))
     }

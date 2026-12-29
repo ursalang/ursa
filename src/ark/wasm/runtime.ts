@@ -1,0 +1,1423 @@
+// The representation of Ark's values in WebAssembly, and the functions that
+// work on them.
+// © Reuben Thomas 2026
+// Released under the GPL version 3, or (at your option) any later version.
+
+import {type Interval} from 'ohm-js'
+
+import {
+  ArkBooleanTraitType, ArkBytesTraitType, ArkEqTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType,
+  ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes,
+} from '../data.js'
+import {ArkCompilerError} from '../error.js'
+import {
+  ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType,
+  ArkTraitType, type ArkType, ArkTypeVar, ArkUnknownType, prune, typeName,
+} from '../type.js'
+import {
+  anyref, arrayref, type Assembler, assembler, type Code, externref, f64, type Func, funcref, type Global, i32, i8,
+  ModuleBuilder, nonNullExtern, refNull, type ValType,
+} from './encoder.js'
+
+// An error for a program that uses something that is not yet implemented for
+// this target.
+export class WasmUnsupportedError extends ArkCompilerError {
+  constructor(what: string, sourceLoc?: Interval) {
+    super(`The WASM target does not support ${what} yet`, sourceLoc)
+  }
+}
+
+// How a value is represented. The static type of a value gives its
+// representation:
+// - Num is an f64, and Bool an i32;
+// - Void has no representation, as it has only one value;
+// - Never is for expressions that do not return a value;
+// - Str is a string of the host, and Map a map of the host, both externrefs;
+// - Bytes is a reference to an array, and List to a struct: see `Runtime';
+// - Fn is a reference to a closure: see `Runtime.closureType';
+// - a StructRep is a reference to an object: see `Runtime.objectType';
+// - Any, which is also used for type parameters and traits, is an anyref to a
+//   boxed value: a Num is in a struct, a Bool is the i31 0 or 1, `void' is the
+//   i31 `boxedVoid', and others are the same as above.
+export type Rep = 'Num' | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
+
+export const boxedVoid = 2
+
+// The kinds of value, as told to JavaScript by the exported function `kind'.
+export const kinds = {
+  Num: 0, Bytes: 1, List: 2, object: 3, other: 4,
+}
+
+// The representation of a struct or enum. Each struct, and each variant of an
+// enum, has an id; those of an enum are consecutive.
+export class StructRep {
+  readonly variants: ArkStructType[]
+
+  constructor(readonly type: ArkStructType, readonly firstId: number) {
+    this.variants = type instanceof ArkEnumType ? [...type.variants.values()] : [type]
+  }
+}
+
+// The fields of the objects of a struct, or of a variant of an enum.
+type Layout = {
+  id: number
+  name: string
+  // The type of the object, whose first field is its descriptor.
+  objectType: number
+  // Members of type Void have no index.
+  fields: Map<string, {index: number | undefined, rep: Rep}>
+}
+
+// What JavaScript needs to know about a struct, or a variant of an enum.
+export type StructInfo = {id: number, name: string, members: string[]}
+
+// A method of a built-in type. `code' follows its operands: the object and
+// the arguments, each of which is followed by `operandCode'.
+type BuiltinMethod = {
+  params: Rep[]
+  result: Rep
+  code: Code
+  operandCode?: Code
+}
+
+// The type of a generic type's instance.
+export function baseType(ty_: ArkType): ArkType {
+  const ty = prune(ty_)
+  const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
+  return base instanceof ArkStructType ? base.enumType ?? base : base
+}
+
+const asm = assembler([])
+
+// Give a source location to each call of a function in some code.
+export function locate(code: Code, loc: Interval | undefined): Code {
+  if (loc === undefined) {
+    return code
+  }
+  // The instruction before each function is `call' or `ref.func', of one byte.
+  return code.flatMap((item, i) => (typeof code[i + 1] === 'object' && 'code' in (code[i + 1] as object) ? [loc, item] : [item]))
+}
+
+const binary = (result: Rep, code: Code, params: Rep[] = ['Num']): BuiltinMethod => ({params, result, code})
+const unary = (result: Rep, code: Code): BuiltinMethod => ({params: [], result, code})
+
+const numMethods = new Map<string, BuiltinMethod>([
+  ['equals', binary('Bool', asm`f64.eq`)],
+  ['lt', binary('Bool', asm`f64.lt`)],
+  ['leq', binary('Bool', asm`f64.le`)],
+  ['gt', binary('Bool', asm`f64.gt`)],
+  ['geq', binary('Bool', asm`f64.ge`)],
+  ['pos', unary('Num', [])],
+  ['neg', unary('Num', asm`f64.neg`)],
+  ['add', binary('Num', asm`f64.add`)],
+  ['sub', binary('Num', asm`f64.sub`)],
+  ['mul', binary('Num', asm`f64.mul`)],
+  ['div', binary('Num', asm`f64.div`)],
+])
+
+// The methods of Num that work on 32-bit integers.
+const intMethods = new Map<string, BuiltinMethod>([
+  ['bitwiseNot', unary('Num', asm`i32.const -1 i32.xor f64.convert_i32_s`)],
+  ['bitwiseAnd', binary('Num', asm`i32.and f64.convert_i32_s`)],
+  ['bitwiseOr', binary('Num', asm`i32.or f64.convert_i32_s`)],
+  ['bitwiseXor', binary('Num', asm`i32.xor f64.convert_i32_s`)],
+  ['shiftLeft', binary('Num', asm`i32.shl f64.convert_i32_s`)],
+  ['shiftRight', binary('Num', asm`i32.shr_s f64.convert_i32_s`)],
+  ['shiftRightArith', binary('Num', asm`i32.shr_u f64.convert_i32_u`)],
+])
+
+const builtinReps = new Map<ArkType, Rep>([
+  [ArkNumberTraitType, 'Num'],
+  [ArkBooleanTraitType, 'Bool'],
+  [ArkVoidTraitType, 'Void'],
+  [ArkNonterminatingType, 'Never'],
+  [ArkStringTraitType, 'Str'],
+  [ArkBytesTraitType, 'Bytes'],
+  [ArkListTraitType, 'List'],
+  [ArkMapTraitType, 'Map'],
+  [ArkAnyType, 'Any'],
+  [ArkUnknownType, 'Any'],
+  [ArkSelfType, 'Any'],
+  // The type of descriptors.
+  [ArkStructTraitType, 'Any'],
+  [ArkEqTraitType, 'Any'],
+])
+
+const unsupportedTypes = new Set([...globalTypes.values()].filter((ty) => ty instanceof ArkTraitType && !builtinReps.has(ty)))
+
+export class Runtime {
+  readonly module = new ModuleBuilder()
+
+  // A boxed Num.
+  readonly boxedNumType = this.module.structType([{type: f64}])
+
+  // A closure: a struct whose first field is a function with the type given by
+  // `codeType'. The closure of a function with captures has a subtype, with a
+  // field for each capture.
+  readonly closureType = this.module.structType([{type: funcref}])
+
+  readonly closureRef = refNull(this.closureType)
+
+  // A descriptor: an id, which is 0 except for the descriptors of structs and
+  // variants; the closures of its methods; and its other members, such as
+  // associated functions. The latter are in arrays, indexed by the numbers
+  // given to their names by `methodIndex' and `memberIndex'.
+  readonly methodsType = this.module.arrayType(this.closureRef)
+
+  readonly membersType = this.module.arrayType(anyref)
+
+  readonly descriptorType = this.module.structType(
+    [{type: i32}, {type: refNull(this.methodsType)}, {type: refNull(this.membersType)}],
+  )
+
+  readonly descriptorRef = refNull(this.descriptorType)
+
+  // An object: the value of a struct or enum. Its first field is its
+  // descriptor. Each struct, or variant of an enum, has a subtype, with a field
+  // for each member.
+  readonly objectType = this.module.structType([{type: this.descriptorRef}])
+
+  readonly objectRef = refNull(this.objectType)
+
+  // A list: the array that holds its items, which may be longer than the list;
+  // and its length. If every item so far is a Num, the array may be of f64s;
+  // otherwise it is of anyrefs.
+  readonly numsType = this.module.arrayType(f64)
+
+  readonly itemsType = this.membersType
+
+  readonly listType = this.module.structType([{type: arrayref, isMutable: true}, {type: i32, isMutable: true}])
+
+  readonly listRef = refNull(this.listType)
+
+  readonly bytesType = this.module.arrayType(i8)
+
+  readonly bytesRef = refNull(this.bytesType)
+
+  // Code to run at the start of the program.
+  readonly init: Code = []
+
+  // Whether JavaScript needs to look inside values.
+  isInspected = false
+
+  private readonly helpers = new Map<string, Func>()
+
+  private readonly constants = new Map<string, Global>()
+
+  private readonly methodIndices = new Map<string, number>()
+
+  private readonly memberIndices = new Map<string, number>()
+
+  // The names of methods that are looked up when the program runs.
+  private readonly dynamicMethods = new Set<string>()
+
+  private readonly structReps = new Map<ArkStructType, StructRep>()
+
+  private readonly layouts = new Map<ArkStructType, Layout>()
+
+  private nextId = 1
+
+  // The lengths of the arrays in descriptors, which are not known until all the
+  // code has been generated.
+  private readonly methodCount = this.module.addGlobal({type: i32, isMutable: false, init: []})
+
+  private readonly memberCount = this.module.addGlobal({type: i32, isMutable: false, init: []})
+
+  // Functions whose code depends on which structs the program has.
+  private readonly unfinished: (() => void)[] = []
+
+  // Representations.
+
+  repOf(ty_: ArkType, sourceLoc?: Interval): Rep {
+    const ty = baseType(ty_)
+    const rep = builtinReps.get(ty)
+    if (rep !== undefined) {
+      return rep
+    }
+    if (ty instanceof ArkFnType) {
+      return 'Fn'
+    }
+    if (ty instanceof ArkStructType && ty !== globalTypes.get('DirValue')) {
+      return this.structRep(ty)
+    }
+    if (ty instanceof ArkTypeVar || (ty instanceof ArkTraitType && !unsupportedTypes.has(ty))) {
+      return 'Any'
+    }
+    throw new WasmUnsupportedError(`the type ${typeName(ty_)}`, sourceLoc)
+  }
+
+  private structRep(ty: ArkStructType): StructRep {
+    let rep = this.structReps.get(ty)
+    if (rep === undefined) {
+      rep = new StructRep(ty, this.nextId)
+      this.nextId += rep.variants.length
+      this.structReps.set(ty, rep)
+    }
+    return rep
+  }
+
+  // The value types that hold a representation: none or one.
+  results(rep: Rep): ValType[] {
+    if (rep instanceof StructRep) {
+      return [this.objectRef]
+    }
+    switch (rep) {
+      case 'Num':
+        return [f64]
+      case 'Bool':
+        return [i32]
+      case 'Str':
+      case 'Map':
+        return [externref]
+      case 'Bytes':
+        return [this.bytesRef]
+      case 'List':
+        return [this.listRef]
+      case 'Fn':
+        return [this.closureRef]
+      case 'Any':
+        return [anyref]
+      case 'Void':
+      case 'Never':
+        return []
+    }
+  }
+
+  // The type of the function in a closure: it takes the closure and boxed
+  // arguments, and returns a boxed result.
+  codeType(arity: number): number {
+    return this.module.funcType([this.closureRef, ...Array.from({length: arity}, () => anyref)], [anyref])
+  }
+
+  // Convert the value on the stack from one representation to another.
+  convert(from: Rep, to: Rep, sourceLoc?: Interval): Code {
+    if (from === to) {
+      return []
+    }
+    if (from === 'Never') {
+      return asm`unreachable`
+    }
+    if (to === 'Void' || to === 'Never') {
+      return from === 'Void' ? [] : asm`drop`
+    }
+    if (to === 'Any') {
+      return this.box(from)
+    }
+    // If the types of the program are correct, `from' is Any.
+    return [
+      ...this.convert(from, 'Any'),
+      ...sourceLoc === undefined ? [] : [sourceLoc],
+      ...locate(this.unbox(to), sourceLoc),
+    ]
+  }
+
+  private box(rep: Rep): Code {
+    if (rep instanceof StructRep) {
+      return []
+    }
+    switch (rep) {
+      case 'Num':
+        return asm`struct.new ${this.boxedNumType}`
+      case 'Bool':
+        return asm`ref.i31`
+      case 'Void':
+        return asm`i32.const ${boxedVoid} ref.i31`
+      case 'Str':
+      case 'Map':
+        return asm`any.convert_extern`
+      case 'Bytes':
+      case 'List':
+      case 'Fn':
+      case 'Any':
+      case 'Never':
+        return []
+    }
+  }
+
+  private unbox(rep: Rep): Code {
+    if (rep instanceof StructRep) {
+      return asm`call ${this.toStruct(rep)}`
+    }
+    switch (rep) {
+      case 'Num':
+        return asm`ref.cast ${this.boxedNumType} struct.get ${this.boxedNumType} 0`
+      case 'Bool':
+        return asm`ref.cast i31 i31.get_s`
+      case 'Str':
+        return asm`extern.convert_any call ${this.str('cast', [externref], [nonNullExtern])}`
+      case 'Map':
+        return asm`call ${this.toMap()}`
+      case 'Bytes':
+        return asm`ref.cast ${this.bytesType}`
+      case 'List':
+        return asm`ref.cast ${this.listType}`
+      case 'Fn':
+      case 'Any':
+      case 'Void':
+      case 'Never':
+        return asm`ref.cast ${this.closureType}`
+    }
+  }
+
+  private toStruct(rep: StructRep): Func {
+    return this.func(`to ${rep.type.name} ${rep.firstId}`, {v: anyref}, [this.objectRef], {o: this.objectRef}, (a) => a`
+      local.get $v ref.test ${this.objectType}
+      if void
+        local.get $v ref.cast ${this.objectType} local.tee $o
+        ${this.typeId()} i32.const ${rep.firstId} i32.sub i32.const ${rep.variants.length} i32.lt_u
+        if void local.get $o return end
+      end
+      unreachable`)
+  }
+
+  private toMap(): Func {
+    return this.func('to Map', {v: anyref}, [externref], {}, (a) => a`
+      local.get $v extern.convert_any call ${this.isMap()} i32.eqz
+      if void unreachable end
+      local.get $v extern.convert_any`)
+  }
+
+  // Helper functions.
+
+  // Get a function, making it if necessary. `makeCode' is given a function for
+  // template literals that use the names of the parameters and local variables.
+  func(
+    name: string,
+    params: Record<string, ValType>,
+    results: ValType[],
+    locals: Record<string, ValType>,
+    makeCode: (a: Assembler) => Code,
+  ): Func {
+    return this.helper(name, {
+      name, type: this.module.funcType(Object.values(params), results), locals: Object.values(locals), code: [],
+    }, (func) => {
+      func.code = makeCode(assembler([...Object.keys(params), ...Object.keys(locals)]))
+    })
+  }
+
+  // The same, for a function whose code depends on all the structs.
+  private lateFunc(
+    ...[name, params, results, locals, makeCode]: Parameters<Runtime['func']>
+  ): Func {
+    return this.helper(name, {
+      name, type: this.module.funcType(Object.values(params), results), locals: Object.values(locals), code: [],
+    }, (func) => {
+      this.unfinished.push(() => {
+        func.code = makeCode(assembler([...Object.keys(params), ...Object.keys(locals)]))
+      })
+    })
+  }
+
+  private helper(name: string, func: Func, finish: (func: Func) => void): Func {
+    const found = this.helpers.get(name)
+    if (found !== undefined) {
+      return found
+    }
+    // Add the function before making its code, which may call it.
+    this.helpers.set(name, this.module.addFunction(func))
+    finish(func)
+    return func
+  }
+
+  imported(module: string, name: string, params: ValType[], results: ValType[]): Func {
+    return this.helper(`${module}.${name}`, {
+      name, type: this.module.funcType(params, results), locals: [], code: [], importFrom: [module, name],
+    }, () => {})
+  }
+
+  // WebAssembly's built-in functions for JavaScript strings.
+  private str(name: string, params: ValType[], results: ValType[]): Func {
+    return this.imported('wasm:js-string', name, params, results)
+  }
+
+  // Raise an error.
+  error(message: string): Code {
+    return asm`call ${this.imported('error', message, [], [])} unreachable`
+  }
+
+  constant(name: string, type: ValType, init: () => Code): Global {
+    let global = this.constants.get(name)
+    if (global === undefined) {
+      global = this.module.addGlobal({type, isMutable: false, init: init()})
+      this.constants.set(name, global)
+    }
+    return global
+  }
+
+  // A string constant is an imported global whose name is the string, or, if
+  // that is not valid UTF-16, its JSON.
+  stringConstant(s: string): Code {
+    const key = `string ${s}`
+    let global = this.constants.get(key)
+    if (global === undefined) {
+      global = this.module.addGlobal({
+        type: externref,
+        isMutable: false,
+        init: [],
+        importFrom: !/\p{Surrogate}/u.test(s) ? ['string', s] : ['string (JSON)', JSON.stringify(s)],
+      })
+      this.constants.set(key, global)
+    }
+    return asm`global.get ${global}`
+  }
+
+  bytesConstant(bytes: Uint8Array): Code {
+    return asm`global.get ${this.constant(`bytes ${bytes.join(',')}`, this.bytesRef, () => asm`
+      ${[...bytes].flatMap((byte) => asm`i32.const ${byte}`)} array.new_fixed ${this.bytesType} ${bytes.length}`)}`
+  }
+
+  // Structs.
+
+  layout(ty: ArkStructType): Layout {
+    let layout = this.layouts.get(ty)
+    if (layout === undefined) {
+      const rep = this.structRep(ty.enumType ?? ty)
+      const fields: Layout['fields'] = new Map()
+      const types: ValType[] = [this.descriptorRef]
+      for (const [name, member] of ty.members) {
+        const memberRep = this.repOf(member.type)
+        const [type] = this.results(memberRep) as (ValType | undefined)[]
+        fields.set(name, {index: type === undefined ? undefined : types.length, rep: memberRep})
+        if (type !== undefined) {
+          types.push(type)
+        }
+      }
+      layout = {
+        id: rep.firstId + rep.variants.indexOf(ty),
+        name: ty.name,
+        objectType: this.module.structType(
+          types.map((type, i) => ({type, isMutable: i > 0})),
+          this.objectType,
+        ),
+        fields,
+      }
+      this.layouts.set(ty, layout)
+    }
+    return layout
+  }
+
+  // Replace the object on the stack by its id.
+  typeId(): Code {
+    return asm`struct.get ${this.objectType} 0 struct.get ${this.descriptorType} 0`
+  }
+
+  isVariant(ty: ArkStructType): Code {
+    return asm`${this.typeId()} i32.const ${this.layout(ty).id} i32.eq`
+  }
+
+  // Whether a value is of a variant with the given qualified name.
+  isVariantNamed(name: string): Func {
+    return this.lateFunc(`is ${name}`, {v: anyref}, [i32], {}, (a) => a`
+      ${this.forEachLayout(a, (layout) => (layout.name === name ? a`i32.const 1 return` : undefined))}
+      i32.const 0`)
+  }
+
+  // Code for each struct that `makeCode' gives code for, which is run if the
+  // object in the local $v is of that struct.
+  private forEachLayout(
+    a: Assembler,
+    makeCode: (layout: Layout) => Code | undefined,
+  ): Code {
+    const cases = [...this.layouts.values()].flatMap((layout) => {
+      const code = makeCode(layout)
+      return code === undefined
+        ? []
+        : a`
+        local.get $v ref.cast ${this.objectType} ${this.typeId()} i32.const ${layout.id} i32.eq
+        if void ${code} end`
+    })
+    return a`local.get $v ref.test ${this.objectType} if void ${cases} end`
+  }
+
+  getField(layout: Layout, name: string): Code {
+    const {index} = layout.fields.get(name)!
+    return index === undefined
+      ? asm`drop`
+      : asm`ref.cast ${layout.objectType} struct.get ${layout.objectType} ${index}`
+  }
+
+  // Get a member of a value whose type is not known.
+  getProperty(name: string): Func {
+    return this.lateFunc(`get ${name}`, {v: anyref}, [anyref], {m: anyref}, (a) => a`
+      local.get $v ref.test ${this.descriptorType}
+      if void
+        local.get $v ref.cast ${this.descriptorType} ${this.getMember(name)}
+        local.tee $m ref.is_null i32.eqz
+        if void local.get $m return end
+      end
+      ${this.forEachLayout(a, (layout) => (layout.fields.has(name)
+        ? a`local.get $v ref.cast ${this.objectType} ${this.getField(layout, name)}
+          ${this.convert(layout.fields.get(name)!.rep, 'Any')} return`
+        : undefined))}
+      ${this.invalidProperty(a)}
+      unreachable`)
+  }
+
+  setProperty(name: string): Func {
+    return this.lateFunc(`set ${name}`, {v: anyref, x: anyref}, [], {}, (a) => a`
+      ${this.forEachLayout(a, (layout) => {
+        const field = layout.fields.get(name)
+        return field === undefined ? undefined : a`${this.setField(layout, name, a`local.get $v`, a`local.get $x ${this.convert('Any', field.rep)}`)} return`
+      })}
+      ${this.invalidProperty(a)}`)
+  }
+
+  setField(layout: Layout, name: string, object: Code, value: Code): Code {
+    const {index} = layout.fields.get(name)!
+    return index === undefined
+      ? value
+      : asm`${object} ref.cast ${layout.objectType} ${value} struct.set ${layout.objectType} ${index}`
+  }
+
+  private invalidProperty(a: Assembler): Code {
+    return a`
+      local.get $v call ${this.descriptorOf()} ref.is_null local.get $v ref.test ${this.descriptorType} i32.eqz i32.and
+      if void ${this.error('Invalid object')} end
+      ${this.error('Invalid property')}`
+  }
+
+  // Descriptors.
+
+  methodIndex(name: string): number {
+    return indexOf(this.methodIndices, name)
+  }
+
+  // Replace the descriptor on the stack by a member of it, or null.
+  getMember(name: string): Code {
+    return asm`struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.memberIndices, name)} array.get ${this.membersType}`
+  }
+
+  setMember(descriptor: Code, name: string, value: Code): Code {
+    return asm`${descriptor} struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.memberIndices, name)}
+      ${value} array.set ${this.membersType}`
+  }
+
+  // Replace the descriptor on the stack by the closure of a method, or null.
+  getMethod(name: string): Code {
+    return asm`struct.get ${this.descriptorType} 1 i32.const ${this.methodIndex(name)} array.get ${this.methodsType}`
+  }
+
+  setMethod(descriptor: Code, name: string, closure: Code): Code {
+    return asm`${descriptor} struct.get ${this.descriptorType} 1 i32.const ${this.methodIndex(name)}
+      ${closure} array.set ${this.methodsType}`
+  }
+
+  newMethods(): Code {
+    return asm`global.get ${this.methodCount} array.new_default ${this.methodsType}`
+  }
+
+  newDescriptor(id: number, methods: Code = this.newMethods()): Code {
+    return asm`i32.const ${id} ${methods} global.get ${this.memberCount} array.new_default ${this.membersType}
+      struct.new ${this.descriptorType}`
+  }
+
+  // The descriptor of a built-in type.
+  builtinDescriptor(ty: ArkType): Code {
+    const {name} = builtinDescriptors.get(ty)!
+    if (!(ty instanceof ArkEnumType)) {
+      return asm`global.get ${this.constant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0))}`
+    }
+    const isNew = !this.constants.has(`$${name}`)
+    const methods = this.constant(`methods of ${name}`, refNull(this.methodsType), () => this.newMethods())
+    const descriptor = asm`global.get ${this.constant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0, asm`global.get ${methods}`))}`
+    if (isNew) {
+      for (const [variantName, variant] of ty.variants) {
+        this.init.push(...this.setMember(descriptor, variantName, this.builtinVariant(variant)))
+      }
+    }
+    return descriptor
+  }
+
+  // For a unit variant of a built-in enum, its value, and for another, its
+  // descriptor.
+  builtinVariant(variant: ArkStructType): Code {
+    // Making the enum's descriptor makes its unit variants.
+    this.builtinDescriptor(variant.enumType!)
+    return variant.members.size === 0
+      ? asm`global.get ${this.constant(variant.name, this.objectRef, () => (
+        this.newObject(variant, this.builtinVariantDescriptor(variant))
+      ))}`
+      : this.builtinVariantDescriptor(variant)
+  }
+
+  private builtinVariantDescriptor(variant: ArkStructType): Code {
+    const enumType = variant.enumType!
+    this.builtinDescriptor(enumType)
+    const {id} = this.layout(variant)
+    const methods = this.constants.get(`methods of ${enumType.name}`)!
+    return asm`global.get ${this.constant(`$${variant.name}`, this.descriptorRef, () => this.newDescriptor(id, asm`global.get ${methods}`))}`
+  }
+
+  newObject(ty: ArkStructType, descriptor: Code, members: Code = []): Code {
+    return asm`${descriptor} ${members} struct.new ${this.layout(ty).objectType}`
+  }
+
+  private newBuiltin(enumName: string, variantName: string, members: Code = []): Code {
+    const variant = (globalTypes.get(enumName) as ArkEnumType).variants.get(variantName)!
+    return members.length === 0
+      ? this.builtinVariant(variant)
+      : this.newObject(variant, this.builtinVariantDescriptor(variant), members)
+  }
+
+  // The descriptor of any value that has methods, or null.
+  descriptorOf(): Func {
+    const cases: [number, ArkType][] = [
+      [this.boxedNumType, ArkNumberTraitType],
+      [this.listType, ArkListTraitType],
+      [this.bytesType, ArkBytesTraitType],
+    ]
+    return this.func('descriptor of', {v: anyref}, [this.descriptorRef], {}, (a) => a`
+      local.get $v ref.test ${this.objectType}
+      if void local.get $v ref.cast ${this.objectType} struct.get ${this.objectType} 0 return end
+      ${cases.flatMap(([type, ty]) => a`
+        local.get $v ref.test ${type} if void ${this.builtinDescriptor(ty)} return end`)}
+      local.get $v ref.test i31
+      if void
+        local.get $v ref.cast i31 i31.get_s i32.const ${boxedVoid} i32.eq
+        if void ${this.builtinDescriptor(ArkVoidTraitType)} return end
+        ${this.builtinDescriptor(ArkBooleanTraitType)} return
+      end
+      local.get $v extern.convert_any call ${this.isStr()}
+      if void ${this.builtinDescriptor(ArkStringTraitType)} return end
+      local.get $v extern.convert_any call ${this.isMap()}
+      if void ${this.builtinDescriptor(ArkMapTraitType)} return end
+      ref.null ${this.descriptorType}`)
+  }
+
+  // Look up a method of a value when the program runs.
+  findMethod(name: string): Func {
+    this.dynamicMethods.add(name)
+    return this.func(`find ${name}`, {v: anyref}, [this.closureRef], {d: this.descriptorRef, m: this.closureRef}, (a) => a`
+      local.get $v ref.test ${this.descriptorType}
+      if void ${this.error('Invalid method')} end
+      local.get $v call ${this.descriptorOf()} local.tee $d ref.is_null
+      if void ${this.error('Invalid object')} end
+      local.get $d ${this.getMethod(name)} local.tee $m ref.is_null
+      if void ${this.error('Invalid method')} end
+      local.get $m`)
+  }
+
+  // Strings.
+
+  private isStr(): Func {
+    return this.str('test', [externref], [i32])
+  }
+
+  private isMap(): Func {
+    return this.imported('map', 'test', [externref], [i32])
+  }
+
+  private strEquals(): Func {
+    return this.str('equals', [externref, externref], [i32])
+  }
+
+  // Equality.
+
+  // Compare two boxed values.
+  equals(): Func {
+    const methods = asm`struct.get ${this.descriptorType} 1`
+    const bothAre = (a: Assembler, type: number) => a`
+      local.get $x ref.test ${type} local.get $y ref.test ${type} i32.and`
+    return this.func('equals', {x: anyref, y: anyref}, [i32], {
+      d: this.descriptorRef, e: this.descriptorRef, m: this.closureRef,
+    }, (a) => a`
+      local.get $x ref.test ${this.descriptorType}
+      if void
+        local.get $y ref.test eq
+        if i32 local.get $x ref.cast eq local.get $y ref.cast eq ref.eq else i32.const 0 end return
+      end
+      local.get $x call ${this.descriptorOf()} local.tee $d ref.is_null
+      if void ${this.error('Invalid object')} end
+      local.get $d ${this.getMethod('equals')} local.tee $m ref.is_null i32.eqz
+      if void
+        local.get $y call ${this.descriptorOf()} local.tee $e ref.is_null
+        if void i32.const 0 return end
+        local.get $d ${methods} local.get $e ${methods} ref.eq i32.eqz
+        if void i32.const 0 return end
+        local.get $m local.get $x local.get $y
+        local.get $m struct.get ${this.closureType} 0 ref.cast ${this.codeType(2)} call_ref ${this.codeType(2)}
+        ${this.convert('Any', 'Bool')} return
+      end
+      ${bothAre(a, this.boxedNumType)}
+      if void
+        local.get $x ${this.convert('Any', 'Num')} local.get $y ${this.convert('Any', 'Num')} f64.eq return
+      end
+      ${bothAre(a, this.bytesType)}
+      if void
+        local.get $x ${this.convert('Any', 'Bytes')} local.get $y ${this.convert('Any', 'Bytes')}
+        call ${this.bytesEqual()} return
+      end
+      local.get $x ref.test eq local.get $y ref.test eq i32.and
+      if void local.get $x ref.cast eq local.get $y ref.cast eq ref.eq return end
+      local.get $x extern.convert_any call ${this.isStr()} local.get $y extern.convert_any call ${this.isStr()} i32.and
+      if void
+        local.get $x extern.convert_any local.get $y extern.convert_any call ${this.strEquals()} return
+      end
+      local.get $x extern.convert_any local.get $y extern.convert_any
+      call ${this.imported('map', 'same', [externref, externref], [i32])}`)
+  }
+
+  // Built-in methods.
+
+  // A method of a built-in type, or undefined if the type does not have it.
+  // `ofNums' says that a list's items are known to be Nums.
+  builtinMethod(rep: Rep, name: string, ofNums = false): BuiltinMethod | undefined {
+    if (rep instanceof StructRep) {
+      return builtinDescriptors.has(rep.type) ? this.enumMethod(rep, name) : undefined
+    }
+    switch (rep) {
+      case 'Num':
+        return this.numMethod(name)
+      case 'Bool':
+        return {
+          equals: binary('Bool', asm`i32.eq`, ['Bool']),
+          not: unary('Bool', asm`i32.eqz`),
+        }[name]
+      case 'Void':
+        return name === 'equals' ? binary('Bool', asm`i32.const 1`, ['Void']) : undefined
+      case 'Str':
+        return this.strMethod(name)
+      case 'Bytes':
+        return this.bytesMethod(name)
+      case 'List':
+        return this.listMethod(name, ofNums)
+      case 'Map':
+        return this.mapMethod(name)
+      case 'Fn':
+      case 'Any':
+      case 'Never':
+        return undefined
+    }
+  }
+
+  private numMethod(name: string): BuiltinMethod | undefined {
+    if (name === 'mod') {
+      return binary('Num', asm`call ${this.mod()}`)
+    }
+    if (name === 'exp') {
+      return binary('Num', asm`call ${this.imported('num', 'exp', [f64, f64], [f64])}`)
+    }
+    if (name === 'toString') {
+      return unary('Str', asm`call ${this.imported('num', 'toString', [f64], [externref])}`)
+    }
+    const intMethod = intMethods.get(name)
+    return intMethod === undefined
+      ? numMethods.get(name)
+      : {...intMethod, operandCode: asm`call ${this.toInt32()}`}
+  }
+
+  private enumMethod(rep: StructRep, name: string): BuiltinMethod | undefined {
+    const variants = (rep.type as ArkEnumType).variants
+    const tested = {
+      isSome: 'Some', isNone: 'None', isOk: 'Ok', isErr: 'Err',
+    }[name]
+    const variant = tested === undefined ? undefined : variants.get(tested)
+    if (variant !== undefined) {
+      return unary('Bool', this.isVariant(variant))
+    }
+    const full = variants.get('Some') ?? variants.get('Ok')
+    return name === 'unwrapOr' && full !== undefined
+      ? binary('Any', asm`call ${this.func(
+        `${rep.type.name}.unwrapOr`,
+        {o: this.objectRef, x: anyref},
+        [anyref],
+        {},
+        (a) => a`
+          local.get $o ${this.isVariant(full)}
+          if anyref local.get $o ${this.getField(this.layout(full), 'value')} else local.get $x end`,
+      )}`, ['Any'])
+      : undefined
+  }
+
+  // Convert a Num to a 32-bit integer, as JavaScript's bitwise operators do:
+  // discard the fraction, then take the remainder modulo 2^32. NaN and the
+  // infinities give 0: the operations used for large numbers are exact, but
+  // give NaN for an infinity, and NaN is converted to 0.
+  private toInt32(): Func {
+    return this.func('toInt32', {x: f64}, [i32], {}, (a) => a`
+      local.get $x f64.abs f64.const ${2 ** 63} f64.lt
+      if i32 local.get $x i64.trunc_sat_f64_s i32.wrap_i64
+      else
+        local.get $x
+        local.get $x f64.const ${2 ** 32} f64.div f64.trunc f64.const ${2 ** 32} f64.mul
+        f64.sub i64.trunc_sat_f64_s i32.wrap_i64
+      end`)
+  }
+
+  // The remainder of a division, which has the sign of the dividend. If both
+  // operands are integers that an i64 can hold, use integer division;
+  // otherwise, call the host.
+  private mod(): Func {
+    const isInteger = (n: Code) => asm`
+      ${n} ${n} f64.trunc f64.eq ${n} f64.abs f64.const ${2 ** 63} f64.lt i32.and`
+    return this.func('mod', {x: f64, y: f64}, [f64], {}, (a) => a`
+      ${isInteger(a`local.get $x`)} ${isInteger(a`local.get $y`)} i32.and
+      local.get $y f64.const 0 f64.ne i32.and
+      if f64
+        local.get $x i64.trunc_sat_f64_s local.get $y i64.trunc_sat_f64_s i64.rem_s f64.convert_i64_s
+        local.get $x f64.copysign
+      else
+        local.get $x local.get $y call ${this.imported('num', 'mod', [f64, f64], [f64])}
+      end`)
+  }
+
+  // Convert the index of an element to an i32, after checking that it is a
+  // whole number less than `end'.
+  private checkIndex(method: string): Func {
+    return this.func(`check index for ${method}`, {n: f64, end: i32}, [i32], {i: i32}, (a) => a`
+      local.get $n i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $n f64.eq
+      local.get $i local.get $end i32.lt_u i32.and i32.eqz
+      if void local.get $n call ${this.imported('index', method, [f64], [])} unreachable end
+      local.get $i`)
+  }
+
+  // The position in a list that an argument of `slice' gives, or the default
+  // if it is not a Num. A negative argument counts from the end.
+  private sliceIndex(): Func {
+    return this.func('slice index', {v: anyref, len: i32, default: i32}, [i32], {n: f64}, (a) => a`
+      local.get $v ref.test ${this.boxedNumType} i32.eqz
+      if void local.get $default return end
+      local.get $v ${this.convert('Any', 'Num')} f64.trunc local.tee $n f64.const 0 f64.lt
+      if void
+        local.get $n local.get $len f64.convert_i32_s f64.add local.set $n
+      end
+      local.get $n f64.const 0 f64.max local.get $len f64.convert_i32_s f64.min i32.trunc_sat_f64_s`)
+  }
+
+  private strMethod(name: string): BuiltinMethod | undefined {
+    const str = externref
+    switch (name) {
+      case 'equals':
+        return binary('Bool', asm`call ${this.strEquals()}`, ['Str'])
+      case 'add':
+        return binary('Str', asm`call ${this.str('concat', [str, str], [nonNullExtern])}`, ['Str'])
+      case 'len':
+        return unary('Num', asm`call ${this.str('length', [str], [i32])} f64.convert_i32_s`)
+      case 'get':
+        return binary('Str', asm`call ${this.func('Str.get', {s: str, n: f64}, [externref], {i: i32}, (a) => a`
+          local.get $s
+          local.get $n local.get $s call ${this.str('length', [str], [i32])} call ${this.checkIndex('get')}
+          local.tee $i local.get $i i32.const 1 i32.add
+          call ${this.str('substring', [str, i32, i32], [nonNullExtern])}`)}`)
+      case 'split':
+        return binary('List', asm`call ${this.imported('str', 'split', [str, str], [externref])} call ${this.listFromArray()}`, ['Str'])
+      case 'iter':
+        return unary(this.repOf(ArkStepType), asm`
+          call ${this.imported('str', 'iter', [str], [externref])} call ${this.listFromArray()} ${this.listIter()}`)
+      case 'toBytes':
+        return unary('Bytes', asm`
+          call ${this.imported('str', 'encode', [str], [externref])} call ${this.func(
+            'bytes from array',
+            {a: externref},
+            [this.bytesRef],
+            {b: this.bytesRef, i: i32},
+            (a) => a`
+              local.get $a call ${this.arrayLength()} array.new_default ${this.bytesType} local.set $b
+              ${this.forEach(a, a`local.get $b array.len`, a`
+                local.get $b local.get $i
+                local.get $a local.get $i call ${this.imported('array', 'getInt', [externref, i32], [i32])}
+                array.set ${this.bytesType}`)}
+              local.get $b`,
+          )}`)
+      default:
+        return undefined
+    }
+  }
+
+  private arrayLength(): Func {
+    return this.imported('array', 'length', [externref], [i32])
+  }
+
+  // Run some code with the local $i set to each number from 0 up to `end'.
+  private forEach(a: Assembler, end: Code, body: Code): Code {
+    return a`
+      i32.const 0 local.set $i
+      block void loop void
+        local.get $i ${end} i32.ge_s br_if 1
+        ${body}
+        local.get $i i32.const 1 i32.add local.set $i
+        br 0
+      end end`
+  }
+
+  // Make a list from an array of strings of the host.
+  private listFromArray(): Func {
+    return this.func('list from array', {a: externref}, [this.listRef], {items: refNull(this.itemsType), i: i32}, (a) => a`
+      local.get $a call ${this.arrayLength()} array.new_default ${this.itemsType} local.set $items
+      ${this.forEach(a, a`local.get $items array.len`, a`
+        local.get $items local.get $i
+        local.get $a local.get $i call ${this.imported('array', 'get', [externref, i32], [externref])}
+        any.convert_extern array.set ${this.itemsType}`)}
+      local.get $items local.get $items array.len struct.new ${this.listType}`)
+  }
+
+  // Bytes.
+
+  private bytesEqual(): Func {
+    return this.func('Bytes.equals', {x: this.bytesRef, y: this.bytesRef}, [i32], {i: i32}, (a) => a`
+      local.get $x array.len local.get $y array.len i32.ne
+      if void i32.const 0 return end
+      ${this.forEach(a, a`local.get $x array.len`, a`
+        local.get $x local.get $i array.get_u ${this.bytesType}
+        local.get $y local.get $i array.get_u ${this.bytesType} i32.ne
+        if void i32.const 0 return end`)}
+      i32.const 1`)
+  }
+
+  private bytesMethod(name: string): BuiltinMethod | undefined {
+    const {bytesRef: bytes, bytesType: type} = this
+    switch (name) {
+      case 'equals':
+        return binary('Bool', asm`call ${this.bytesEqual()}`, ['Bytes'])
+      case 'len':
+        return unary('Num', asm`array.len f64.convert_i32_s`)
+      case 'get':
+        return binary('Num', asm`call ${this.func('Bytes.get', {b: bytes, n: f64}, [f64], {}, (a) => a`
+          local.get $b local.get $n local.get $b array.len call ${this.checkIndex('get')}
+          array.get_u ${type} f64.convert_i32_s`)}`)
+      case 'add':
+        return binary('Bytes', asm`call ${this.func('Bytes.add', {x: bytes, y: bytes}, [bytes], {r: bytes}, (a) => a`
+          local.get $x array.len local.get $y array.len i32.add array.new_default ${type} local.tee $r
+          i32.const 0 local.get $x i32.const 0 local.get $x array.len array.copy ${type} ${type}
+          local.get $r local.get $x array.len local.get $y i32.const 0 local.get $y array.len array.copy ${type} ${type}
+          local.get $r`)}`, ['Bytes'])
+      case 'slice':
+        return binary('Bytes', asm`call ${this.func(
+          'Bytes.slice',
+          {b: bytes, from: anyref, to: anyref},
+          [bytes],
+          {start: i32, len: i32, r: bytes},
+          (a) => a`
+            ${this.sliceBounds(a, a`local.get $b array.len`)}
+            local.get $len array.new_default ${type} local.tee $r
+            i32.const 0 local.get $b local.get $start local.get $len array.copy ${type} ${type}
+            local.get $r`,
+        )}`, ['Any', 'Any'])
+      case 'toStr':
+        return unary(this.repOf(globalTypes.get('Option')!), asm`call ${this.func(
+          'Bytes.toStr',
+          {b: bytes},
+          [this.objectRef],
+          {a: externref, i: i32},
+          (a) => a`
+            call ${this.imported('array', 'new', [], [externref])} local.set $a
+            ${this.forEach(a, a`local.get $b array.len`, a`
+              local.get $a local.get $b local.get $i array.get_u ${type}
+              call ${this.imported('array', 'pushInt', [externref, i32], [])}`)}
+            local.get $a call ${this.imported('str', 'decode', [externref], [externref])} local.tee $a ref.is_null
+            if ${this.objectRef} ${this.newBuiltin('Option', 'None')}
+            else ${this.newBuiltin('Option', 'Some', a`local.get $a any.convert_extern`)}
+            end`,
+        )}`)
+      case 'iter':
+        return unary(this.repOf(ArkStepType), asm`call ${this.func(
+          'Bytes.iter',
+          {b: bytes},
+          [this.listRef],
+          {items: refNull(this.numsType), i: i32},
+          (a) => a`
+            local.get $b array.len array.new_default ${this.numsType} local.set $items
+            ${this.forEach(a, a`local.get $b array.len`, a`
+              local.get $items local.get $i
+              local.get $b local.get $i array.get_u ${type} f64.convert_i32_s array.set ${this.numsType}`)}
+            local.get $items local.get $b array.len struct.new ${this.listType}`,
+        )} ${this.listIter()}`)
+      default:
+        return undefined
+    }
+  }
+
+  // Set $start and $len from $from and $to, the arguments of `slice'.
+  private sliceBounds(a: Assembler, length: Code): Code {
+    return a`
+      local.get $from ${length} i32.const 0 call ${this.sliceIndex()} local.set $start
+      local.get $to ${length} ${length} call ${this.sliceIndex()} local.get $start i32.sub local.tee $len
+      i32.const 0 i32.lt_s
+      if void i32.const 0 local.set $len end`
+  }
+
+  // Make Bytes from a list.
+  bytesFromList(): Func {
+    return this.func('bytes', {l: this.listRef}, [this.bytesRef], {
+      b: this.bytesRef, i: i32, v: anyref, n: f64,
+    }, (a) => a`
+      local.get $l ${this.listLength()} array.new_default ${this.bytesType} local.set $b
+      ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+        f64.const -1 local.set $n
+        local.get $l local.get $i call ${this.listItem()} local.tee $v ref.test ${this.boxedNumType}
+        if void local.get $v ${this.convert('Any', 'Num')} local.set $n end
+        local.get $n f64.trunc local.get $n f64.eq
+        local.get $n f64.const 0 f64.ge i32.and local.get $n f64.const 255 f64.le i32.and i32.eqz
+        if void local.get $v call ${this.inspecting('byte', 'invalid', [anyref], [])} unreachable end
+        local.get $b local.get $i local.get $n i32.trunc_sat_f64_s array.set ${this.bytesType}`)}
+      local.get $b`)
+  }
+
+  // Lists.
+
+  listLength(): Code {
+    return asm`struct.get ${this.listType} 1`
+  }
+
+  // Get an item, boxed, given its index.
+  private listItem(): Func {
+    return this.func('item of list', {l: this.listRef, i: i32}, [anyref], {}, (a) => a`
+      ${this.isNums(a)}
+      if anyref ${this.nums(a)} local.get $i array.get ${this.numsType} ${this.convert('Num', 'Any')}
+      else ${this.items(a)} local.get $i array.get ${this.itemsType}
+      end`)
+  }
+
+  // Whether the items of the list $l are stored as f64s.
+  private isNums(a: Assembler): Code {
+    return a`local.get $l struct.get ${this.listType} 0 ref.test ${this.numsType}`
+  }
+
+  private nums(a: Assembler): Code {
+    return a`local.get $l struct.get ${this.listType} 0 ref.cast ${this.numsType}`
+  }
+
+  private items(a: Assembler): Code {
+    return a`local.get $l struct.get ${this.listType} 0 ref.cast ${this.itemsType}`
+  }
+
+  // Set an item, whose index is less than the length of the array, changing how
+  // the items are stored if necessary.
+  private setListItem(): Func {
+    const type = refNull(this.itemsType)
+    return this.func('set item of list', {l: this.listRef, n: i32, v: anyref}, [], {items: type, i: i32}, (a) => a`
+      ${this.isNums(a)}
+      if void
+        local.get $v ref.test ${this.boxedNumType}
+        if void
+          ${this.nums(a)} local.get $n local.get $v ${this.convert('Any', 'Num')} array.set ${this.numsType}
+          return
+        end
+        ${this.nums(a)} array.len array.new_default ${this.itemsType} local.set $items
+        ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+          local.get $items local.get $i
+          ${this.nums(a)} local.get $i array.get ${this.numsType} ${this.convert('Num', 'Any')}
+          array.set ${this.itemsType}`)}
+        local.get $l local.get $items struct.set ${this.listType} 0
+      end
+      ${this.items(a)} local.get $n local.get $v array.set ${this.itemsType}`)
+  }
+
+  // Add one to the length of a list, and return its old length.
+  private extendList(): Func {
+    const grow = (a: Assembler, array: Code, type: number, local: Code) => a`
+      ${array} array.len local.get $len i32.eq
+      if void
+        local.get $len i32.const 2 i32.mul i32.const 4 i32.add array.new_default ${type} local.tee ${local}
+        i32.const 0 ${array} i32.const 0 local.get $len array.copy ${type} ${type}
+        local.get $l local.get ${local} struct.set ${this.listType} 0
+      end`
+    return this.func('extend list', {l: this.listRef}, [i32], {
+      len: i32, nums: refNull(this.numsType), items: refNull(this.itemsType),
+    }, (a) => a`
+      local.get $l ${this.listLength()} local.set $len
+      ${this.isNums(a)}
+      if void ${grow(a, this.nums(a), this.numsType, a`$nums`)}
+      else ${grow(a, this.items(a), this.itemsType, a`$items`)}
+      end
+      local.get $l local.get $len i32.const 1 i32.add struct.set ${this.listType} 1
+      local.get $len`)
+  }
+
+  // Replace the list on the stack by the Step of an iterator over it.
+  private listIter(): Code {
+    return asm`i32.const 0 call ${this.listStep()}`
+  }
+
+  // The Step of an iterator over a list, at an index.
+  private listStep(): Func {
+    const closureType = this.module.structType([{type: funcref}, {type: this.listRef}, {type: i32}], this.closureType)
+    const next = (): Func => this.helper('next item of list', {
+      name: 'next item of list', type: this.codeType(1), locals: [], code: [],
+    }, (func) => {
+      const field = (i: number) => asm`local.get 0 ref.cast ${closureType} struct.get ${closureType} ${i}`
+      func.code = asm`${field(1)} ${field(2)} call ${this.listStep()}`
+    })
+    return this.func('step of list', {l: this.listRef, i: i32}, [this.objectRef], {}, (a) => a`
+      local.get $i local.get $l ${this.listLength()} i32.ge_s
+      if ${this.objectRef} ${this.newBuiltin('Step', 'Done')}
+      else ${this.newBuiltin('Step', 'Yielded', a`
+        local.get $l local.get $i call ${this.listItem()}
+        ref.func ${next()} local.get $l local.get $i i32.const 1 i32.add struct.new ${closureType}`)}
+      end`)
+  }
+
+  private listMethod(name: string, ofNums: boolean): BuiltinMethod | undefined {
+    const {listRef: list} = this
+    const item: Rep = ofNums ? 'Num' : 'Any'
+    const itemType = ofNums ? f64 : anyref
+    const suffix = ofNums ? ' of Nums' : ''
+    const index = (a: Assembler, method: string, end: Code) => a`
+      local.get $n ${end} call ${this.checkIndex(method)}`
+    // Set the item $i to $v.
+    const setItem = (a: Assembler) => {
+      const set = a`local.get $l local.get $i local.get $v ${this.convert(item, 'Any')} call ${this.setListItem()}`
+      return ofNums
+        ? a`${this.isNums(a)} if void ${this.nums(a)} local.get $i local.get $v array.set ${this.numsType} else ${set} end`
+        : set
+    }
+    switch (name) {
+      case 'len':
+        return unary('Num', asm`${this.listLength()} f64.convert_i32_s`)
+      case 'get':
+        return binary(item, asm`call ${this.func(`List.get${suffix}`, {l: list, n: f64}, [itemType], {i: i32}, (a) => a`
+          ${index(a, 'get', a`local.get $l ${this.listLength()}`)} local.set $i
+          ${ofNums
+            ? a`${this.isNums(a)} if void ${this.nums(a)} local.get $i array.get ${this.numsType} return end`
+            : []}
+          local.get $l local.get $i call ${this.listItem()} ${this.convert('Any', item)}`)}`)
+      case 'set':
+        // Setting the element after the last extends the list.
+        return binary('List', asm`call ${this.func(`List.set${suffix}`, {l: list, n: f64, v: itemType}, [list], {i: i32}, (a) => a`
+          ${index(a, 'set', a`local.get $l ${this.listLength()} i32.const 1 i32.add`)}
+          local.tee $i local.get $l ${this.listLength()} i32.eq
+          if void local.get $l call ${this.extendList()} drop end
+          ${setItem(a)}
+          local.get $l`)}`, ['Num', item])
+      case 'push':
+        return binary('List', asm`call ${this.func(`List.push${suffix}`, {l: list, v: itemType}, [list], {i: i32}, (a) => a`
+          local.get $l call ${this.extendList()} local.set $i
+          ${setItem(a)}
+          local.get $l`)}`, [item])
+      case 'pop':
+        return unary(this.repOf(globalTypes.get('Option')!), asm`call ${this.func('List.pop', {l: list}, [this.objectRef], {i: i32}, (a) => a`
+          local.get $l ${this.listLength()} i32.const 1 i32.sub local.tee $i i32.const 0 i32.lt_s
+          if ${this.objectRef} ${this.newBuiltin('Option', 'None')}
+          else
+            local.get $l local.get $i struct.set ${this.listType} 1
+            ${this.newBuiltin('Option', 'Some', a`local.get $l local.get $i call ${this.listItem()}`)}
+          end`)}`)
+      case 'slice':
+        return binary('List', asm`call ${this.listSlice()}`, ['Any', 'Any'])
+      case 'iter':
+        return unary(this.repOf(ArkStepType), this.listIter())
+      case 'sorted':
+        return unary('List', asm`call ${this.listSorted()}`)
+      case 'join':
+        return binary('Str', asm`call ${this.inspecting('list', 'join', [list, externref], [externref])}`, ['Str'])
+      default:
+        return undefined
+    }
+  }
+
+  private listSlice(): Func {
+    const copy = (a: Assembler, array: Code, type: number, local: Code) => a`
+      local.get $len array.new_default ${type} local.tee ${local}
+      i32.const 0 ${array} local.get $start local.get $len array.copy ${type} ${type}
+      local.get ${local} local.get $len struct.new ${this.listType}`
+    return this.func('List.slice', {l: this.listRef, from: anyref, to: anyref}, [this.listRef], {
+      start: i32, len: i32, nums: refNull(this.numsType), items: refNull(this.itemsType),
+    }, (a) => a`
+      ${this.sliceBounds(a, a`local.get $l ${this.listLength()}`)}
+      ${this.isNums(a)}
+      if ${this.listRef} ${copy(a, this.nums(a), this.numsType, a`$nums`)}
+      else ${copy(a, this.items(a), this.itemsType, a`$items`)}
+      end`)
+  }
+
+  // Items are sorted as JavaScript does by default, that is, as strings. The
+  // host returns the order of the items' indices.
+  private listSorted(): Func {
+    return this.func('List.sorted', {l: this.listRef}, [this.listRef], {
+      r: this.listRef, order: externref, i: i32,
+    }, (a) => a`
+      local.get $l call ${this.inspecting('list', 'order', [this.listRef], [externref])} local.set $order
+      local.get $l ref.null any ref.null any call ${this.listSlice()} local.set $r
+      ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+        local.get $r local.get $i
+        local.get $l local.get $order local.get $i call ${this.imported('array', 'getInt', [externref, i32], [i32])}
+        call ${this.listItem()} call ${this.setListItem()}`)}
+      local.get $r`)
+  }
+
+  // Maps.
+
+  // Convert a boxed value to a key for a map of the host, which compares Nums,
+  // Strs, Bools and `void' by value, and others by identity.
+  private toKey(): Func {
+    return this.func('to key', {v: anyref}, [externref], {}, (a) => a`
+      local.get $v ref.test ${this.boxedNumType}
+      if void
+        local.get $v ${this.convert('Any', 'Num')} call ${this.imported('key', 'fromNum', [f64], [externref])} return
+      end
+      local.get $v ref.test i31
+      if void
+        local.get $v ref.cast i31 i31.get_s call ${this.imported('key', 'fromSmall', [i32], [externref])} return
+      end
+      local.get $v extern.convert_any`)
+  }
+
+  private fromKey(): Func {
+    const imported = (name: string, result: ValType) => this.imported('key', name, [externref], [result])
+    return this.func('from key', {k: externref}, [anyref], {}, (a) => a`
+      local.get $k call ${imported('isNum', i32)}
+      if void local.get $k call ${imported('toNum', f64)} ${this.convert('Num', 'Any')} return end
+      local.get $k call ${imported('isSmall', i32)}
+      if void local.get $k call ${imported('toSmall', i32)} ref.i31 return end
+      local.get $k any.convert_extern`)
+  }
+
+  newMap(): Code {
+    return asm`call ${this.imported('map', 'new', [], [externref])}`
+  }
+
+  private mapGetValue(): Func {
+    return this.imported('map', 'get', [externref, externref], [anyref])
+  }
+
+  // Replace the map on the stack by a Step over a list of something for each
+  // entry, given code that uses its key, the local $k.
+  private mapIter(name: string, item: (a: Assembler) => Code): Code {
+    return asm`call ${this.func(`Map.${name}`, {m: externref}, [this.listRef], {
+      a: externref, k: externref, items: refNull(this.itemsType), i: i32,
+    }, (a) => a`
+      local.get $m call ${this.imported('map', 'keys', [externref], [externref])} local.tee $a
+      call ${this.arrayLength()} array.new_default ${this.itemsType} local.set $items
+      ${this.forEach(a, a`local.get $items array.len`, a`
+        local.get $a local.get $i call ${this.imported('array', 'get', [externref, i32], [externref])} local.set $k
+        local.get $items local.get $i ${item(a)} array.set ${this.itemsType}`)}
+      local.get $items local.get $items array.len struct.new ${this.listType}`)} ${this.listIter()}`
+  }
+
+  mapMethod(name: string): BuiltinMethod | undefined {
+    const key = (a: Assembler) => a`local.get $m local.get $k call ${this.toKey()}`
+    const value = (a: Assembler) => a`local.get $m local.get $k call ${this.mapGetValue()}`
+    const step = this.repOf(ArkStepType)
+    switch (name) {
+      case 'get':
+        return binary(this.repOf(globalTypes.get('Option')!), asm`call ${this.func(
+          'Map.get',
+          {m: externref, k: anyref},
+          [this.objectRef],
+          {v: anyref},
+          (a) => a`
+            ${key(a)} call ${this.mapGetValue()} local.tee $v ref.is_null
+            if ${this.objectRef} ${this.newBuiltin('Option', 'None')}
+            else ${this.newBuiltin('Option', 'Some', a`local.get $v`)}
+            end`,
+        )}`, ['Any'])
+      case 'set':
+        return binary('Map', asm`call ${this.func('Map.set', {m: externref, k: anyref, v: anyref}, [externref], {}, (a) => a`
+          ${key(a)} local.get $v call ${this.imported('map', 'set', [externref, externref, anyref], [])}
+          local.get $m`)}`, ['Any', 'Any'])
+      case 'delete':
+        return binary('Map', asm`call ${this.func('Map.delete', {m: externref, k: anyref}, [externref], {}, (a) => a`
+          ${key(a)} call ${this.imported('map', 'delete', [externref, externref], [])}
+          local.get $m`)}`, ['Any'])
+      case 'has':
+        return binary('Bool', asm`call ${this.toKey()} call ${this.imported('map', 'has', [externref, externref], [i32])}`, ['Any'])
+      case 'iter':
+        return unary(step, this.mapIter(name, (a) => a`
+          local.get $k call ${this.fromKey()} ${value(a)} array.new_fixed ${this.itemsType} 2
+          i32.const 2 struct.new ${this.listType}`))
+      case 'keys':
+        return unary(step, this.mapIter(name, (a) => a`local.get $k call ${this.fromKey()}`))
+      case 'values':
+        return unary(step, this.mapIter(name, value))
+      default:
+        return undefined
+    }
+  }
+
+  // Import a function that looks inside values.
+  inspecting(module: string, name: string, params: ValType[], results: ValType[]): Func {
+    this.isInspected = true
+    return this.imported(module, name, params, results)
+  }
+
+  // Finish the module.
+
+  // The functions with which JavaScript looks inside values.
+  private inspectors(): Func[] {
+    const v = {v: anyref}
+    const is = (a: Assembler, type: number, kind: number) => a`
+      local.get $v ref.test ${type} if void i32.const ${kind} return end`
+    const list = asm`ref.cast ${this.listType}`
+    return [
+      this.func('kind', v, [i32], {}, (a) => a`
+        ${is(a, this.boxedNumType, kinds.Num)} ${is(a, this.bytesType, kinds.Bytes)}
+        ${is(a, this.listType, kinds.List)} ${is(a, this.objectType, kinds.object)}
+        i32.const ${kinds.other}`),
+      this.func('toNum', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Num')}`),
+      this.func('structId', v, [i32], {}, (a) => a`local.get $v ref.cast ${this.objectType} ${this.typeId()}`),
+      this.func('length', v, [i32], {}, (a) => a`
+        local.get $v ref.test ${this.bytesType}
+        if i32 local.get $v ref.cast ${this.bytesType} array.len
+        else local.get $v ${list} ${this.listLength()}
+        end`),
+      // Get an item of a List, a byte, or a member of an object.
+      this.lateFunc('item', {...v, i: i32}, [anyref], {}, (a) => a`
+        ${this.forEachLayout(a, (layout) => [...layout.fields].flatMap(([name, {rep}], i) => a`
+          local.get $i i32.const ${i} i32.eq
+          if void
+            local.get $v ref.cast ${this.objectType} ${this.getField(layout, name)} ${this.convert(rep, 'Any')} return
+          end`))}
+        local.get $v ref.test ${this.bytesType}
+        if void
+          local.get $v ref.cast ${this.bytesType} local.get $i array.get_u ${this.bytesType}
+          f64.convert_i32_s ${this.convert('Num', 'Any')} return
+        end
+        local.get $v ${list} local.get $i call ${this.listItem()}`),
+    ]
+  }
+
+  // Make the built-in methods that may be looked up when the program runs.
+  private addDynamicMethods() {
+    const types = [
+      ArkNumberTraitType,
+      ArkBooleanTraitType,
+      ArkVoidTraitType,
+      ArkStringTraitType,
+      ArkBytesTraitType,
+      ArkListTraitType,
+      ArkMapTraitType,
+      globalTypes.get('Option')!,
+      globalTypes.get('Result')!,
+    ]
+    for (const name of this.dynamicMethods) {
+      for (const ty of types) {
+        const rep = this.repOf(ty)
+        const method = this.builtinMethod(rep, name)
+        if (method !== undefined) {
+          const {params, result, code, operandCode = []} = method
+          const func = this.helper(`${typeName(ty)}.${name} (boxed)`, {
+            name, type: this.codeType(params.length + 1), locals: [], code: [],
+          }, (func) => {
+            func.code = asm`
+              ${[rep, ...params].flatMap((p, i) => asm`local.get ${i + 1} ${this.convert('Any', p)} ${operandCode}`)}
+              ${code} ${this.convert(result, 'Any')}`
+          })
+          this.init.push(...this.setMethod(this.builtinDescriptor(ty), name, asm`ref.func ${func} struct.new ${this.closureType}`))
+        }
+      }
+    }
+  }
+
+  // Finish the code, and return the functions that JavaScript needs.
+  finish(): {inspectors: Func[], structs: StructInfo[]} {
+    this.addDynamicMethods()
+    const inspectors = this.isInspected ? this.inspectors() : []
+    while (this.unfinished.length > 0) {
+      this.unfinished.shift()!()
+    }
+    this.methodCount.init.push(...asm`i32.const ${this.methodIndices.size}`)
+    this.memberCount.init.push(...asm`i32.const ${this.memberIndices.size}`)
+    const structs = [...this.layouts.values()].map(({id, name, fields}) => ({id, name, members: [...fields.keys()]}))
+    return {inspectors, structs}
+  }
+}
+
+// The index of a name in a table, to which it is added if it is new.
+function indexOf(table: Map<string, number>, name: string): number {
+  let index = table.get(name)
+  if (index === undefined) {
+    index = table.size
+    table.set(name, index)
+  }
+  return index
+}

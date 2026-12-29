@@ -1,0 +1,31 @@
+// Build and measure trees, with an enum, a generic type and a trait.
+enum Tree<T> {
+    Node { left: Tree<T>; value: T; right: Tree<T> }
+    Leaf
+}
+
+trait Measure {
+    measure: fn(self): Num
+}
+
+impl Measure for Num {
+    measure: fn(self) { self }
+}
+
+impl<T: Measure> Measure for Tree<T> {
+    measure: fn(self) {
+        match self {
+            Node { left; value; right } => left.measure() + value.measure() + right.measure()
+            Leaf => 0
+        }
+    }
+}
+
+let build = fn(depth: Num): Tree<Num> {
+    if depth == 0 {
+        Leaf
+    } else {
+        Node { left = build(depth - 1); value = depth; right = build(depth - 1) }
+    }
+}
+build(12).measure()

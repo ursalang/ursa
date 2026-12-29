@@ -17,7 +17,7 @@ import {compareSync, type Difference} from 'dir-compare'
 import {debug} from './ark/util.js'
 import {flatToJs, evalArkJs} from './ark/compiler/index.js'
 import {expToInsts} from './ark/flatten.js'
-import {ArkStruct, toJs} from './ark/data.js'
+import {ArkStruct, type ArkVal, toJs} from './ark/data.js'
 import {type ArkExp} from './ark/code.js'
 import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
@@ -38,22 +38,15 @@ const arkTargets = new Set(['ark', 'js', 'wasm'])
 // each fails for that reason, so remove a program from here once it works.
 const wasmUnsupportedPrograms = new Set([
   'rosettacode/Anagrams',
-  'rosettacode/Averages-Arithmetic mean',
-  'rosettacode/Averages-Mode',
   'rosettacode/Averages-Root mean square',
   'rosettacode/FizzBuzz',
   'rosettacode/Generator-Exponential',
   'rosettacode/Hailstone sequence',
-  'rosettacode/Hello world-Text',
   'rosettacode/Loops-Continue',
   'rosettacode/Loops-For',
   'test/advent-of-code-2023-day-25',
   'test/async',
-  'test/bad-byte',
-  'test/bad-index',
-  'test/bytes',
   'test/callbacks',
-  'test/double-list',
   'test/else-if',
   'test/enums',
   'test/fs',
@@ -61,34 +54,9 @@ const wasmUnsupportedPrograms = new Set([
   'test/fs-invalid-key',
   'test/generator',
   'test/generators',
-  'test/is',
   'test/json',
   'test/launch',
-  'test/literal-string',
-  'test/map-keys-to-list',
-  'test/mixed-lets-and-exps',
-  'test/mutated-capture',
-  'test/mutual-recursion',
-  'test/print',
-  'test/repeated-closure',
-  'test/runtime-error-traceback',
-  'test/string-line-continuation',
-  'test/structs',
-  'test/sum-list-break',
-  'test/sum-list-for',
-  'test/sum-list-iterator',
-  'test/sum-list-return',
-  'test/sum-map-for',
-  'test/sum-map-iterator',
-  'test/sum-map-iterator-invalid-method',
-  'test/sum-map-iterator-invalid-property',
-  'test/sum-map-values',
   'test/syms',
-  'test/traits',
-  'test/two-closures',
-  'test/two-double-closures',
-  'test/two-sequential-loops',
-  'test/type-aliases',
   'test/type-annotations',
   'test/use-jslib-fs',
   'test/yield',
@@ -138,12 +106,41 @@ export async function testWasmtime(t: ExecutionContext, program: WasmProgram, ex
   t.is(Number(stdout.replace('inf', 'Infinity')), Number(expected))
 }
 
-// Check the result of a program on the WASM target, if it supports it.
+// Check the result of a program on the WASM target, if it supports it, and that
+// its Ark JSON gives the same WebAssembly.
 async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
-  const program = tryArkToWasm(exp)
+  const program = checkSameWasm(t, exp, arkCompile(JSON.stringify(programToJs(exp))))
   if (program !== undefined) {
-    t.deepEqual(toJs(runWasm(program)), expected)
+    checkResult(t, runWasm(program), expected)
     await testWasmtime(t, program, expected)
+  }
+}
+
+// Check that a program and its Ark JSON are compiled to the same WebAssembly,
+// which is returned.
+function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): WasmProgram | undefined {
+  const describe = (program: WasmProgram | undefined) => program && {
+    ...program,
+    bytes: Buffer.from(program.bytes).toString('hex'),
+    positions: [...program.positions].map(([offset, {startIdx, endIdx}]) => [offset, startIdx, endIdx]),
+  }
+  const program = tryArkToWasm(exp)
+  t.deepEqual(describe(tryArkToWasm(fromJson)), describe(program))
+  return program
+}
+
+function checkResult(t: ExecutionContext, result: ArkVal, expected: unknown) {
+  if (!(result instanceof ArkStruct)) {
+    t.deepEqual(toJs(result), expected)
+    return
+  }
+  assert(typeof expected === 'object')
+  // Remove methods of ArkStruct
+  // FIXME: remove this once we have separated methods from members.
+  if (Object.keys(expected as object).length === 0) {
+    t.deepEqual({}, expected)
+  } else {
+    t.like(toJs(result), expected as object)
   }
 }
 
@@ -163,20 +160,8 @@ function doTestGroup(
       const jsSource = flatToJs(flat)
       const resArk = await new ArkState(flat.first).run()
       const resJs = await evalArkJs(jsSource, title)
-      if (resArk instanceof ArkStruct) {
-        assert(typeof expected === 'object')
-        // Remove methods of ArkStruct
-        // FIXME: remove this once we have separated methods from members.
-        if (Object.keys(expected as object).length === 0) {
-          t.deepEqual({}, expected)
-        } else {
-          t.like(toJs(resArk), expected as object)
-          t.like(toJs(resJs), expected as object)
-        }
-      } else {
-        t.deepEqual(toJs(resArk), expected)
-        t.deepEqual(toJs(resJs), expected)
-      }
+      checkResult(t, resArk, expected)
+      checkResult(t, resJs, expected)
       await testWasm(t, compiled, expected)
     }
   })
@@ -262,6 +247,8 @@ async function doCliTest(
       const source = fs.readFileSync(inputFile, {encoding: 'utf-8'})
       const compiled = arkCompile(source)
       t.deepEqual(programToJs(compiled), JSON.parse(source))
+      const ursaSource = fs.readFileSync(`${inputBasename}.ursa`, {encoding: 'utf-8'}).replace(/^#!.*/, '')
+      checkSameWasm(t, ursaCompile(ursaSource, undefined, undefined, {relaxed: globalArgs.includes('--relaxed')}), compiled)
     }
     if (expectedStdout !== undefined) {
       t.is(processedStdout, expectedStdout)
@@ -383,18 +370,25 @@ function makeReformattedSource(
   return tempSourceName
 }
 
-// Compile a program to Ark JSON, and return the basename of the result,
-// with copies of the expected-output files alongside it.
+// Compile a program to Ark JSON, and return the basename of the result, with
+// copies of the expected-output files alongside it; or return undefined if it
+// is a program that is expected not to compile.
 async function makeArkJsonSource(
   t: ExecutionContext,
   inputBasename: string,
   globalArgs: string[],
-) {
+): Promise<string | undefined> {
   const tempDir = tmp.dirSync({unsafeCleanup: true})
   t.teardown(tempDir.removeCallback)
   const tempSourceName = path.join(tempDir.name, path.basename(inputBasename))
-  await run([...globalArgs, 'compile', `--output=${tempSourceName}.json`, `${inputBasename}.ursa`], {})
-  for (const ext of ['result.json', 'stdout']) {
+  const {failed} = await run(
+    [...globalArgs, 'compile', `--output=${tempSourceName}.json`, `${inputBasename}.ursa`],
+    {reject: !fs.existsSync(`${inputBasename}.stderr`)},
+  )
+  if (failed) {
+    return undefined
+  }
+  for (const ext of ['result.json', 'stdout', 'stderr']) {
     const extraFile = `${inputBasename}.${ext}`
     if (fs.existsSync(extraFile)) {
       fs.copyFileSync(extraFile, `${tempSourceName}.${ext}`)
@@ -436,21 +430,13 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
     )
   }
   // Check that the program round-trips through Ark JSON: compile it, check
-  // that reading and re-serializing the JSON gives the same JSON, and run it.
-  // Programs that are expected to fail are not tested, as the JSON has no
-  // source locations for error messages.
-  if (!syntaxErrorExpected && inputBasename !== undefined && replInputBasename === undefined
-    && !fs.existsSync(`${inputBasename}.stderr`)) {
-    await doCliTest(
-      t,
-      'json',
-      inputBasename,
-      await makeArkJsonSource(t, inputBasename, globalArgs),
-      extraArgs,
-      undefined,
-      'ark',
-      globalArgs,
-    )
+  // that reading and re-serializing the JSON gives the same JSON, and the same
+  // WebAssembly, and run it.
+  if (!syntaxErrorExpected && inputBasename !== undefined && replInputBasename === undefined) {
+    const jsonBasename = await makeArkJsonSource(t, inputBasename, globalArgs)
+    if (jsonBasename !== undefined) {
+      await doCliTest(t, 'json', inputBasename, jsonBasename, extraArgs, undefined, 'ark', globalArgs)
+    }
   }
 })
 

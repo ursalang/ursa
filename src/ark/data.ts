@@ -927,12 +927,16 @@ export function isByte(val: unknown): val is number {
   return Number.isSafeInteger(val) && (val as number) >= 0 && (val as number) <= 255
 }
 
+export function notByteError(val: unknown): ArkNativeError {
+  return new ArkNativeError(`bytes: ${String(val)} is not a whole number from 0 to 255`)
+}
+
 // Make Bytes from a list of numbers.
 function listToBytes(list: ArkList): ArkBytes {
   return new ArkBytes(Uint8Array.from(list.list, (elem) => {
     const byte = toJs(elem)
     if (!isByte(byte)) {
-      throw new ArkNativeError(`bytes: ${String(byte)} is not a whole number from 0 to 255`)
+      throw notByteError(byte)
     }
     return byte
   }))

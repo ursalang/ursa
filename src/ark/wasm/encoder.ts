@@ -32,7 +32,7 @@ export function signed(n: number): Bytes {
   }
 }
 
-export function float64(x: number): Bytes {
+function float64(x: number): Bytes {
   const view = new DataView(new ArrayBuffer(8))
   view.setFloat64(0, x, true)
   return Array.from({length: 8}, (_, i) => view.getUint8(i))
@@ -60,6 +60,13 @@ export const i32: ValType = [0x7F]
 export const f64: ValType = [0x7C]
 export const anyref: ValType = [0x6E]
 export const funcref: ValType = [0x70]
+export const externref: ValType = [0x6F]
+// A reference to a value of the host that is not null.
+export const nonNullExtern: ValType = [0x64, 0x6F]
+export const arrayref: ValType = [0x6A]
+// A type that is only used in arrays.
+export const i8: ValType = [0x78]
+
 // A reference, which may be null, to a value of the type with the given index.
 export function refNull(type: number): ValType {
   return [0x63, ...signed(type)]
@@ -69,7 +76,7 @@ export function refNull(type: number): ValType {
 export const emptyBlock: Bytes = [0x40]
 
 // Instructions, with their immediate operands where those are fixed.
-export const op = {
+const op = {
   unreachable: [0x00],
   block: [0x02],
   loop: [0x03],
@@ -77,6 +84,7 @@ export const op = {
   else: [0x05],
   end: [0x0B],
   br: [0x0C],
+  brIf: [0x0D],
   return: [0x0F],
   call: [0x10],
   callRef: [0x14],
@@ -91,12 +99,19 @@ export const op = {
   i32Eqz: [0x45],
   i32Eq: [0x46],
   i32Ne: [0x47],
+  i32LtS: [0x48],
+  i32LtU: [0x49],
+  i32GtS: [0x4A],
+  i32GeS: [0x4E],
   f64Eq: [0x61],
   f64Ne: [0x62],
   f64Lt: [0x63],
   f64Gt: [0x64],
   f64Le: [0x65],
   f64Ge: [0x66],
+  i32Add: [0x6A],
+  i32Sub: [0x6B],
+  i32Mul: [0x6C],
   i32And: [0x71],
   i32Or: [0x72],
   i32Xor: [0x73],
@@ -111,27 +126,40 @@ export const op = {
   f64Sub: [0xA1],
   f64Mul: [0xA2],
   f64Div: [0xA3],
+  f64Min: [0xA4],
+  f64Max: [0xA5],
   f64Copysign: [0xA6],
   i32WrapI64: [0xA7],
   f64ConvertI32S: [0xB7],
   f64ConvertI32U: [0xB8],
   f64ConvertI64S: [0xB9],
   refNull: [0xD0],
+  refIsNull: [0xD1],
   refFunc: [0xD2],
+  refEq: [0xD3],
   structNew: [0xFB, 0x00],
   structNewDefault: [0xFB, 0x01],
   structGet: [0xFB, 0x02],
   structSet: [0xFB, 0x05],
+  arrayNewDefault: [0xFB, 0x07],
+  arrayNewFixed: [0xFB, 0x08],
+  arrayGet: [0xFB, 0x0B],
+  arrayGetU: [0xFB, 0x0D],
+  arraySet: [0xFB, 0x0E],
+  arrayLen: [0xFB, 0x0F],
+  arrayCopy: [0xFB, 0x11],
   refTest: [0xFB, 0x14],
   refCast: [0xFB, 0x16],
+  anyConvertExtern: [0xFB, 0x1A],
+  externConvertAny: [0xFB, 0x1B],
   refI31: [0xFB, 0x1C],
   i31GetS: [0xFB, 0x1D],
+  i32TruncSatF64S: [0xFC, 0x02],
   i64TruncSatF64S: [0xFC, 0x06],
 }
 
-// The heap type of small integers, an operand of `op.refTest' and
-// `op.refCast'.
-export const i31Heap: Bytes = [0x6C]
+// The heap type of small integers.
+const i31Heap: Bytes = [0x6C]
 
 // A function, which may be imported.
 export type Func = {
@@ -145,19 +173,25 @@ export type Func = {
   importFrom?: [string, string]
 }
 
-// Code consists of bytes; functions, which stand for their indices, as they
-// are not known until every import is; and source locations, which are those of
-// the instructions that they precede.
-export type Code = (number | Func | Interval)[]
+// Code consists of bytes; functions and globals, which stand for their
+// indices, as they are not known until every import is; and source locations,
+// which are those of the instructions that they precede.
+export type Code = (number | Func | Global | Interval)[]
 
-function isFunc(item: Func | Interval): item is Func {
+function isFunc(item: object): item is Func {
   return 'code' in item
 }
 
-type Global = {
+function isGlobal(item: object): item is Global {
+  return 'init' in item
+}
+
+export type Global = {
   type: ValType
   isMutable: boolean
+  // For an imported global, this is empty.
   init: Code
+  importFrom?: [string, string]
 }
 
 // Where instructions are in a module, by their offset from its start.
@@ -198,15 +232,18 @@ export class ModuleBuilder {
     ])
   }
 
+  arrayType(type: ValType): number {
+    return this.addType([0x5E, ...type, 1])
+  }
+
   addFunction(func: Func): Func {
     this.functions.push(func)
     return func
   }
 
-  // Returns the index of the global.
-  addGlobal(global: Global): number {
+  addGlobal(global: Global): Global {
     this.globals.push(global)
-    return this.globals.length - 1
+    return global
   }
 
   // Write the module, which exports the given functions under their names.
@@ -215,6 +252,10 @@ export class ModuleBuilder {
     const defined = this.functions.filter((f) => f.importFrom === undefined)
     const functions = [...imports, ...defined]
     const indices = new Map(functions.map((f, i) => [f, i]))
+    const importedGlobals = this.globals.filter((g) => g.importFrom !== undefined)
+    const definedGlobals = this.globals.filter((g) => g.importFrom === undefined)
+    const globalIndices = new Map([...importedGlobals, ...definedGlobals].map((g, i) => [g, i]))
+    const importName = ({importFrom}: Func | Global) => importFrom!.flatMap((s) => name(s))
     const referenced = new Set<Func>()
 
     // Returns the source locations in the code by their offsets from its start.
@@ -229,6 +270,8 @@ export class ModuleBuilder {
             referenced.add(item)
           }
           bytes.push(...unsigned(indices.get(item)!))
+        } else if (isGlobal(item)) {
+          bytes.push(...unsigned(globalIndices.get(item)!))
         } else {
           locs.push([bytes.length, item])
         }
@@ -246,15 +289,16 @@ export class ModuleBuilder {
         locs: locs.map(([offset, loc]): [number, Interval] => [start + offset, loc]),
       }
     })
-    const globals = this.globals.map(({type, isMutable, init}) => [
+    const globals = definedGlobals.map(({type, isMutable, init}) => [
       ...type, isMutable ? 1 : 0, ...assemble(init).bytes, ...op.end,
     ])
     const start = [
       0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0,
       ...section(1, this.types),
-      ...section(2, imports.map((f) => [
-        ...name(f.importFrom![0]), ...name(f.importFrom![1]), 0, ...unsigned(f.type),
-      ])),
+      ...section(2, [
+        ...imports.map((f) => [...importName(f), 0, ...unsigned(f.type)]),
+        ...importedGlobals.map((g) => [...importName(g), 3, ...g.type, 0]),
+      ]),
       ...section(3, defined.map((f) => unsigned(f.type))),
       ...section(6, globals),
       ...section(7, exported.map((f) => [...name(f.name), 0, ...unsigned(indices.get(f)!)])),
@@ -281,5 +325,59 @@ export class ModuleBuilder {
       functions,
       positions,
     }
+  }
+}
+
+// The words that can follow instructions in `assembler' code: block types, and
+// heap types.
+const typeWords = new Map<string, ValType>(Object.entries({
+  void: emptyBlock, i32, f64, anyref, externref, any: anyref, i31: i31Heap, eq: [0x6D],
+}))
+
+const signedOperandOps = new Set(['i32.const', 'ref.test', 'ref.cast', 'ref.null'])
+
+export type Assembler = (text: TemplateStringsArray, ...values: (number | Func | Global | Code)[]) => Code
+
+// Returns a function for template literals that contain code as text, with an
+// instruction or operand in each word. The names given stand for the indices
+// of local variables. Values may be used for operands, or for code.
+export function assembler(locals: string[]): Assembler {
+  return (text, ...values) => {
+    const code: Code = []
+    let lastOp = ''
+    const operand = (n: number) => {
+      if (lastOp === 'f64.const') {
+        code.push(...float64(n))
+      } else {
+        code.push(...(signedOperandOps.has(lastOp) ? signed : unsigned)(n))
+      }
+    }
+    for (const [i, part] of text.entries()) {
+      const words = part.split(/\s+/).filter((w) => w !== '')
+      for (const word of words) {
+        if (/^-?\d/.test(word)) {
+          operand(Number(word))
+        } else if (word.startsWith('$')) {
+          code.push(...unsigned(locals.indexOf(word.slice(1))))
+        } else if (typeWords.has(word)) {
+          code.push(...typeWords.get(word)!)
+        } else {
+          lastOp = word
+          code.push(...op[word.replaceAll(/[._](.)/g, (_, c: string) => c.toUpperCase()) as keyof typeof op])
+        }
+      }
+      const value = values[i]
+      if (typeof value === 'number') {
+        operand(value)
+      } else if (value instanceof Array) {
+        // There may be too many items to be the arguments of one call.
+        for (const item of value) {
+          code.push(item)
+        }
+      } else if (value !== undefined) {
+        code.push(value)
+      }
+    }
+    return code
   }
 }
