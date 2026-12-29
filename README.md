@@ -74,6 +74,13 @@ The tests of the REPL need Python 3, to run it in a terminal.
 Programs compiled to WebAssembly are also tested on [Wasmtime](https://wasmtime.dev),
 if it is installed.
 
+To check that programs do the same in a browser as in Node, give the name of a
+[WebDriver](https://www.w3.org/TR/webdriver/) server; CI does this with Safari:
+
+```sh
+npm run test-browser safaridriver
+```
+
 To check that the tests cover all the code, as CI does:
 
 ```sh

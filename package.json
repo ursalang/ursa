@@ -65,6 +65,7 @@
     "compile-prelude": "npm run pre-compile-prelude && ./bin/test-run.sh --relaxed --target=ark compile --output=src/ark/prelude.json src/ursa/prelude.ursa",
     "test": "npm run generate && npm run build && ava 'src/**/*.test.ts'",
     "coverage": "npm run generate && npm run build && c8 ava 'src/**/*.test.ts'",
+    "test-browser": "npm run generate && npm run build && ./test/browser/test.js",
     "bench": "npm run generate && npm run build && ./bin/bench.js",
     "loc": "cloc --read-lang-def=ursa.def --exclude-ext=js --force-lang='JavaScript,ohm' --not-match-f='testutil.ts|\\.test\\.ts|\\.d.*\\.ts$' src",
     "no-diff-or-untracked": "git diff --exit-code package.json src/ test/ || ( git ls-files --other --directory --exclude-standard | sed q1; exit 1 )"

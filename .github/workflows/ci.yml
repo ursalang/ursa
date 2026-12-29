@@ -16,3 +16,20 @@ jobs:
       - run: |
           npm install
           npm run coverage
+
+  # Safari's WebAssembly engine is not the same as Node's.
+  safari:
+    # GitHub often has too few ARM machines, and then the job fails. On
+    # macos-26-intel, Safari doesn't start: see
+    # https://github.com/actions/runner-images/issues/15262
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: sudo safaridriver --enable
+      - run: |
+          npm install
+          npm run test-browser safaridriver
