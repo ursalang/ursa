@@ -335,7 +335,8 @@ function errorMessage(error: unknown): string | undefined {
   if (error instanceof ArkNativeError) {
     return error.message
   }
-  if (error instanceof RangeError) {
+  // Firefox has its own kind of error for this.
+  if (error instanceof RangeError || (error instanceof Error && error.name === 'InternalError')) {
     return 'Stack overflow'
   }
   // The only instructions that can fail are casts from Any.

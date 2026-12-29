@@ -467,6 +467,14 @@ Traceback (most recent call last)
   failWith(error)
   const thrown = await t.throwsAsync(runWasm(program))
   t.is(thrown, error)
+  // Firefox's error for a stack overflow.
+  class InternalError extends Error {
+    name = 'InternalError'
+  }
+  globals.set('print', new NativeFn(undefined, ArkVoidTraitType, () => {
+    throw new InternalError('too much recursion')
+  }))
+  await t.throwsAsync(runWasm(program), {message: /\n\nStack overflow\n\nTraceback/})
 })
 
 test('Stack overflow', async (t) => {
