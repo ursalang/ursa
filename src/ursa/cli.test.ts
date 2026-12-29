@@ -455,7 +455,10 @@ test('Run a program from standard input', async (t) => {
 
 test('Compile to Ark JSON on standard output, and run the result', async (t) => {
   const {stdout: json} = await run(['compile', '--output=-', 'test/print.ursa'], {})
-  t.deepEqual(JSON.parse(json as string), ['print', ['str', 'Hello, world!']])
+  const {ark, source, code} = JSON.parse(json as string) as Record<string, unknown>
+  t.is(ark, 1)
+  t.is(source, fs.readFileSync('test/print.ursa', {encoding: 'utf-8'}))
+  t.deepEqual(code, ['print', ['str', 'Hello, world!']])
   const {stdout} = await run(['--syntax=json', 'run', '-'], {input: json as string})
   t.is(stdout, fs.readFileSync('test/print.stdout', {encoding: 'utf-8'}))
 })
@@ -543,6 +546,7 @@ test('Output of values that have no Ark form', async (t) => {
   }
   t.deepEqual(await output('fs("/tmp")'), {directory: '/tmp', isBinary: false})
   t.deepEqual(await output('launch print'), ['promise'])
+  t.deepEqual(await output('{"a": 1}'), ['map', [['str', 'a'], 1]])
   t.is(await output('print'), '[object Object]')
   t.deepEqual(await output('use js.JSON; JSON.parse("{\\"a\\": 1}")'), {a: 1})
 })
@@ -555,9 +559,14 @@ test('Print and debug a value', async (t) => {
 })
 
 test('Compile Ark JSON to Ark JSON', async (t) => {
-  const source = '["let",[["const","f","Fn",["fn",[["b","Bytes"],["d","Dir"],["u","Unknown"]],"Num",3]]],["byte-string",0,255]]'
-  const {stdout} = await run(['--syntax=json', 'compile', '--output=-', '-'], {input: source})
-  t.is(stdout, source)
+  const code = '["let",[["const","f","Fn",["fn",[["b","Bytes"],["d","Dir"],["u","Unknown"]],"Num",3]]],["byte-string",0,255]]'
+  const recompile = async (input: string) => {
+    const {stdout} = await run(['--syntax=json', 'compile', '--output=-', '-'], {input})
+    return stdout as string
+  }
+  const program = await recompile(code)
+  t.true(program.includes('["byte-string",0,255]'))
+  t.is(await recompile(program), program)
 })
 
 test('Run-time error in a function of an Ark JSON program', async (t) => {
@@ -569,6 +578,15 @@ test('Run-time error in a function of an Ark JSON program', async (t) => {
 
 Traceback (most recent call last)
   (uninstrumented stack frame)`)
+})
+
+test('Run-time error in Ark JSON compiled from Ursa', async (t) => {
+  for (const target of ['ark']) {
+    const {stdout: json} = await run(['compile', '--output=-', 'test/bad-index.ursa'], {})
+    const {stderr} = await run(['--syntax=json', `--target=${target}`, 'run', '-'], {input: json as string, reject: false})
+    const expected = fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})
+    t.is((stderr as string).replaceAll(/~+$/gm, ''), `run.js: ${expected}`.replaceAll(/~+$/gm, ''), target)
+  }
 })
 
 test('REPL: Interrupt a line and carry on', async (t) => {

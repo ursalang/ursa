@@ -21,7 +21,7 @@ import {ArkStruct, toJs} from './ark/data.js'
 import {type ArkExp} from './ark/code.js'
 import {ArkState} from './ark/interpreter.js'
 import {compile as doArkCompile} from './ark/reader.js'
-import {valToJs} from './ark/serialize.js'
+import {programToJs} from './ark/serialize.js'
 import {arkToWasm, type WasmProgram, WasmUnsupportedError} from './ark/wasm/compiler.js'
 import {runWasm} from './ark/wasm/run.js'
 import {type ArkType} from './ark/type.js'
@@ -261,7 +261,7 @@ async function doCliTest(
     if (syntax === 'json') {
       const source = fs.readFileSync(inputFile, {encoding: 'utf-8'})
       const compiled = arkCompile(source)
-      t.deepEqual(valToJs(compiled), JSON.parse(source))
+      t.deepEqual(programToJs(compiled), JSON.parse(source))
     }
     if (expectedStdout !== undefined) {
       t.is(processedStdout, expectedStdout)

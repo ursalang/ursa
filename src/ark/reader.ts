@@ -2,19 +2,15 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import {type Interval} from 'ohm-js'
+import {type FailedMatchResult, grammar, type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
-  debug,
-} from './util.js'
-import {
   globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes, isByte, type ArkStruct, ArkUndefined,
-  globalTypes, ArkStructTraitType,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {
-  type ArkType, ArkAnyType, ArkStructType, ArkEnumType, ArkMemberType,
+  type ArkType, ArkStructType, ArkEnumType,
 } from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
@@ -29,25 +25,15 @@ import {
 import {expToInst} from './flatten.js'
 import {ArkState} from './interpreter.js'
 import {type Session, keepTopLevelVars} from './session.js'
+import {type ArkProgram, arkVersion} from './serialize.js'
 import {typecheck} from './type-check.js'
+import {TypeReader, type TypeRef} from './type-table.js'
 
 export function checkParamList(params: string[], source?: Interval): string[] {
   if (new Set(params).size !== params.length) {
     throw new ArkCompilerError('Duplicate parameters in list', source)
   }
   return params
-}
-
-function getType(name: string): ArkType {
-  // The type of values whose static type is not recorded in Ark code.
-  if (name === 'Struct') {
-    return ArkStructTraitType
-  }
-  const ty = globalTypes.get(name)
-  if (ty === undefined) {
-    throw new ArkCompilerError(`Unknown type ${name}`)
-  }
-  return ty
 }
 
 export function symRef(env: Environment, name: string): ArkExp {
@@ -93,7 +79,64 @@ export function symRef(env: Environment, name: string): ArkExp {
   return exp
 }
 
-function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?: ArkLoop): ArkExp {
+function isTypeRef(ref: unknown): ref is TypeRef {
+  return typeof ref === 'string' || typeof ref === 'number'
+}
+
+function isObject(value: unknown): value is {[key: string]: unknown} {
+  return typeof value === 'object' && value !== null && !(value instanceof Array)
+}
+
+// Make Intervals. Ohm does not export its class, so get it from an Interval that
+// Ohm made: that of a failure to match.
+const IntervalClass = (grammar('Empty { Empty = end }').match('x') as FailedMatchResult).getInterval()
+  .constructor as new (source: string, start: number, end: number) => Interval
+
+// What is known about the expressions of a program that is being read.
+class ProgramReader {
+  // The number of expressions read so far.
+  private count = 0
+
+  private readonly types: TypeReader
+
+  constructor(private readonly program?: ArkProgram) {
+    this.types = new TypeReader(program?.types)
+  }
+
+  getType(ref: unknown): ArkType {
+    return this.types.get(ref)
+  }
+
+  // Start reading an expression. The function returned sets its type and
+  // source location.
+  startExp(): (exp: ArkExp) => void {
+    if (this.program === undefined) {
+      return () => {}
+    }
+    const {exps, source} = this.program
+    const info = exps[this.count]
+    this.count += 1
+    if (info === undefined) {
+      throw new ArkCompilerError('An expression has no type')
+    }
+    const [type, start, end] = info
+    return (exp) => {
+      exp.type = this.getType(type)
+      if (start !== undefined) {
+        exp.sourceLoc = new IntervalClass(source ?? '', start, end!)
+      }
+    }
+  }
+}
+
+function doCompile(program: ProgramReader, env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?: ArkLoop): ArkExp {
+  const finish = program.startExp()
+  const exp = compileExp(program, env, value, outerFn, outerLoop)
+  finish(exp)
+  return exp
+}
+
+function compileExp(program: ProgramReader, env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?: ArkLoop): ArkExp {
   function bindingList(
     env: Environment,
     params: [string, string, string, unknown][],
@@ -101,18 +144,18 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
     const bindings: ArkBoundVar[] = []
     for (const p of params) {
       if (!(p instanceof Array) || p.length !== 4
-        || !['const', 'var'].includes(p[0]) || typeof p[1] !== 'string' || typeof p[2] !== 'string') {
+        || !['const', 'var'].includes(p[0]) || typeof p[1] !== 'string' || !isTypeRef(p[2])) {
         throw new ArkCompilerError(`Invalid let variable binding ${p}`)
       }
     }
-    const boundLocations = params.map((p) => new Location(p[1], getType(p[2]), p[0] === 'var'))
+    const boundLocations = params.map((p) => new Location(p[1], program.getType(p[2]), p[0] === 'var'))
     checkParamList(boundLocations.map((l) => l.name))
     const indexBase = env.top().locals.length
     for (const [i, l] of boundLocations.entries()) {
       bindings.push(new ArkBoundVar(
         l,
         indexBase + i,
-        doCompile(env.push(boundLocations), params[i][3], outerFn, outerLoop),
+        doCompile(program, env.push(boundLocations), params[i][3], outerFn, outerLoop),
       ))
     }
     return bindings
@@ -121,13 +164,30 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
   function structInits(obj: {[key: string]: unknown}): Map<string, ArkExp> {
     const inits = new Map<string, ArkExp>()
     for (const [k, v] of Object.entries(obj)) {
-      inits.set(k, doCompile(env, v, outerFn, outerLoop))
+      inits.set(k, doCompile(program, env, v, outerFn, outerLoop))
     }
     return inits
   }
 
+  function memberDefaults(ty: ArkStructType, obj: {[key: string]: unknown}): Map<string, ArkFn> {
+    const defaults = structInits(obj)
+    for (const [name, fn] of defaults) {
+      const member = ty.members.get(name)
+      if (member === undefined || !(fn instanceof ArkFn)) {
+        throw new ArkCompilerError(`Invalid default for member ${name} of ${ty.name}`)
+      }
+      member.hasDefault = true
+    }
+    return defaults as Map<string, ArkFn>
+  }
+
+  function call([fn, ...args]: unknown[]): ArkExp {
+    const compiledFn = doCompile(program, env, fn, outerFn, outerLoop)
+    return new ArkCall(compiledFn, listToVals(env, args))
+  }
+
   function listToVals(env: Environment, l: unknown[]): ArkExp[] {
-    return l.map((elem) => doCompile(env, elem, outerFn, outerLoop))
+    return l.map((elem) => doCompile(program, env, elem, outerFn, outerLoop))
   }
 
   if (value === null) {
@@ -162,7 +222,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             throw new ArkCompilerError("Invalid 'let'")
           }
           const params = bindingList(env, value[1] as [string, string, string, unknown][])
-          const compiled = doCompile(
+          const compiled = doCompile(program,
             env.push(params.map((p) => p.location)),
             value[2],
             outerFn,
@@ -174,25 +234,25 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
         case 'gen': {
           // A generator may also give the type it is sent, which is
           // otherwise Void.
-          if (!(value.length === 4 || (value[0] === 'gen' && value.length === 5 && typeof value[4] === 'string'))
-            || !(value[1] instanceof Array) || typeof value[2] !== 'string') {
+          if (!(value.length === 4 || (value[0] === 'gen' && value.length === 5 && isTypeRef(value[4])))
+            || !(value[1] instanceof Array) || !isTypeRef(value[2])) {
             throw new ArkCompilerError(`Invalid '${value[0]}'`)
           }
           const params = value[1].map(
             (p) => {
-              if (!(p instanceof Array) || p.length !== 2 || typeof p[0] !== 'string' || typeof p[1] !== 'string') {
+              if (!(p instanceof Array) || p.length !== 2 || typeof p[0] !== 'string' || !isTypeRef(p[1])) {
                 throw new ArkCompilerError('Invalid function parameter')
               }
-              return new Location(p[0], getType(p[1]), false)
+              return new Location(p[0], program.getType(p[1]), false)
             },
           )
           checkParamList(params.map((p) => p.name))
           const innerEnv = env.pushFrame(new Frame(params, []))
           // A generator's type is that of the values it yields.
           const fn = value[0] === 'fn'
-            ? new ArkFn(params, getType(value[2]), [], new ArkExp())
-            : new ArkGenerator(params, getType(value[2]), getType((value[4] as string | undefined) ?? 'Void'), [], new ArkExp())
-          fn.body = doCompile(innerEnv, value[3], fn, outerLoop)
+            ? new ArkFn(params, program.getType(value[2]), [], new ArkExp())
+            : new ArkGenerator(params, program.getType(value[2]), program.getType(value[4] ?? 'Void'), [], new ArkExp())
+          fn.body = doCompile(program, innerEnv, value[3], fn, outerLoop)
           fn.capturedVars = innerEnv.top().captures.map((c) => symRef(env, c.name) as ArkNamedLoc)
           return fn
         }
@@ -200,21 +260,21 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length !== 3 || typeof value[1] !== 'string') {
             throw new ArkCompilerError("Invalid 'prop'")
           }
-          const compiled = doCompile(env, value[2], outerFn, outerLoop)
+          const compiled = doCompile(program, env, value[2], outerFn, outerLoop)
           return new ArkProperty(compiled, value[1])
         }
         case 'set': {
           if (value.length !== 3) {
             throw new ArkCompilerError("Invalid 'set'")
           }
-          const compiledRef = doCompile(env, value[1], outerFn, outerLoop)
+          const compiledRef = doCompile(program, env, value[1], outerFn, outerLoop)
           if (!(compiledRef instanceof ArkLvalue)) {
             throw new ArkCompilerError('Invalid lvalue')
           }
           if (compiledRef instanceof ArkNamedLoc && !compiledRef.location.isVar) {
             throw new ArkCompilerError("Cannot assign to non-'var'")
           }
-          const compiledVal = doCompile(env, value[2], outerFn, outerLoop)
+          const compiledVal = doCompile(program, env, value[2], outerFn, outerLoop)
           return new ArkSet(compiledRef, compiledVal)
         }
         case 'list': {
@@ -227,16 +287,13 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             if (!(pair instanceof Array && pair.length === 2)) {
               throw new ArkCompilerError('Invalid map element')
             }
-            const compiledKey = doCompile(env, pair[0], outerFn, outerLoop)
-            const compiledVal = doCompile(env, pair[1], outerFn, outerLoop)
+            const compiledKey = doCompile(program, env, pair[0], outerFn, outerLoop)
+            const compiledVal = doCompile(program, env, pair[1], outerFn, outerLoop)
             inits.set(compiledKey, compiledVal)
           }
           return new ArkMapLiteral(inits)
         }
         case 'seq': {
-          if (value.length === 2) {
-            return doCompile(env, value[1], outerFn, outerLoop)
-          }
           const elems = listToVals(env, value.slice(1))
           return new ArkSequence(elems)
         }
@@ -244,11 +301,11 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length < 3 || value.length > 4) {
             throw new ArkCompilerError("Invalid 'if'")
           }
-          const compiledCond = doCompile(env, value[1], outerFn, outerLoop)
-          const compiledThen = doCompile(env, value[2], outerFn, outerLoop)
+          const compiledCond = doCompile(program, env, value[1], outerFn, outerLoop)
+          const compiledThen = doCompile(program, env, value[2], outerFn, outerLoop)
           let compiledElse
           if (value.length === 4) {
-            compiledElse = doCompile(env, value[3], outerFn, outerLoop)
+            compiledElse = doCompile(program, env, value[3], outerFn, outerLoop)
           }
           return new ArkIf(compiledCond, compiledThen, compiledElse)
         }
@@ -256,16 +313,16 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length !== 3) {
             throw new ArkCompilerError("Invalid 'and'")
           }
-          const compiledLeft = doCompile(env, value[1], outerFn, outerLoop)
-          const compiledRight = doCompile(env, value[2], outerFn, outerLoop)
+          const compiledLeft = doCompile(program, env, value[1], outerFn, outerLoop)
+          const compiledRight = doCompile(program, env, value[2], outerFn, outerLoop)
           return new ArkAnd(compiledLeft, compiledRight)
         }
         case 'or': {
           if (value.length !== 3) {
             throw new ArkCompilerError("Invalid 'or'")
           }
-          const compiledLeft = doCompile(env, value[1], outerFn, outerLoop)
-          const compiledRight = doCompile(env, value[2], outerFn, outerLoop)
+          const compiledLeft = doCompile(program, env, value[1], outerFn, outerLoop)
+          const compiledRight = doCompile(program, env, value[2], outerFn, outerLoop)
           return new ArkOr(compiledLeft, compiledRight)
         }
         case 'loop': {
@@ -273,7 +330,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             throw new ArkCompilerError("Invalid 'loop'")
           }
           const loop = new ArkLoop(new ArkExp(), env.top().locals.length)
-          loop.body = doCompile(env, value[1], outerFn, loop)
+          loop.body = doCompile(program, env, value[1], outerFn, loop)
           return loop
         }
         case 'break': {
@@ -284,7 +341,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             throw new ArkCompilerError('break used outside a loop')
           }
           if (value.length === 2) {
-            const compiledBody = doCompile(env, value[1], outerFn, outerLoop)
+            const compiledBody = doCompile(program, env, value[1], outerFn, outerLoop)
             return new ArkBreak(outerLoop, compiledBody)
           }
           return new ArkBreak(outerLoop)
@@ -304,7 +361,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             throw new ArkCompilerError(`Invalid '${value[0]}'`)
           }
           const Constructor = value[0] === 'launch' ? ArkLaunch : ArkAwait
-          return new Constructor(doCompile(env, value[1], outerFn, outerLoop))
+          return new Constructor(doCompile(program, env, value[1], outerFn, outerLoop))
         }
         case 'return':
         case 'yield': {
@@ -319,67 +376,30 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           }
           const Constructor = value[0] === 'return' ? ArkReturn : ArkYield
           if (value.length === 2) {
-            const compiledBody = doCompile(env, value[1], outerFn, outerLoop)
+            const compiledBody = doCompile(program, env, value[1], outerFn, outerLoop)
             return new Constructor(outerFn, compiledBody)
           }
           return new Constructor(outerFn)
         }
         case 'struct': {
-          if (value.length !== 4 || typeof value[1] !== 'string' || !(value[2] instanceof Array)
-            || value[2].some((m) => typeof m !== 'string')
-            || typeof value[3] !== 'object' || value[3] === null || value[3] instanceof Array) {
+          const structType = value.length === 3 ? program.getType(value[1]) : undefined
+          if (!(structType instanceof ArkStructType) || structType instanceof ArkEnumType || !isObject(value[2])) {
             throw new ArkCompilerError("Invalid 'struct'")
           }
-          const memberNames = checkParamList(value[2].map(String))
-          // Static types are not encoded, so the members' types are Any.
-          const structType = new ArkStructType(
-            value[1],
-            new Map(memberNames.map((m) => [m, new ArkMemberType(ArkAnyType, true)])),
-          )
-          const defaults = new Map<string, ArkFn>()
-          for (const [k, v] of Object.entries(value[3] as {[key: string]: unknown})) {
-            const fn = doCompile(env, v, outerFn, outerLoop)
-            if (!memberNames.includes(k) || !(fn instanceof ArkFn)) {
-              throw new ArkCompilerError(`Invalid default for member ${k} in 'struct'`)
-            }
-            structType.members.get(k)!.hasDefault = true
-            defaults.set(k, fn)
-          }
-          return new ArkStructDecl(structType, defaults)
+          return new ArkStructDecl(structType, memberDefaults(structType, value[2]))
         }
         case 'enum': {
-          if (value.length !== 3 || typeof value[1] !== 'string'
-            || typeof value[2] !== 'object' || value[2] === null || value[2] instanceof Array) {
+          const enumType = value.length === 3 ? program.getType(value[1]) : undefined
+          if (!(enumType instanceof ArkEnumType) || !isObject(value[2])) {
             throw new ArkCompilerError("Invalid 'enum'")
           }
-          const enumType = new ArkEnumType(value[1])
           const enumDefaults = new Map<string, Map<string, ArkFn>>()
-          for (const [name, v] of Object.entries(value[2] as {[key: string]: unknown})) {
-            if (v === null) {
-              enumType.addVariant(name, true)
-              continue
-            }
-            if (!(v instanceof Array) || v.length !== 2 || !(v[0] instanceof Array)
-              || (v[0] as unknown[]).some((m) => typeof m !== 'string')
-              || typeof v[1] !== 'object' || v[1] === null || v[1] instanceof Array) {
+          for (const [name, defaults] of Object.entries(value[2])) {
+            const variant = enumType.variants.get(name)
+            if (variant === undefined || !isObject(defaults)) {
               throw new ArkCompilerError(`Invalid variant ${name} in 'enum'`)
             }
-            const memberNames = checkParamList((v[0] as unknown[]).map(String))
-            const variant = enumType.addVariant(name, false)
-            // Static types are not encoded, so the members' types are Any.
-            for (const m of memberNames) {
-              variant.members.set(m, new ArkMemberType(ArkAnyType))
-            }
-            const defaults = new Map<string, ArkFn>()
-            for (const [k, d] of Object.entries(v[1] as {[key: string]: unknown})) {
-              const fn = doCompile(env, d, outerFn, outerLoop)
-              if (!memberNames.includes(k) || !(fn instanceof ArkFn)) {
-                throw new ArkCompilerError(`Invalid default for member ${k} of variant ${name} in 'enum'`)
-              }
-              variant.members.get(k)!.hasDefault = true
-              defaults.set(k, fn)
-            }
-            enumDefaults.set(name, defaults)
+            enumDefaults.set(name, memberDefaults(variant, defaults))
           }
           return new ArkEnumDecl(enumType, enumDefaults)
         }
@@ -387,7 +407,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length !== 3 || typeof value[2] !== 'string') {
             throw new ArkCompilerError("Invalid 'isvariant'")
           }
-          return new ArkIsVariant(doCompile(env, value[1], outerFn, outerLoop), value[2])
+          return new ArkIsVariant(doCompile(program, env, value[1], outerFn, outerLoop), value[2])
         }
         case 'error': {
           if (value.length !== 2 || typeof value[1] !== 'string') {
@@ -400,7 +420,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             || value[2] instanceof Array) {
             throw new ArkCompilerError("Invalid 'impl'")
           }
-          const descriptor = doCompile(env, value[1], outerFn, outerLoop)
+          const descriptor = doCompile(program, env, value[1], outerFn, outerLoop)
           return new ArkImpl(descriptor, structInits(value[2] as {[key: string]: unknown}))
         }
         case 'new': {
@@ -408,7 +428,7 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
             || value[2] instanceof Array) {
             throw new ArkCompilerError("Invalid 'new'")
           }
-          const descriptor = doCompile(env, value[1], outerFn, outerLoop)
+          const descriptor = doCompile(program, env, value[1], outerFn, outerLoop)
           return new ArkStructLiteral(
             undefined,
             structInits(value[2] as {[key: string]: unknown}),
@@ -419,15 +439,17 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
           if (value.length < 3 || typeof value[2] !== 'string') {
             throw new ArkCompilerError("Invalid 'invoke'")
           }
-          const compiledObj = doCompile(env, value[1], outerFn, outerLoop)
+          const compiledObj = doCompile(program, env, value[1], outerFn, outerLoop)
           const args = listToVals(env, value.slice(3))
           return new ArkInvoke(compiledObj, value[2], args)
         }
-        default: {
-          const compiledFn = doCompile(env, value[0], outerFn, outerLoop)
-          const args = listToVals(env, value.slice(1))
-          return new ArkCall(compiledFn, args)
-        }
+        case 'call':
+          if (value.length === 1) {
+            throw new ArkCompilerError("Invalid 'call'")
+          }
+          return call(value.slice(1))
+        default:
+          return call(value)
       }
     }
   }
@@ -437,11 +459,19 @@ function doCompile(env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?
   throw new ArkCompilerError(`Invalid value ${value}`)
 }
 
-export function compile(expr: unknown, session?: Session): ArkExp {
+// Compile a program. A bare expression, which is convenient to write by hand,
+// is allowed instead; its types are then inferred.
+export function compile(json: unknown, session?: Session): ArkExp {
+  const program = isObject(json) && 'ark' in json ? json as ArkProgram : undefined
+  if (program !== undefined && program.ark !== arkVersion) {
+    throw new ArkCompilerError(`This program is in version ${program.ark} of Ark JSON, but only version ${arkVersion} is supported`)
+  }
   const env = session?.env ?? new Environment()
-  const exp = doCompile(env, expr)
-  // Ark code is already type-checked, so allow Any.
-  typecheck(exp, true, undefined, session)
+  const exp = doCompile(new ProgramReader(program), env, program === undefined ? json : program.code)
+  if (program === undefined) {
+    // Allow Any, as in relaxed mode.
+    typecheck(exp, true, undefined, session)
+  }
   if (session !== undefined) {
     session.env = keepTopLevelVars(exp, env)
   }

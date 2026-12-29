@@ -13,6 +13,7 @@ import {
 import {
   type ArkType, ArkFnType, ArkUnknownType, type ArkStructType, type ArkTraitType,
   type ArkEnumType, type ArkInstantiatedType, type ArkTypeVar, ArkAnyType,
+  ArkNonterminatingType,
 } from './type.js'
 
 export class ArkDebugInfo {
@@ -41,6 +42,28 @@ export class ArkExp {
   }
 
   debug = new ArkDebugInfo()
+}
+
+// An expression that is defined in terms of simpler ones, for the type
+// checker's benefit. After type-checking, `desugar' gives the equivalent.
+abstract class ArkSugar extends ArkExp {
+  private desugared: ArkExp | undefined
+
+  protected abstract makeDesugared(): ArkExp
+
+  desugar(): ArkExp {
+    this.desugared ??= this.makeDesugared()
+    return this.desugared
+  }
+}
+
+// Remove type annotations, and expressions defined in terms of others, from
+// the outside of a type-checked expression.
+export function desugar(exp: ArkExp): ArkExp {
+  if (exp instanceof ArkSugar || exp instanceof ArkAssociatedFn) {
+    return desugar(exp.desugar())
+  }
+  return exp instanceof ArkTyped ? desugar(exp.exp) : exp
 }
 
 export class ArkLiteral extends ArkExp {
@@ -158,14 +181,16 @@ export class ArkTypeArgs {
     public sourceLoc?: Interval,
   ) {}
 
-  // The result of passing the arguments to `fn'.
-  apply(fn: ArkExp): ArkExp {
+  // The result of passing the arguments to `fn'. It has type `type'.
+  apply(fn: ArkExp, type: ArkType): ArkExp {
     let res = fn
     for (const args of this.args) {
       if (args.length > 0) {
         res = new ArkCall(res, args, fn.sourceLoc)
+        res.type = ArkAnyType
       }
     }
+    res.type = type
     return res
   }
 }
@@ -182,7 +207,7 @@ export class ArkTypeArgs {
 // impl, as a value does not record its type arguments; its own type
 // parameters are passed after its other arguments, and are given by
 // `hiddenParams' of ArkFn.
-export class ArkTypeFn extends ArkExp {
+export class ArkTypeFn extends ArkSugar {
   // The arguments, for a function that is used where it is, rather than
   // being bound by a `let'.
   public typeArgs: ArkTypeArgs | undefined = undefined
@@ -197,7 +222,7 @@ export class ArkTypeFn extends ArkExp {
     super(sourceLoc)
   }
 
-  desugar(): ArkExp {
+  makeDesugared(): ArkExp {
     const fn = new ArkFn(
       this.params.map((name) => new ArkTypedId(name, ArkAnyType)),
       ArkAnyType,
@@ -205,7 +230,7 @@ export class ArkTypeFn extends ArkExp {
       this.fn,
       this.sourceLoc,
     )
-    return this.typeArgs === undefined ? fn : this.typeArgs.apply(fn)
+    return this.typeArgs === undefined ? fn : this.typeArgs.apply(fn, this.type)
   }
 }
 
@@ -219,7 +244,7 @@ export function innerFn(exp: ArkExp): ArkFn | undefined {
 
 // A use of a variable bound by a `let' to a function whose type parameters
 // are passed as hidden arguments.
-export class ArkInstantiate extends ArkExp {
+export class ArkInstantiate extends ArkSugar {
   constructor(
     public ref: ArkNamedLoc,
     // The function's type parameters.
@@ -230,8 +255,8 @@ export class ArkInstantiate extends ArkExp {
     super(sourceLoc)
   }
 
-  desugar(): ArkExp {
-    return this.typeArgs.apply(this.ref)
+  makeDesugared(): ArkExp {
+    return this.typeArgs.apply(this.ref, this.type)
   }
 }
 
@@ -317,7 +342,7 @@ export class ArkIsVariant extends ArkExp {
 // among the enums in scope that have a variant of that name, which
 // `candidates` maps to their descriptors. The type checker then sets
 // `resolved` to the equivalent qualified expression.
-export class ArkBareVariant extends ArkExp {
+export class ArkBareVariant extends ArkSugar {
   public resolved: ArkExp | undefined = undefined
 
   constructor(
@@ -329,12 +354,19 @@ export class ArkBareVariant extends ArkExp {
   ) {
     super(sourceLoc)
   }
+
+  makeDesugared(): ArkExp {
+    const res = this.resolved!
+    res.type = this.type
+    return res
+  }
 }
 
 // An expression that raises a run-time error.
 export class ArkError extends ArkExp {
   constructor(public message: string, sourceLoc?: Interval) {
     super(sourceLoc)
+    this.type = ArkNonterminatingType
   }
 }
 
@@ -374,7 +406,7 @@ export class ArkMatchArm extends ArkPattern {
 }
 
 // A test of whether the value of `exp` matches `pattern`: `exp is Pattern`.
-export class ArkIs extends ArkExp {
+export class ArkIs extends ArkSugar {
   constructor(
     public exp: ArkExp,
     public pattern: ArkPattern,
@@ -385,7 +417,7 @@ export class ArkIs extends ArkExp {
   }
 
   // The test, once the type checker has resolved the pattern.
-  desugar(): ArkExp {
+  makeDesugared(): ArkExp {
     return new ArkIsVariant(this.exp, this.pattern.qualifiedName(), this.sourceLoc)
   }
 }
@@ -393,7 +425,7 @@ export class ArkIs extends ArkExp {
 // A `match`. `subject` is a variable holding the value matched, that of
 // `matchedExp`; each arm's body binds the members it names with `let`s of
 // `ArkVariantMember`s.
-export class ArkMatch extends ArkExp {
+export class ArkMatch extends ArkSugar {
   constructor(
     public subject: ArkExp,
     public matchedExp: ArkExp,
@@ -405,12 +437,13 @@ export class ArkMatch extends ArkExp {
 
   // The `match` as a chain of `if`s. A value that matches no arm raises an
   // error.
-  desugar(): ArkExp {
+  makeDesugared(): ArkExp {
     let res: ArkExp = new ArkError('No arm of `match\' matches the value', this.sourceLoc)
     for (const arm of [...this.arms].reverse()) {
       res = arm.variant === undefined
         ? arm.body
         : new ArkIf(new ArkIsVariant(this.subject, arm.qualifiedName(), arm.sourceLoc), arm.body, res, arm.sourceLoc)
+      res.type = this.type
     }
     return res
   }
@@ -449,6 +482,8 @@ export class ArkProperty extends ArkLvalue {
 // A reference to an associated function of a type, such as `Point.new`: a
 // property of its descriptor. The type may be a type parameter.
 export class ArkAssociatedFn extends ArkProperty {
+  private desugared: ArkExp | undefined
+
   constructor(
     descriptor: ArkExp,
     public name: string,
@@ -463,7 +498,8 @@ export class ArkAssociatedFn extends ArkProperty {
   }
 
   desugar(): ArkExp {
-    return this.typeArgs.apply(new ArkProperty(this.obj, this.prop, this.sourceLoc))
+    this.desugared ??= this.typeArgs.apply(new ArkProperty(this.obj, this.prop, this.sourceLoc), this.type)
+    return this.desugared
   }
 }
 

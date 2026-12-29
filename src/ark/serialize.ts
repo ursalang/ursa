@@ -2,234 +2,234 @@
 // © Reuben Thomas 2023-2026
 // Released under the MIT license.
 
+import {type Interval} from 'ohm-js'
+
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkVoid, NativeStruct, ArkDir, ArkBytes,
-  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
-  ArkListTraitType, ArkMapTraitType, ArkStructTraitType, ArkDirTraitType,
+  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkVoidTraitType,
 } from './data.js'
 import {
-  type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkStructType,
-  ArkInstantiatedType, ArkTraitType, ArkTypeVar,
-} from './type.js'
-import {
-  ArkExp, ArkSequence, ArkTyped,
+  type ArkExp, ArkSequence,
   ArkAnd, ArkOr, ArkIf, ArkLoop, ArkBreak, ArkContinue, ArkInvoke,
   ArkSet, ArkLet, ArkCall, ArkFn, ArkGenerator, ArkReturn, ArkProperty,
-  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkMatch, ArkIs, ArkTypeFn, ArkInstantiate, ArkAssociatedFn, ArkBareVariant, ArkImpl, ArkYield,
-  ArkLaunch, ArkAwait,
+  ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkImpl, ArkYield,
+  ArkLaunch, ArkAwait, desugar,
 } from './code.js'
-import {debug} from './util.js'
+import {prune} from './type.js'
+import {type TypeRef, TypeWriter} from './type-table.js'
 
-function typeToStr(ty: ArkType): string {
-  // FIXME: Generics: the type arguments are lost.
-  // Type variables of polymorphic functions are erased.
-  if (ty instanceof ArkTypeVar) {
-    return 'Any'
+// The version of the format of Ark JSON programs. Change it when a program
+// written by an older version can no longer be read.
+export const arkVersion = 1
+
+// The words that start the expressions, other than calls, that are arrays.
+const keywords = new Set([
+  'str',
+  'byte-string',
+  'let',
+  'fn',
+  'gen',
+  'prop',
+  'set',
+  'list',
+  'map',
+  'seq',
+  'if',
+  'and',
+  'or',
+  'loop',
+  'break',
+  'continue',
+  'launch',
+  'await',
+  'return',
+  'yield',
+  'struct',
+  'enum',
+  'isvariant',
+  'error',
+  'impl',
+  'new',
+  'invoke',
+  'call',
+])
+
+// Convert a value to JSON.
+function valToJs(val: ArkVal): unknown {
+  if (val instanceof NativeStruct) {
+    return val.obj
   }
-  if (ty instanceof ArkInstantiatedType) {
-    return typeToStr(ty.baseType)
+  if (val instanceof ArkDir) {
+    return val.dir
   }
-  switch (ty) {
-    case ArkUnknownType:
-      return 'Unknown'
-    case ArkAnyType:
-      return 'Any'
-    case ArkVoidTraitType:
-      return 'Void'
-    case ArkBooleanTraitType:
-      return 'Bool'
-    case ArkNumberTraitType:
-      return 'Num'
-    case ArkStringTraitType:
-      return 'Str'
-    case ArkBytesTraitType:
-      return 'Bytes'
-    case ArkListTraitType: // TODO Generics
-      return 'List'
-    case ArkMapTraitType: // TODO Generics
-      return 'Map'
-    case ArkStructTraitType:
-      return 'Struct'
-    case ArkDirTraitType:
-      return 'Dir'
-    default:
+  if (val === ArkVoid()) {
+    return null
   }
-  if (ty instanceof ArkFnType) {
-    return 'Fn'
-  } else if (ty instanceof ArkStructType || ty instanceof ArkTraitType) {
-    // The type of a struct or a user-defined trait is lost.
-    return 'Struct'
+  if (val instanceof ArkBytes) {
+    return ['byte-string', ...val.val]
   }
-  /* c8 ignore next 3 */
-  debug(ty)
-  throw new Error('unknown type')
+  if (val instanceof ArkConcreteVal) {
+    const rawVal: unknown = val.val
+    return typeof rawVal === 'string' ? ['str', rawVal] : rawVal
+  } else if (val instanceof ArkStruct) {
+    return mapToObject(val.members, valToJs)
+  } else if (val instanceof ArkList) {
+    return ['list', ...val.list.map(valToJs)]
+  } else if (val instanceof ArkMap) {
+    return ['map', ...[...val.map].map(([k, v]) => [valToJs(k), valToJs(v)])]
+  } else if (val instanceof ArkOperation) {
+    // FIXME: Can we properly serialize a promise?
+    return ['promise']
+  }
+  return val.toString()
 }
 
-export function valToJs(val: ArkVal | ArkExp) {
-  function doValToJs(val: ArkVal | ArkExp): unknown {
-    if (val instanceof NativeStruct) {
-      return val.obj
+function mapToObject<T>(map: Map<string, T>, f: (val: T) => unknown): Record<string, unknown> {
+  return Object.fromEntries([...map].map(([k, v]) => [k, f(v)]))
+}
+
+export function serializeVal(val: ArkVal): string {
+  return JSON.stringify(valToJs(val))
+}
+
+// The type of an expression, and, if it is known, where it starts and ends in
+// the source.
+type ExpInfo = [TypeRef] | [TypeRef, number, number]
+
+export type ArkProgram = {
+  ark: number
+  source?: string
+  types: TypeWriter['entries']
+  // In the order in which the expressions start in `code'.
+  exps: ExpInfo[]
+  code: unknown
+}
+
+// Convert a type-checked program to JSON.
+export function programToJs(program: ArkExp): ArkProgram {
+  const types = new TypeWriter()
+  const exps: ExpInfo[] = []
+  let source: string | undefined
+
+  const typeRef = (ty: ArkExp['type']) => types.ref(ty)
+
+  const expInfo = (type: TypeRef, sourceLoc: Interval | undefined): ExpInfo => {
+    if (sourceLoc === undefined) {
+      return [type]
     }
-    if (val instanceof ArkDir) {
-      return val.dir
-    }
-    if (val instanceof ArkExp && val.debug !== undefined) {
-      const name = val.debug.name
-      if (name !== undefined) {
-        return name
-      }
-    }
-    if (val === ArkVoid()) {
-      return null
-    }
-    if (val instanceof ArkBytes) {
-      return ['byte-string', ...val.val]
-    }
-    if (val instanceof ArkConcreteVal) {
-      const rawVal: unknown = val.val
-      if (typeof rawVal === 'string') {
-        return ['str', val.val]
-      }
-      return val.val
-    } else if (val instanceof ArkLiteral) {
-      return doValToJs(val.val)
-    } else if (val instanceof ArkGenerator) {
+    source ??= sourceLoc.sourceString
+    return [type, sourceLoc.startIdx, sourceLoc.endIdx]
+  }
+
+  function fnParams(fn: ArkFn) {
+    return [
+      ...fn.params.map((p) => [p.name, typeRef(p.type)]),
+      ...fn.hiddenParams.map((name) => [name, 'Any']),
+    ]
+  }
+
+  function expToJs(sugar: ArkExp): unknown {
+    const exp = desugar(sugar)
+    exps.push(expInfo(typeRef(exp.type), exp.sourceLoc))
+    if (exp.debug.name !== undefined) {
+      return exp.debug.name
+    } else if (exp instanceof ArkLiteral) {
+      return valToJs(exp.val)
+    } else if (exp instanceof ArkGenerator) {
       // A generator's types are those it yields and, if not Void, that it
       // is sent.
-      const sendType = typeToStr(val.sendType)
       return [
         'gen',
-        [
-          ...val.params.map((l) => [l.name, typeToStr(l.type)]),
-          ...val.hiddenParams.map((name) => [name, 'Any']),
-        ],
-        typeToStr(val.yieldType),
-        doValToJs(val.body),
-        ...(sendType === 'Void' ? [] : [sendType]),
+        fnParams(exp),
+        typeRef(exp.yieldType),
+        expToJs(exp.body),
+        ...(prune(exp.sendType) === ArkVoidTraitType ? [] : [typeRef(exp.sendType)]),
       ]
-    } else if (val instanceof ArkFn) {
+    } else if (exp instanceof ArkFn) {
+      return ['fn', fnParams(exp), typeRef(exp.returnType), expToJs(exp.body)]
+    } else if (exp instanceof ArkStructLiteral) {
+      return exp.descriptor === undefined
+        ? mapToObject(exp.members, expToJs)
+        : ['new', expToJs(exp.descriptor), mapToObject(exp.members, expToJs)]
+    } else if (exp instanceof ArkImpl) {
+      return ['impl', expToJs(exp.descriptor), mapToObject(exp.methods, expToJs)]
+    } else if (exp instanceof ArkStructDecl) {
+      return ['struct', typeRef(exp.structType), mapToObject(exp.defaults, expToJs)]
+    } else if (exp instanceof ArkEnumDecl) {
       return [
-        'fn',
-        [
-          ...val.params.map((l) => [l.name, typeToStr(l.type)]),
-          ...val.hiddenParams.map((name) => [name, 'Any']),
-        ],
-        typeToStr(val.returnType),
-        doValToJs(val.body),
+        'enum',
+        typeRef(exp.enumType),
+        mapToObject(exp.defaults, (defaults) => mapToObject(defaults, expToJs)),
       ]
-    } else if (val instanceof ArkStructLiteral) {
-      const obj = {}
-      for (const [k, v] of val.members) {
-        (obj as {[key: string]: unknown})[k] = doValToJs(v)
-      }
-      return val.descriptor === undefined ? obj : ['new', doValToJs(val.descriptor), obj]
-    } else if (val instanceof ArkImpl) {
-      const methods = {}
-      for (const [k, v] of val.methods) {
-        (methods as {[key: string]: unknown})[k] = doValToJs(v)
-      }
-      return ['impl', doValToJs(val.descriptor), methods]
-    } else if (val instanceof ArkStructDecl) {
-      const defaults = {}
-      for (const [k, v] of val.defaults) {
-        (defaults as {[key: string]: unknown})[k] = doValToJs(v)
-      }
-      return ['struct', val.structType.name, [...val.structType.members.keys()], defaults]
-    } else if (val instanceof ArkEnumDecl) {
-      const variants = {}
-      for (const [name, variant] of val.enumType.variants) {
-        const defaults = {}
-        for (const [k, v] of val.defaults.get(name) ?? []) {
-          (defaults as {[key: string]: unknown})[k] = doValToJs(v)
-        }
-        (variants as {[key: string]: unknown})[name] = val.enumType.unitVariants.has(name)
-          ? null
-          : [[...variant.members.keys()], defaults]
-      }
-      return ['enum', val.enumType.name, variants]
-    } else if (val instanceof ArkIsVariant) {
-      return ['isvariant', doValToJs(val.exp), val.variant]
-    } else if (val instanceof ArkError) {
-      return ['error', val.message]
-    } else if (val instanceof ArkMatch || val instanceof ArkIs || val instanceof ArkTypeFn
-      || val instanceof ArkInstantiate || val instanceof ArkAssociatedFn) {
-      return doValToJs(val.desugar())
-    } else if (val instanceof ArkBareVariant) {
-      return doValToJs(val.resolved!)
-    } else if (val instanceof ArkStruct) {
-      const obj = {}
-      for (const [k, v] of val.members) {
-        (obj as {[key: string]: unknown})[k] = doValToJs(v)
-      }
-      return obj
-    } else if (val instanceof ArkList || val instanceof ArkListLiteral) {
-      return ['list', ...val.list.map(doValToJs)]
-    } else if (val instanceof ArkMap || val instanceof ArkMapLiteral) {
-      const obj: unknown[] = ['map']
-      for (const [k, v] of val.map) {
-        obj.push([doValToJs(k), doValToJs(v)])
-      }
-      return obj
-    } else if (val instanceof ArkLet) {
-      return ['let', [...val.boundVars.map(
+    } else if (exp instanceof ArkIsVariant) {
+      return ['isvariant', expToJs(exp.exp), exp.variant]
+    } else if (exp instanceof ArkError) {
+      return ['error', exp.message]
+    } else if (exp instanceof ArkListLiteral) {
+      return ['list', ...exp.list.map(expToJs)]
+    } else if (exp instanceof ArkMapLiteral) {
+      return ['map', ...[...exp.map].map(([k, v]) => [expToJs(k), expToJs(v)])]
+    } else if (exp instanceof ArkLet) {
+      return ['let', [...exp.boundVars.map(
         (bv) => [
           bv.location.isVar ? 'var' : 'const',
           bv.location.name,
-          typeToStr(bv.location.type),
-          doValToJs(bv.init),
+          typeRef(bv.location.type),
+          expToJs(bv.init),
         ],
-      )], doValToJs(val.body)]
-    } else if (val instanceof ArkCall) {
-      return [doValToJs(val.fn), ...val.args.map(doValToJs)]
-    } else if (val instanceof ArkInvoke) {
-      return ['invoke', doValToJs(val.obj), val.prop, ...[...val.args, ...val.typeArgs?.args.flat() ?? []].map(doValToJs)]
-    } else if (val instanceof ArkSet) {
-      return ['set', doValToJs(val.lexp), doValToJs(val.exp)]
-    } else if (val instanceof ArkProperty) {
-      return ['prop', val.prop, doValToJs(val.obj)]
-    } else if (val instanceof ArkTyped) {
-      return doValToJs(val.exp)
-    } else if (val instanceof ArkSequence) {
-      return ['seq', ...val.exps.map(doValToJs)]
-    } else if (val instanceof ArkIf) {
+      )], expToJs(exp.body)]
+    } else if (exp instanceof ArkCall) {
+      const fn = expToJs(exp.fn)
+      const call = [fn, ...exp.args.map(expToJs)]
+      // A function may have the same name as a keyword.
+      return keywords.has(fn as string) ? ['call', ...call] : call
+    } else if (exp instanceof ArkInvoke) {
+      return ['invoke', expToJs(exp.obj), exp.prop, ...[...exp.args, ...exp.typeArgs?.args.flat() ?? []].map(expToJs)]
+    } else if (exp instanceof ArkSet) {
+      return ['set', expToJs(exp.lexp), expToJs(exp.exp)]
+    } else if (exp instanceof ArkProperty) {
+      return ['prop', exp.prop, expToJs(exp.obj)]
+    } else if (exp instanceof ArkSequence) {
+      return ['seq', ...exp.exps.map(expToJs)]
+    } else if (exp instanceof ArkIf) {
       const res = [
         'if',
-        doValToJs(val.cond),
-        doValToJs(val.thenExp),
+        expToJs(exp.cond),
+        expToJs(exp.thenExp),
       ]
-      if (val.elseExp !== undefined) {
-        res.push(doValToJs(val.elseExp))
+      if (exp.elseExp !== undefined) {
+        res.push(expToJs(exp.elseExp))
       }
       return res
-    } else if (val instanceof ArkAnd) {
-      return ['and', doValToJs(val.left), doValToJs(val.right)]
-    } else if (val instanceof ArkOr) {
-      return ['or', doValToJs(val.left), doValToJs(val.right)]
-    } else if (val instanceof ArkLoop) {
-      return ['loop', doValToJs(val.body)]
-    } else if (val instanceof ArkBreak) {
-      return ['break', doValToJs(val.exp)]
-    } else if (val instanceof ArkContinue) {
+    } else if (exp instanceof ArkAnd) {
+      return ['and', expToJs(exp.left), expToJs(exp.right)]
+    } else if (exp instanceof ArkOr) {
+      return ['or', expToJs(exp.left), expToJs(exp.right)]
+    } else if (exp instanceof ArkLoop) {
+      return ['loop', expToJs(exp.body)]
+    } else if (exp instanceof ArkBreak) {
+      return ['break', expToJs(exp.exp)]
+    } else if (exp instanceof ArkContinue) {
       return ['continue']
-    } else if (val instanceof ArkLaunch) {
-      return ['launch', doValToJs(val.exp)]
-    } else if (val instanceof ArkAwait) {
-      return ['await', doValToJs(val.exp)]
-    } else if (val instanceof ArkYield) {
-      return ['yield', doValToJs(val.exp)]
-    } else if (val instanceof ArkReturn) {
-      return ['return', doValToJs(val.exp)]
-    } else if (val instanceof ArkOperation) {
-      // FIXME: Can we properly serialize a promise?
-      return ['promise']
+    } else if (exp instanceof ArkLaunch) {
+      return ['launch', expToJs(exp.exp)]
+    } else if (exp instanceof ArkAwait) {
+      return ['await', expToJs(exp.exp)]
+    } else if (exp instanceof ArkYield) {
+      return ['yield', expToJs(exp.exp)]
+    } else if (exp instanceof ArkReturn) {
+      return ['return', expToJs(exp.exp)]
     }
-    return val.toString()
+    /* c8 ignore next 2 -- All kinds of expression are dealt with above. */
+    throw new Error('unknown kind of expression')
   }
 
-  return doValToJs(val)
+  const code = expToJs(program)
+  return {
+    ark: arkVersion, ...!(source === undefined) && {source}, types: types.entries, exps, code,
+  }
 }
 
-export function serializeVal(val: ArkVal | ArkExp) {
-  return JSON.stringify(valToJs(val))
+export function serializeProgram(program: ArkExp): string {
+  return JSON.stringify(programToJs(program))
 }

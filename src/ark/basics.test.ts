@@ -9,7 +9,7 @@ import {
 } from './util.js'
 import {
   ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
-  ArkListTraitType, ArkMapTraitType, ArkVoidTraitType, ArkTypedId,
+  ArkListTraitType, ArkMapTraitType, ArkVoidTraitType, ArkTypedId, toJs,
 } from './data.js'
 import {ArkState} from './interpreter.js'
 import {compile} from './reader.js'
@@ -52,7 +52,7 @@ testErrors('Malformed expressions', [
   [['let', [['let', 'a', 'Num', 1]], 'a'], 'Invalid let variable binding let,a,Num,1'],
   [['let', [['const', 'a', 'Nope', 1]], 'a'], 'Unknown type Nope'],
   [['fn', []], "Invalid 'fn'"],
-  [['gen', [], 'Num', 1, 2], "Invalid 'gen'"],
+  [['gen', [], 'Num', 1, true], "Invalid 'gen'"],
   [['fn', [['x']], 'Num', 1], 'Invalid function parameter'],
   [['prop', 'a'], "Invalid 'prop'"],
   [['set', 1], "Invalid 'set'"],
@@ -69,17 +69,43 @@ testErrors('Malformed expressions', [
   [['await'], "Invalid 'await'"],
   [['fn', [], 'Num', ['return', 1, 2]], "Invalid 'return'"],
   [['gen', [], 'Num', ['yield', 1, 2]], "Invalid 'yield'"],
-  [['struct', 'S'], "Invalid 'struct'"],
-  [['struct', 'S', ['a'], {b: ['fn', [], 'Num', 1]}], "Invalid default for member b in 'struct'"],
-  [['enum', 'E'], "Invalid 'enum'"],
-  [['enum', 'E', {A: 1}], "Invalid variant A in 'enum'"],
-  [['enum', 'E', {A: [['a'], {a: 1}]}], "Invalid default for member a of variant A in 'enum'"],
+  [['struct', 'Num'], "Invalid 'struct'"],
+  [['struct', 'Num', {}], "Invalid 'struct'"],
+  [['enum', 'Num'], "Invalid 'enum'"],
+  [['enum', 'Num', {}], "Invalid 'enum'"],
   [['isvariant', 1], "Invalid 'isvariant'"],
   [['error', 1], "Invalid 'error'"],
   [['new', 1], "Invalid 'new'"],
   [['impl', 1], "Invalid 'impl'"],
   [['invoke', 1], "Invalid 'invoke'"],
+  [['call'], "Invalid 'call'"],
   [undefined, 'Invalid value undefined'],
+])
+
+// A program with a struct S and an enum E.
+const program = (code: unknown, expCount = 20) => ({
+  ark: 1,
+  types: [
+    {struct: 'S', members: [['const', 'a', 'Num']]},
+    {enum: 'E', variants: {A: [['const', 'a', 'Num']]}},
+    {},
+  ],
+  exps: Array.from({length: expCount}, () => ['Any']),
+  code,
+})
+
+testErrors('Malformed programs', [
+  [program(['struct', 1, {}]), "Invalid 'struct'"],
+  [program(['struct', 0, {b: ['fn', [], 'Num', 1]}]), 'Invalid default for member b of S'],
+  [program(['struct', 0, {a: 1}]), 'Invalid default for member a of S'],
+  [program(['enum', 0, {}]), "Invalid 'enum'"],
+  [program(['enum', 1, {B: {}}]), "Invalid variant B in 'enum'"],
+  [program(['enum', 1, {A: 1}]), "Invalid variant A in 'enum'"],
+  [program(['enum', 1, {A: {a: 1}}]), 'Invalid default for member a of E.A'],
+  [program(['fn', [], 2, 1]), 'Invalid type {}'],
+  [program(['fn', [], 3, 1]), 'Unknown type 3'],
+  [program(1, 0), 'An expression has no type'],
+  [{...program(1), ark: 99}, 'This program is in version 99 of Ark JSON, but only version 1 is supported'],
 ])
 
 testGroup('Functions with less common types', [
@@ -106,6 +132,20 @@ testGroup('Intrinsics', [
   ['["invoke",-34,"shiftRight",4]', -3, ArkNumberTraitType],
   ['["invoke",34,"shiftRightArith",4]', 2, ArkNumberTraitType],
 ])
+
+testGroup('Expressions with no static type', [
+  // A function with the name of a keyword.
+  ['["let",[["const","set","Fn",["fn",[["x","Num"]],"Num","x"]]],["call","set",3]]', 3, ArkNumberTraitType],
+  ['["isvariant",3,"Option.Some"]', false, ArkBooleanTraitType],
+  ['[["fn",[["l","List"]],"Num",["invoke","l","len"]],["list",1,2]]', 2, ArkNumberTraitType],
+  ['["if",true,1,["error","no"]]', 1, ArkNumberTraitType],
+])
+
+// The types of a bare expression are only checked to find those that are not
+// given.
+test('A variable of the wrong type', (t) => {
+  t.notThrows(() => compile(['let', [['const', 'a', 'Str', 1]], 'a']))
+})
 
 testGroup('Sequences', [
   ['["seq","pi",["invoke",3,"add",4]]', 7, ArkNumberTraitType],
@@ -137,10 +177,16 @@ testGroup('let', [
 testGroup('Structs', [
   ['{"a":1,"=":2,"!=":3}', {a: 1, '=': 2, '!=': 3}, ArkAnyType],
   ['{"a":1,"b":["str","x"]}', {a: 1, b: 'x'}, ArkAnyType],
-  ['["let",[["const","$P","Struct",["struct","P",["x","y"],{}]]],["new","$P",{"x":1,"y":2}]]', {x: 1, y: 2}, ArkAnyType],
-  ['["let",[["const","$P","Struct",["struct","P",["x","y"],{"y":["fn",[],"Num",3]}]]],["prop","y",["new","$P",{"x":1,"y":[["prop","y","$P"]]}]]]', 3, ArkAnyType],
-  ['["let",[["const","$P","Struct",["struct","P",["x"],{}]]],["seq",["impl","$P",{"twice":["fn",[["self","Any"]],"Num",["invoke",["prop","x","self"],"mul",2]]}],["invoke",["new","$P",{"x":4}],"twice"]]]', 8, ArkAnyType],
 ])
+
+test('A program with a struct', async (t) => {
+  const code = [
+    'let',
+    [['const', '$S', 'Struct', ['struct', 0, {a: ['fn', [], 'Num', 3]}]]],
+    ['prop', 'a', ['new', '$S', {a: [['prop', 'a', '$S']]}]],
+  ]
+  t.is(toJs(await new ArkState(expToInst(compile(program(code)))).run()), 3)
+})
 
 testGroup('Lists', [
   ['["list",1,2,3]', [1, 2, 3], ArkListTraitType],
@@ -217,8 +263,6 @@ test('Trait method lookup through several supertraits', (t) => {
 })
 
 test('Invalid struct forms', (t) => {
-  t.throws(() => compile(['struct', 'P', ['x', 'x'], {}]))
-  t.throws(() => compile(['struct', 'P', ['x'], {y: ['fn', [], 'Num', 3]}]))
   t.throws(() => compile(['new', 'P']))
   t.throws(() => compile(['impl', 'P']))
 })

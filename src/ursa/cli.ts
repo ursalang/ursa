@@ -28,7 +28,7 @@ import {type ArkExp} from '../ark/code.js'
 import {ArkState} from '../ark/interpreter.js'
 import {compile as arkCompile} from '../ark/reader.js'
 import {Session} from '../ark/session.js'
-import {serializeVal} from '../ark/serialize.js'
+import {serializeProgram, serializeVal} from '../ark/serialize.js'
 import {runWithTraceback, compile as ursaCompile, isIncomplete} from './compiler.js'
 import {format} from './fmt.js'
 import {
@@ -433,7 +433,7 @@ async function compileCommand(args: Args) {
       }
       output += `#!/usr/bin/env -S ${process.argv0} --no-warnings ${process.argv[1]} --syntax=json run\n`
     }
-    output += serializeVal(exp)
+    output += serializeProgram(exp)
   } else if (args.target === 'wasm') {
     if (args.executable) {
       throw new Error('The WASM target does not support executables yet')
