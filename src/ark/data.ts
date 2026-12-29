@@ -334,7 +334,7 @@ const OperationResultType = new ArkTypeVar(undefined, 'T')
 export const ArkOperationTraitType = new ArkTraitType('Operation', new Map(), new Set([ArkStructTraitType]), [OperationResultType])
 
 export class ArkOperation extends ArkVal {
-  constructor(public operation: Operation<ArkVal>) {
+  constructor(public operation: unknown) {
     super()
   }
 }
@@ -1136,6 +1136,18 @@ export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
   [ArkStepType, ArkStepDescriptor],
 ])
 
+// The value of a JavaScript global variable.
+function jsGlobal(name: string): ArkVal {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+  return fromJs((globalThis as any)[name])
+}
+
+function mathFn(name: string, fn: (x: number) => number): [string, ArkVal] {
+  return [name, new NativeFn(
+    [new ArkTypedId('x', ArkNumberTraitType)], ArkNumberTraitType, (x: ArkNumberVal) => ArkNumber(fn(x.val)),
+  )]
+}
+
 export const globals = new Map<string, ArkVal>([
   // Placeholder (will be set at start-up).
   ['argv', argvList([])],
@@ -1178,13 +1190,22 @@ export const globals = new Map<string, ArkVal>([
     ArkEnumDescriptor.isVariant(option, 'Option.Some') ? (option as ArkStruct).get('value') : ArkJsNull()
   ))],
 
+  // Maths.
+  ['pi', ArkNumber(Math.PI)],
+  ['infinity', ArkNumber(Infinity)],
+  mathFn('sqrt', Math.sqrt),
+  mathFn('exp', Math.exp),
+  mathFn('log', Math.log),
+  mathFn('sin', Math.sin),
+  mathFn('cos', Math.cos),
+  mathFn('tan', Math.tan),
+
+  // Various JavaScript facilities.
+  ...['JSON', 'RegExp', 'process', 'document', 'setTimeout'].map((name): [string, ArkVal] => [name, jsGlobal(name)]),
+
   // JavaScript bindings—globals (with "use").
   ['js', new ArkStruct(ArkAnonymousStruct, new Map([[
-    'use', new NativeFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, (arg: ArkStringVal) => {
-      const name = arg.val
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      return fromJs((globalThis as any)[name])
-    }),
+    'use', new NativeFn([new ArkTypedId('id', ArkStringTraitType)], ArkAnyType, (arg: ArkStringVal) => jsGlobal(arg.val)),
   ]]), ArkAnyType)],
 
   // JavaScript bindings—imported libraries (with "use").

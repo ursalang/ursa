@@ -10,6 +10,8 @@ import {
 } from '../code.js'
 import {builtinDescriptors} from '../data.js'
 import {preludeFns} from '../reader.js'
+import {topLevelName} from './constants.js'
+import {type Rep} from './runtime.js'
 import {
   ArkAnyType, ArkEnumType, ArkInstantiatedType, ArkStructType, type ArkType, prune,
 } from '../type.js'
@@ -27,9 +29,6 @@ export function baseType(ty_: ArkType): ArkType {
   const base = ty instanceof ArkInstantiatedType ? ty.baseType : ty
   return base instanceof ArkStructType ? base.enumType ?? base : base
 }
-
-// The name given to the top level of a program, and to tasks that it launches.
-export const topLevelName = '(top level)'
 
 // A function, or the top level of a program.
 export class FnInfo {
@@ -95,6 +94,11 @@ export class Variable {
   // after it is captured.
   isInCell = false
 
+  // For a variable declared by an earlier line of a session, its representation,
+  // and the name under which the line's module exports it, unless it holds no
+  // information.
+  earlier: {rep: Rep, exportName: string} | undefined
+
   constructor(
     public readonly name: string,
     public readonly type: ArkType,
@@ -124,8 +128,31 @@ type Frame = {
   suspensions: number
 }
 
+// What the lines of an interactive session need to know about earlier ones.
+export class Declarations {
+  // The variables on the top level's stack frame.
+  locals: Variable[] = []
+
+  // The types whose descriptors those variables hold.
+  descriptorTypes = new Map<Variable, ArkType>()
+
+  // The methods and associated functions given to each type by impls.
+  impls = new Map<ArkType, Map<string, ArkExp[]>>()
+
+  copy(): Declarations {
+    const res = new Declarations()
+    res.locals = [...this.locals]
+    res.descriptorTypes = new Map(this.descriptorTypes)
+    res.impls = new Map([...this.impls].map(([ty, methods]) => [ty, new Map(methods)]))
+    return res
+  }
+}
+
 export class ProgramInfo {
   readonly topLevel = new FnInfo(topLevelName)
+
+  // The variables that the program declares for later lines, by their indices.
+  readonly keptVars = new Map<number, Variable>()
 
   private readonly fns = new Map<ArkFn | ArkLaunch, FnInfo>()
 
@@ -141,21 +168,17 @@ export class ProgramInfo {
   // it is set.
   private readonly earlierFns = new Map<Variable, FnInfo[]>()
 
-  // For a variable that holds the descriptor of a struct or enum, its type;
-  // and for one that holds that of a trait, the trait's default methods.
-  private readonly descriptorTypes = new Map<Variable, ArkType>()
-
+  // For a variable that holds the descriptor of a trait, the trait's default
+  // methods.
   private readonly traitMembers = new Map<Variable, Map<string, ArkExp>>()
-
-  // The methods and associated functions given to each type by impls.
-  private readonly impls = new Map<ArkType, Map<string, ArkExp[]>>()
 
   // The functions that may be called as a result of calling each function.
   private readonly reached = new Map<FnInfo, Set<FnInfo>>()
 
-  constructor(program: ArkExp) {
+  // `declarations' has those of earlier lines, to which the program's are added.
+  constructor(program: ArkExp, readonly declarations = new Declarations()) {
     this.visit(program, {
-      fn: this.topLevel, locals: [], captures: [], suspensions: 0,
+      fn: this.topLevel, locals: [...declarations.locals], captures: [], suspensions: 0,
     }, false)
     this.findCaptures()
   }
@@ -187,23 +210,25 @@ export class ProgramInfo {
   // The definitions of a method, or associated function, that the program gives
   // to a type.
   methods(ty: ArkType, name: string): ArkExp[] {
-    return this.impls.get(ty)?.get(name) ?? []
+    return this.declarations.impls.get(ty)?.get(name) ?? []
   }
 
   // Whether a type has only one descriptor.
   isDeclaredOnce(ty: ArkType): boolean {
-    const variable = [...this.descriptorTypes].find(([, t]) => t === ty)?.[0]
+    const variable = [...this.declarations.descriptorTypes].find(([, t]) => t === ty)?.[0]
     return variable === undefined || variable.isTopLevel
   }
 
-  // The function that an expression gives, if it is always the same one.
+  // The function that an expression gives, if it is always the same one, and is
+  // part of the program.
   calleeOf(exp_: ArkExp): FnInfo | undefined {
     const exp = desugar(exp_)
     if (exp instanceof ArkNamedLoc) {
-      return this.ref(exp).fn
+      // The expression may be part of an earlier line.
+      return this.refs.get(exp)?.fn
     }
     if (exp instanceof ArkFn) {
-      return this.fn(exp)
+      return this.fns.get(exp)
     }
     if (exp instanceof ArkGlobal) {
       return this.preludeFn(exp)
@@ -256,7 +281,7 @@ export class ProgramInfo {
       const type = this.describedType(desugar(exp.obj))
       return type instanceof ArkEnumType ? type.variants.get(exp.prop) : undefined
     }
-    return exp instanceof ArkNamedLoc ? this.descriptorTypes.get(this.ref(exp)) : undefined
+    return exp instanceof ArkNamedLoc ? this.declarations.descriptorTypes.get(this.ref(exp)) : undefined
   }
 
   private visit(exp_: ArkExp, frame: Frame, inLoop: boolean) {
@@ -362,8 +387,9 @@ export class ProgramInfo {
   private visitImpl(exp: ArkImpl, frame: Frame, inLoop: boolean) {
     this.visit(exp.descriptor, frame, inLoop)
     const type = this.describedType(desugar(exp.descriptor))!
-    const methods = this.impls.get(type) ?? new Map<string, ArkExp[]>()
-    this.impls.set(type, methods)
+    const {impls} = this.declarations
+    const methods = impls.get(type) ?? new Map<string, ArkExp[]>()
+    impls.set(type, methods)
     for (const [name, method_] of exp.methods) {
       const method = desugar(method_)
       if (method instanceof ArkFn) {
@@ -400,14 +426,18 @@ export class ProgramInfo {
         this.fns.set(init, fn)
       }
       if (init instanceof ArkStructDecl) {
-        this.descriptorTypes.set(variable, init.structType)
+        this.declarations.descriptorTypes.set(variable, init.structType)
       } else if (init instanceof ArkEnumDecl) {
-        this.descriptorTypes.set(variable, init.enumType)
+        this.declarations.descriptorTypes.set(variable, init.enumType)
       } else if (init instanceof ArkStructLiteral && init.descriptor === undefined) {
         this.traitMembers.set(variable, init.members)
       }
       this.boundVars.set(bv, variable)
       frame.locals[bv.index] = variable
+      if (exp.keepVars) {
+        variable.isShared = true
+        this.keptVars.set(bv.index, variable)
+      }
     }
     const firstChild = frame.fn.children.length
     for (const bv of exp.boundVars) {

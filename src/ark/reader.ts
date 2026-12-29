@@ -2,7 +2,7 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-import {type FailedMatchResult, grammar, type Interval} from 'ohm-js'
+import {type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
@@ -24,6 +24,7 @@ import {
 } from './compiler-utils.js'
 import {expToInst} from './flatten.js'
 import {ArkState} from './interpreter.js'
+import {IntervalClass} from './interval.js'
 import {type Session, keepTopLevelVars} from './session.js'
 import {type ArkProgram, arkVersion} from './serialize.js'
 import {typecheck} from './type-check.js'
@@ -86,11 +87,6 @@ function isTypeRef(ref: unknown): ref is TypeRef {
 function isObject(value: unknown): value is {[key: string]: unknown} {
   return typeof value === 'object' && value !== null && !(value instanceof Array)
 }
-
-// Make Intervals. Ohm does not export its class, so get it from an Interval that
-// Ohm made: that of a failure to match.
-const IntervalClass = (grammar('Empty { Empty = end }').match('x') as FailedMatchResult).getInterval()
-  .constructor as new (source: string, start: number, end: number) => Interval
 
 // What is known about the expressions of a program that is being read.
 class ProgramReader {

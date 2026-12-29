@@ -150,7 +150,7 @@ async function doCliTest(
   realSourceBasename?: string,
   extraArgs?: string[],
   replInputBasename?: string,
-  target: string = 'ark',
+  target: string = 'wasm',
   globalArgs: string[] = [],
 ) {
   const actualSourceBasename = replInputBasename ?? realSourceBasename ?? inputBasename
@@ -329,7 +329,7 @@ async function makeArkJsonSource(
   t.teardown(tempDir.removeCallback)
   const tempSourceName = path.join(tempDir.name, path.basename(inputBasename))
   const {failed} = await run(
-    [...globalArgs, 'compile', `--output=${tempSourceName}.json`, `${inputBasename}.ursa`],
+    [...globalArgs, '--target=ark', 'compile', `--output=${tempSourceName}.json`, `${inputBasename}.ursa`],
     {reject: !fs.existsSync(`${inputBasename}.stderr`)},
   )
   if (failed) {
@@ -353,10 +353,6 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   syntaxErrorExpected?: boolean,
 ) => {
   for (const target of arkTargets) {
-    if (target === 'wasm' && inputBasename !== undefined && replInputBasename !== undefined) {
-      // FIXME: the WASM target does not support interactive mode yet.
-      continue
-    }
     await doCliTest(
       t,
       'ursa',
@@ -386,7 +382,7 @@ const reformattingCliTest = (globalArgs: string[]) => test.macro(async (
   if (!syntaxErrorExpected && inputBasename !== undefined && replInputBasename === undefined) {
     const jsonBasename = await makeArkJsonSource(t, inputBasename, globalArgs)
     if (jsonBasename !== undefined) {
-      await doCliTest(t, 'json', inputBasename, jsonBasename, extraArgs, undefined, 'ark', globalArgs)
+      await doCliTest(t, 'json', inputBasename, jsonBasename, extraArgs, undefined, undefined, globalArgs)
     }
   }
 })

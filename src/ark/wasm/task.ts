@@ -3,10 +3,10 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  call, type Operation, spawn, type Task,
+  call, type Operation, spawn,
 } from 'effection'
 
-import {ArkVal} from '../data.js'
+import {ArkOperation} from '../data.js'
 import {type AnyValue} from './convert.js'
 
 // The result of something done for a program, or the error that it raised.
@@ -66,15 +66,8 @@ export function getValue(outcome: Outcome): AnyValue {
   return outcome.value
 }
 
-// The value of a `launch' expression.
-export class WasmOperation extends ArkVal {
-  constructor(readonly task: Task<AnyValue>) {
-    super()
-  }
-}
-
-export function* launch(operation: () => Operation<AnyValue>): Operation<WasmOperation> {
-  return new WasmOperation(yield* spawn(operation))
+export function* launch(operation: () => Operation<AnyValue>): Operation<ArkOperation> {
+  return new ArkOperation(yield* spawn(operation))
 }
 
 // Run an operation until it finishes or has to wait. In the latter case, give an

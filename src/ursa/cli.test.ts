@@ -33,9 +33,9 @@ const replTest = test.macro(async (t: ExecutionContext, lines: Line[], args: str
   t.is(stdout, `Welcome to Ursa ${version}.\n${outputs.map((output) => `> ${output}`).join('')}> `)
   const errors = lines.map(([_input, expected]) => (typeof expected === 'object' ? expected.error : undefined))
     .filter((error) => error !== undefined)
-  // Ignore the parts of errors that show the source.
+  // Ignore the parts of errors that show the source, and tracebacks.
   const actualErrors = (stderr as string).split('\n')
-    .filter((line) => line !== '' && !/^(?:Line \d+, col|> \d+ \||\s)/.test(line))
+    .filter((line) => line !== '' && !/^(?:Line \d+, col|> \d+ \||\s|Traceback)/.test(line))
   t.deepEqual(actualErrors, errors)
 })
 
@@ -194,6 +194,56 @@ test('REPL: A line that fails does not fix the type of a struct member', replTes
   ['P {x = "a"}.x', "'a'"],
   ['P {x = 1}.x', {error: "Member `x' of struct P should be Str, but is Num"}],
 ])
+test('REPL: Functions work on structs declared later', replTest, [
+  ['let get = fn(o: Any): Any { o.m }; let set = fn(o: Any): Any { o.m := 5; o.m }'],
+  ['let show = fn(o: Any): Str { o.show() }'],
+  ['let apply = fn(f: Any): Any { f(1, 2, 3) }'],
+  ['struct P { var m: Num }; enum E { A { x: Num }; B }; trait Show { show: fn(self): Str }'],
+  ['let p = P {m = 3}'],
+  ['get(p)', '3'],
+  ['set(p) + p.m', '10'],
+  ['get(E.B)', {error: 'Invalid property'}],
+  ['set(E.B)', {error: 'Invalid property'}],
+  ['show(p)', {error: 'Invalid method'}],
+  ['impl Show for P { show: fn(self): Str { "P" } }; impl Show for Str { show: fn(self): Str { "S" + self } }'],
+  ['show(p) + show("a")', "'PSa'"],
+  ['apply(fn(a: Num, b: Num): Num { a + b })', '3'],
+], ['interact'])
+test('REPL: Values of every kind are shared', replTest, [
+  ['var n = 1; let v = void; let s = "é"; let b = b"xy"; let m = {"k": [1]}; let o = Option.Some {value = 2}; let none: Option<Num> = Option.None'],
+  ['let inc = fn(): Num { n := n + 1 }; let id = fn<T>(x: T): T { x }; let g = gen(k: Num): Num { yield k * n; yield n }'],
+  ['v'],
+  ['inc() + n', '4'],
+  ['s + "a"', "'éa'"],
+  ['b.len() + id(3)', '5'],
+  ['m.get("k").unwrapOr([]).push(2)', '[ 1, 2 ]'],
+  ['m.get("k").unwrapOr([]).len()', '2'],
+  ['[none == Option.None, o == Option.None, o is Some]', '[ true, false, true ]'],
+  ['var total = 0; for i in g(10) { total := total + i }; total', '22'],
+  ['argv.push("a"); argv.len()', '1'],
+  ['argv.len()', '1'],
+], ['interact'])
+test('REPL: Errors in functions of earlier lines', async (t) => {
+  const {stderr} = await run(['interact'], {input: 'let f = fn(): Num { [1].get(2) }\nlet g = fn(): Num { f() + 1 }\n\ng()\n'})
+  t.is(stderr, `\
+Line 1, col 21:
+> 1 | let f = fn(): Num { [1].get(2) }
+                          ^~~~~~~~~~
+
+get: no element at index 2
+
+Traceback (most recent call last)
+  line 1
+    let g = fn(): Num { f() + 1 }, in g
+  line 1
+    g(), at top level`)
+})
+test('REPL: Too many names', async (t) => {
+  const variants = Array.from({length: 4100}, (_, i) => `V${i}`).join('; ')
+  const {stderr, stdout} = await run(['interact'], {input: `enum E { ${variants} }\n3\n`})
+  t.is(stderr, 'Too many different names of members and methods for one session')
+  t.is(stdout, `Welcome to Ursa ${version}.\n> > 3\n> `)
+})
 test('REPL: JSON syntax', replTest, [
   ['["let",[["const","a","Num",1],["var","b","Num",2]],"a"]', '1'],
   ['["set","b",5]', '5'],
@@ -202,7 +252,7 @@ test('REPL: JSON syntax', replTest, [
   ['"c"', '7'],
 ], ['--syntax=json', 'interact'])
 
-for (const target of ['ark', 'js']) {
+for (const target of ['ark', 'js', 'wasm']) {
   test(`Types declared in a script are kept, with target ${target}`, async (t) => {
     const {name} = tmp.fileSync({postfix: '.ursa'})
     t.teardown(() => fs.removeSync(name))
@@ -454,7 +504,7 @@ test('Run a program from standard input', async (t) => {
 })
 
 test('Compile to Ark JSON on standard output, and run the result', async (t) => {
-  const {stdout: json} = await run(['compile', '--output=-', 'test/print.ursa'], {})
+  const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/print.ursa'], {})
   const {ark, source, code} = JSON.parse(json as string) as Record<string, unknown>
   t.is(ark, 1)
   t.is(source, fs.readFileSync('test/print.ursa', {encoding: 'utf-8'}))
@@ -483,7 +533,7 @@ test('interact command', async (t) => {
 })
 
 test('Output of structs and enum variants', async (t) => {
-  for (const target of ['ark', 'js']) {
+  for (const target of ['ark', 'js', 'wasm']) {
     const {stdout} = await run(
       [`--target=${target}`, 'eval', '--output=-', 'struct P { x: Num; y: Str }; [Option.Some {value = P {x = 1; y = "a"}}, None]'],
       {},
@@ -561,7 +611,7 @@ test('Print and debug a value', async (t) => {
 test('Compile Ark JSON to Ark JSON', async (t) => {
   const code = '["let",[["const","f","Fn",["fn",[["b","Bytes"],["d","Dir"],["u","Unknown"]],"Num",3]]],["byte-string",0,255]]'
   const recompile = async (input: string) => {
-    const {stdout} = await run(['--syntax=json', 'compile', '--output=-', '-'], {input})
+    const {stdout} = await run(['--syntax=json', '--target=ark', 'compile', '--output=-', '-'], {input})
     return stdout as string
   }
   const program = await recompile(code)
@@ -574,16 +624,13 @@ test('Run-time error in a function of an Ark JSON program', async (t) => {
     ['--syntax=json', 'run', '-'],
     {input: '["let",[["const","f","Fn",["fn",[],"Num",["prop","get",3]]]],["f"]]', reject: false},
   )
-  t.is(stderr, `run.js: Error: Invalid property
-
-Traceback (most recent call last)
-  (uninstrumented stack frame)`)
+  t.is(stderr, 'run.js: Error: Invalid property')
 })
 
 test('Run-time error in Ark JSON compiled from Ursa', async (t) => {
   // The JavaScript target cannot show the source, as it is not in a file.
   for (const target of ['ark', 'wasm']) {
-    const {stdout: json} = await run(['compile', '--output=-', 'test/bad-index.ursa'], {})
+    const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/bad-index.ursa'], {})
     const {stderr} = await run(['--syntax=json', `--target=${target}`, 'run', '-'], {input: json as string, reject: false})
     const expected = fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})
     t.is((stderr as string).replaceAll(/~+$/gm, ''), `run.js: ${expected}`.replaceAll(/~+$/gm, ''), target)

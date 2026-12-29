@@ -4,11 +4,11 @@
 
 import {once} from 'events'
 import path from 'path'
-import v8 from 'v8'
 import * as readline from 'readline'
 // eslint-disable-next-line n/no-deprecated-api -- Recoverable is only deprecated without `new'.
 import {Recoverable, start as startRepl, type ReplOptions} from 'repl'
 import {Readable} from 'stream'
+import {buffer} from 'stream/consumers'
 import {setImmediate} from 'timers/promises'
 import {fileURLToPath} from 'url'
 
@@ -23,7 +23,7 @@ import tmp from 'tmp'
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
 import {
-  globals, jsGlobals, argvList, toJs, ArkVoid, type ArkVal, ArkString, type ArkRef,
+  globals, jsGlobals, toJs, ArkVoid, type ArkVal, ArkString, type ArkRef,
 } from '../ark/data.js'
 import {type ArkExp} from '../ark/code.js'
 import {ArkState} from '../ark/interpreter.js'
@@ -36,8 +36,10 @@ import {
   arkToJs, evalArkJs, preludeJs, runtimeContext,
 } from '../ark/compiler/index.js'
 import {expToInst} from '../ark/flatten.js'
-import {arkToWasm} from '../ark/wasm/compiler.js'
-import {runWasm} from '../ark/wasm/run.js'
+import {arkToWasm, CompilerSession} from '../ark/wasm/compiler.js'
+import {isWasm, programFromFile, programToFile} from '../ark/wasm/file.js'
+import {enlargeStacks, reportError, setArgv} from '../ark/wasm/node.js'
+import {WasmRunner} from '../ark/wasm/run.js'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -78,7 +80,7 @@ strictness.add_argument('--strict', {
   action: 'store_false', dest: 'relaxed', help: 'forbid the type Any [default otherwise]',
 })
 parser.add_argument('--target', {
-  default: 'ark', choices: ['ark', 'js', 'wasm'], help: 'compile target to use [default: ark]',
+  default: 'wasm', choices: ['wasm', 'js', 'ark'], help: 'compile target to use [default: wasm]',
 })
 
 const subparsers = parser.add_subparsers({description: 'action to take'})
@@ -102,10 +104,10 @@ addExecArgs(evalParser)
 const interactParser = subparsers.add_parser('interact', {aliases: ['i', 'repl', 'interactive'], description: 'Run in interactive mode'})
 interactParser.set_defaults({func: interactCommand})
 
-const compileParser = subparsers.add_parser('compile', {aliases: ['c'], description: 'Compile source code to JSON'})
+const compileParser = subparsers.add_parser('compile', {aliases: ['c'], description: 'Compile source code for the target'})
 compileParser.set_defaults({func: compileCommand})
 compileParser.add_argument('source', {metavar: 'FILE', help: 'Ursa program to compile'})
-compileParser.add_argument('--output', '-o', {metavar: 'FILE', help: "JSON output file [`-' for standard output]"})
+compileParser.add_argument('--output', '-o', {metavar: 'FILE', help: "output file [`-' for standard output]"})
 compileParser.add_argument('--executable', '-x', {action: 'store_true', help: 'Output a complete executable'})
 
 const fmtParser = subparsers.add_parser('fmt', {aliases: ['f', 'format'], description: 'Format source code'})
@@ -154,20 +156,18 @@ function getOutputFile(
 // Program name for argv[0]
 let prog: string
 
-// Use standard input if requested
-function getInputFile(args: Args): PathOrFileDescriptor {
-  let inputFile: PathOrFileDescriptor = args.source
+// Read the input file, or standard input if requested.
+async function readInput(args: Args): Promise<Buffer> {
   if (args.source !== '-') {
-    prog = inputFile
-  } else {
-    inputFile = process.stdin.fd
-    prog = '(stdin)'
+    prog = args.source
+    return fs.readFileSync(prog)
   }
-  return inputFile
+  prog = '(stdin)'
+  return buffer(process.stdin)
 }
 
-function readSourceFile(inputFile: PathOrFileDescriptor) {
-  const source = fs.readFileSync(inputFile, {encoding: 'utf-8'})
+function decodeSource(file: Buffer) {
+  const source = file.toString('utf-8')
   if (source.startsWith('#!')) {
     return source.substring(source.indexOf('\n'))
   }
@@ -312,7 +312,61 @@ async function readStdin(isIncomplete: (source: string) => boolean, evaluate: (s
   }
 }
 
-async function repl(args: Args, frame = new ArkState().frame, session = new Session()): Promise<ArkVal> {
+// Compiles and runs the lines entered in interactive mode, or a program that
+// precedes them.
+interface Engine {
+  run(exp: ArkExp, signal?: AbortSignal): Promise<ArkVal>
+  // Returns a function to undo what the next line declares.
+  checkpoint(): () => void
+}
+
+class ArkEngine implements Engine {
+  private readonly ark = new ArkState()
+
+  constructor(private readonly args: Args, private readonly session: Session) {}
+
+  async run(exp: ArkExp, signal?: AbortSignal) {
+    const {args, ark, session} = this
+    if (args.target === 'js' && !signal) {
+      const refs: ArkRef[] = []
+      const result = await evalArkJs(arkToJs(exp, prog), prog, session.programImpls, refs)
+      ark.push(refs)
+      return result
+    }
+    return runWithTraceback(new ArkState(expToInst(exp, session.programImpls), ark.frame), signal)
+  }
+
+  checkpoint() {
+    return () => {
+      this.ark.frame.locals.length = this.session.env.top().locals.length
+    }
+  }
+}
+
+class WasmEngine implements Engine {
+  private readonly runner = new WasmRunner()
+
+  private readonly compiler: CompilerSession | undefined
+
+  constructor(isInteractive: boolean) {
+    this.compiler = isInteractive ? new CompilerSession() : undefined
+    enlargeStacks()
+  }
+
+  async run(exp: ArkExp, signal?: AbortSignal) {
+    return this.runner.run(arkToWasm(exp, this.compiler), signal)
+  }
+
+  checkpoint() {
+    return this.compiler!.checkpoint()
+  }
+}
+
+function newEngine(args: Args, session: Session, isInteractive: boolean): Engine {
+  return args.target === 'wasm' ? new WasmEngine(isInteractive) : new ArkEngine(args, session)
+}
+
+async function repl(args: Args, session = new Session(), engine = newEngine(args, session, true)): Promise<ArkVal> {
   console.log(`Welcome to Ursa ${programVersion}.`)
   let result: ArkVal = ArkVoid()
   const evaluate = async (source: string) => {
@@ -323,16 +377,17 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
     }
     process.once('SIGINT', interruptHandler)
     const undoDeclarations = session.checkpoint()
+    const undoCompiled = engine.checkpoint()
     try {
       // Interactive mode is relaxed unless --strict is given.
       const exp = compile({...args, relaxed: args.relaxed ?? true}, source, session)
-      result = await runWithTraceback(new ArkState(expToInst(exp, session.programImpls), frame), interrupt.signal)
+      result = await engine.run(exp, interrupt.signal)
       if (result !== ArkVoid()) {
         debug(toJs(result))
       }
     } catch (error) {
       undoDeclarations()
-      frame.locals.length = session.env.top().locals.length
+      undoCompiled()
       if (interrupt.signal.aborted) {
         console.log('interrupted!')
       } else if (process.env.DEBUG) {
@@ -351,46 +406,28 @@ async function repl(args: Args, frame = new ArkState().frame, session = new Sess
 
 // Sub-command action routines.
 
-async function runCode(source: string, args: Args) {
+// Run the program with its arguments, and write its result to the output file, if
+// one was given.
+async function writeResult(args: Args, run: () => Promise<ArkVal>) {
   const outputFile = getOutputFile(args, false)
   // Any otherwise uncaught exception is reported as an error.
-  const ark = new ArkState()
   // Add command-line arguments.
-  const ursaArgv = argvList([prog, ...args.argument])
-  globals.set('argv', ursaArgv)
-  jsGlobals.set('argv', ursaArgv)
-  // Run the program
-  let result: ArkVal | undefined
-  const session = args.interactive ? new Session() : undefined
-  if (source !== undefined) {
-    const exp = compile(args, source, session)
-    if (args.target === 'ark') {
-      const flat = expToInst(exp, session?.programImpls)
-      ark.inst = flat
-      result = await runWithTraceback(ark)
-    } else if (args.target === 'wasm') {
-      if (args.interactive) {
-        throw new Error('The WASM target does not support interactive mode yet')
-      }
-      // Allow deep recursion. Compiled programs run on their own stacks, whose size
-      // is the smaller of these numbers of kilobytes; the main stack is not
-      // affected, as its size has already been set.
-      v8.setFlagsFromString('--stack-size=64000')
-      v8.setFlagsFromString('--wasm-stack-switching-stack-size=64000')
-      result = await runWasm(arkToWasm(exp))
-    } else {
-      const refs: ArkRef[] = []
-      result = await evalArkJs(arkToJs(exp, prog), prog, session?.programImpls, refs)
-      ark.push(refs)
-    }
-  }
-  if (source === undefined || args.interactive) {
-    result = await repl(args, ark.frame, session)
-  }
+  setArgv([prog, ...args.argument])
+  jsGlobals.set('argv', globals.get('argv')!)
+  const result = await run()
   if (outputFile !== undefined) {
-    const output = serializeVal(result ?? ArkVoid()) ?? 'null'
+    const output = serializeVal(result) ?? 'null'
     fs.writeFileSync(outputFile, output)
   }
+}
+
+async function runCode(source: string, args: Args) {
+  await writeResult(args, async () => {
+    const session = new Session()
+    const engine = newEngine(args, session, args.interactive)
+    const result = await engine.run(compile(args, source, args.interactive ? session : undefined))
+    return args.interactive ? repl(args, session, engine) : result
+  })
 }
 
 async function evalCommand(args: Args) {
@@ -399,24 +436,37 @@ async function evalCommand(args: Args) {
 }
 
 async function runCommand(args: Args) {
-  const inputFile = getInputFile(args)
-  await runCode(readSourceFile(inputFile), args)
+  const file = await readInput(args)
+  if (!isWasm(file)) {
+    await runCode(decodeSource(file), args)
+    return
+  }
+  if (args.interactive) {
+    throw new Error('A compiled program cannot be followed by interactive mode')
+  }
+  enlargeStacks()
+  await writeResult(args, async () => new WasmRunner().run(programFromFile(file)))
 }
 
 async function interactCommand(args: Args) {
   await repl(args)
 }
 
-async function buildRuntime(inputFile: string) {
-  const bundle = await rollup({
-    input: inputFile,
+// Make a JavaScript program and the modules that it imports into a single
+// executable script.
+async function bundle(source: string) {
+  const input = tmp.fileSync()
+  fs.writeFileSync(input.name, source)
+  const build = await rollup({
+    input: input.name,
     /* c8 ignore next */
     onwarn: () => {}, // Discard warnings from rollup
     plugins: [nodeResolve()],
   })
-  const result = await bundle.generate({})
-  await bundle.close()
-  return result.output[0].code
+  const result = await build.generate({})
+  await build.close()
+  input.removeCallback()
+  return `#!/usr/bin/env -S node --\n${result.output[0].code}`
 }
 
 function recordKeys<K extends PropertyKey, T>(object: Record<K, T>) {
@@ -427,8 +477,7 @@ async function compileCommand(args: Args) {
   const outputFile = getOutputFile(args, true)
   // Any otherwise uncaught exception is reported as an error.
   // Read input
-  const inputFile = getInputFile(args)
-  const source = readSourceFile(inputFile)
+  const source = decodeSource(await readInput(args))
   const exp = compile(args, source)
   let output = ''
   if (args.target === 'ark') {
@@ -441,11 +490,14 @@ async function compileCommand(args: Args) {
     }
     output += serializeProgram(exp)
   } else if (args.target === 'wasm') {
-    if (args.executable) {
-      throw new Error('The WASM target does not support executables yet')
+    const file = Buffer.from(programToFile(arkToWasm(exp)))
+    if (!args.executable) {
+      fs.writeFileSync(outputFile, file)
+      return
     }
-    fs.writeFileSync(outputFile, arkToWasm(exp).bytes)
-    return
+    output = await bundle(`import {runExecutable} from '${path.join(__dirname, '../../lib/ark/wasm/node.js')}'
+await runExecutable('${file.toString('base64')}')
+`)
   } else if (args.executable) {
     // Read prelude but elide the "use strict" line.
     const prelude = preludeJs.slice(preludeJs.indexOf('\n') + 1)
@@ -461,12 +513,7 @@ async function compileCommand(args: Args) {
 ));\n`
     const code = arkToJs(exp, prog).code
     const codeTail = code.slice(code.indexOf('\n') + 1)
-    output += `await run${codeTail}\n`
-    const tmpFile = tmp.fileSync()
-    fs.writeFileSync(tmpFile.name, output)
-    output = await buildRuntime(tmpFile.name)
-    tmpFile.removeCallback()
-    output = `#!/usr/bin/env -S node --\n${output}`
+    output = await bundle(`${output}await run${codeTail}\n`)
   } else {
     output += arkToJs(exp, prog).code
   }
@@ -476,13 +523,11 @@ async function compileCommand(args: Args) {
   }
 }
 
-function fmtCommand(args: Args) {
-  const inputFile = getInputFile(args)
-  const input = fs.readFileSync(inputFile, {encoding: 'utf-8'})
-  const output = format(input, args.indent)
+async function fmtCommand(args: Args) {
+  const input = await readInput(args)
+  const output = format(input.toString('utf-8'), args.indent)
   const outputFile = getOutputFile(args, true)
   fs.writeFileSync(outputFile, output)
-  return Promise.resolve()
 }
 
 // Execute given commands and options.
@@ -515,10 +560,5 @@ try {
     await repl(args)
   }
 } catch (error) {
-  if (process.env.DEBUG) {
-    console.error(error)
-  } else {
-    console.error(`${path.basename(process.argv[1])}: ${error}`)
-  }
-  process.exitCode = 1
+  reportError(error)
 }

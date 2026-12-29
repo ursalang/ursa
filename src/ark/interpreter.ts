@@ -315,7 +315,7 @@ function* doEvalFlat(outerArk: ArkState): Operation<ArkVal> {
       ark.push(makeLocals(inst.vars.map((v) => new ArkTypedId(v.name, v.type)), []))
       inst = inst.next
     } else if (inst instanceof ArkAwaitInst) {
-      const operation = (mem.get(inst.argId)! as ArkOperation).operation
+      const operation = (mem.get(inst.argId)! as ArkOperation).operation as Operation<ArkVal>
       const result = yield* operation
       mem.set(inst.id, result)
       inst = inst.next

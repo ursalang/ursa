@@ -17,14 +17,14 @@ import {
   ArkFnType, ArkInstantiatedType, type ArkStructType, type ArkType, prune, typeName,
 } from '../type.js'
 import {
-  anyref, assembler, type Branch, type Code, emptyBlock, f64, type Func, funcref, type Global, i32, Levels, refNull,
+  anyref, assembler, type Branch, type Code, emptyBlock, f64, type Func, funcref, type Global, i32, Levels, type ModuleBuilder, refNull,
   type SourcePositions, type ValType,
 } from './encoder.js'
 import {
-  locate, type Rep, Runtime, type StructInfo, StructRep,
+  locate, type Rep, Runtime, SharedState, type StructInfo, StructRep,
 } from './runtime.js'
 import {
-  baseType, builtinDescriptorType, type FnInfo, ProgramInfo, type Variable,
+  baseType, builtinDescriptorType, Declarations, type FnInfo, ProgramInfo, Variable,
 } from './variables.js'
 
 // How a value is passed to JavaScript, which can only look inside a value if it
@@ -49,6 +49,36 @@ export type WasmProgram = {
   structs: StructInfo[]
   // The names of the members of descriptors, by index.
   memberNames: string[]
+  // For a line of a session, its number: see `CompilerSession'.
+  line?: number
+}
+
+// The state of the compiler between the lines of an interactive session. Each
+// line is compiled to its own module. The variables that a line declares at
+// its top level are WebAssembly globals, which it exports, and later ones
+// import.
+export class CompilerSession {
+  declarations = new Declarations()
+
+  readonly shared = new SharedState(true)
+
+  lineCount = 0
+
+  // Add what a line declares, and the globals that it exports.
+  add(declarations: Declarations, globals: Map<string, Global>) {
+    this.declarations = declarations
+    for (const [name, {type, isMutable}] of globals) {
+      this.shared.globals!.set(name, {type, isMutable})
+    }
+  }
+
+  // Start a line. The function returned undoes what it declared.
+  checkpoint(): () => void {
+    const {declarations} = this
+    return () => {
+      this.declarations = declarations
+    }
+  }
 }
 
 // The state of the code generator for one function.
@@ -133,9 +163,9 @@ function isListOfNums(ty_: ArkType): boolean {
 // except where noted. Code for an expression leaves a value with the
 // representation of the expression's type.
 class Generator {
-  private readonly runtime = new Runtime()
+  private readonly runtime: Runtime
 
-  private readonly module = this.runtime.module
+  private readonly module: ModuleBuilder
 
   private readonly info: ProgramInfo
 
@@ -150,8 +180,10 @@ class Generator {
 
   private state!: FnState
 
-  constructor(private readonly program: ArkExp) {
-    this.info = new ProgramInfo(program)
+  constructor(private readonly program: ArkExp, private readonly session?: CompilerSession) {
+    this.runtime = new Runtime(session?.shared ?? new SharedState(false))
+    this.module = this.runtime.module
+    this.info = new ProgramInfo(program, session?.declarations.copy())
   }
 
   compile(): WasmProgram {
@@ -166,9 +198,13 @@ class Generator {
     this.module.addFunction(main)
     this.state = newState(this.info.topLevel, main, 0)
     const code = this.expAs(this.program, resultRep)
+    const line = this.session && this.exportVariables(this.session)
     const {exported, structs, memberNames, run} = runtime.finish()
     main.code = asm`${runtime.init} ${code}`
-    const {bytes, functions, positions} = this.module.build([main, ...exported])
+    const {bytes, functions, positions} = line === undefined
+      ? this.module.build([main, ...exported])
+      : this.module.build([main, ...exported], runtime.exportedGlobals, `${line}#`)
+    this.session?.add(this.info.declarations, runtime.exportedGlobals)
     return {
       bytes,
       resultRep,
@@ -178,7 +214,30 @@ class Generator {
       positions,
       structs,
       memberNames,
+      line,
     }
+  }
+
+  // Export the variables that the program declares for later lines of its
+  // session, and return its number.
+  private exportVariables(session: CompilerSession): number {
+    session.lineCount += 1
+    const {runtime} = this
+    const {declarations, keptVars} = this.info
+    for (const [index, v] of keptVars) {
+      const later = new Variable(v.name, v.type, v.owner, true)
+      later.isShared = true
+      later.earlier = {rep: this.repOfVariable(v), exportName: `${session.lineCount} ${index}`}
+      if (!this.isEmpty(v)) {
+        runtime.exportedGlobals.set(later.earlier.exportName, v.isStaticFn ? this.closureGlobal(v.fn!) : this.globalOf(v))
+      }
+      declarations.locals[index] = later
+      const type = declarations.descriptorTypes.get(v)
+      if (type !== undefined) {
+        declarations.descriptorTypes.set(later, type)
+      }
+    }
+    return session.lineCount
   }
 
   // Types.
@@ -212,7 +271,7 @@ class Generator {
   }
 
   private repOfVariable(v: Variable): Rep {
-    return this.runtime.repOf(v.type)
+    return v.earlier?.rep ?? this.runtime.repOf(v.type)
   }
 
   // Whether a variable holds no information.
@@ -241,7 +300,9 @@ class Generator {
     let global = this.variableGlobals.get(v)
     if (global === undefined) {
       const type = this.storageType(v)
-      global = this.module.addGlobal({type, isMutable: true, init: defaultValue(type)})
+      global = v.earlier === undefined
+        ? this.module.addGlobal({type, isMutable: true, init: defaultValue(type)})
+        : this.runtime.sessionGlobal(v.earlier.exportName)!
       this.variableGlobals.set(v, global)
     }
     return global
@@ -327,7 +388,7 @@ class Generator {
         index += 1
       }
     }
-    return [...code, ...this.tailExp(fn.body)]
+    return [...code, ...this.runtime.tick(), ...this.tailExp(fn.body)]
   }
 
   // A generator is a state machine: see `Levels'. Its state is held in a
@@ -1021,7 +1082,7 @@ class Generator {
       ))
       return asm`
         ${machine?.levels.enterBlock(count) ?? []}
-        block ${this.blockType(rep)} loop void ${body} br 0 end unreachable end
+        block ${this.blockType(rep)} loop void ${runtime.tick()} ${body} br 0 end unreachable end
         ${rep === 'Never' ? asm`unreachable` : []}`
     } else if (exp instanceof ArkBreak) {
       return asm`
@@ -1133,6 +1194,7 @@ function operandsOf(exp: ArkExp): {operands: ArkExp[], replace: (operands: ArkEx
   }
 }
 
-export function arkToWasm(exp: ArkExp): WasmProgram {
-  return new Generator(exp).compile()
+// If the program is a line of a session, add its declarations to it.
+export function arkToWasm(exp: ArkExp, session?: CompilerSession): WasmProgram {
+  return new Generator(exp, session).compile()
 }

@@ -2,33 +2,9 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
-use js.Math
-use js.JSON
-use js.process
-use js.RegExp
-use js.document
-use js.setTimeout
-use js.Infinity
-
-// The members of this struct are the prelude's global values.
+// The members of this struct are global functions. They cannot use anything
+// outside themselves. (Other global values are in data.ts.)
 struct Prelude {
-  // Various JavaScript facilities
-  JSON = JSON
-  RegExp = RegExp
-  process = process
-  document = document
-  setTimeout = setTimeout
-
-  // Maths
-  pi = Math.PI
-  infinity = Infinity
-  sqrt = fn(x: Num): Num {Math.sqrt(x)}
-  exp = fn(x: Num): Num {Math.exp(x)}
-  log = fn(x: Num): Num {Math.log(x)}
-  sin = fn(x: Num): Num {Math.sin(x)}
-  cos = fn(x: Num): Num {Math.cos(x)}
-  tan = fn(x: Num): Num {Math.tan(x)}
-
   // Range iterator
   range = gen(n: Num): Num {
     var i = 0

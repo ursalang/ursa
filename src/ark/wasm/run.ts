@@ -2,25 +2,24 @@
 // © Reuben Thomas 2026
 // Released under the GPL version 3, or (at your option) any later version.
 
-import {type Operation, run} from 'effection'
+import {type Operation, run, sleep} from 'effection'
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkCallable, ArkDir, ArkVal, type ArkBooleanVal, globals, type NativeFn, notByteError, ProgramImpls, toJs,
+  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, globals, type NativeFn, notByteError, ProgramImpls, toJs,
 } from '../data.js'
 import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
 } from '../error.js'
 import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
+import {boxedVoid, topLevelName} from './constants.js'
 import {
   type AnyValue, Converter, type Inspectors, type Key, type Makers, smallToArk,
 } from './convert.js'
-import {boxedVoid} from './runtime.js'
 import {
-  getValue, launch, type Outcome, runNow, WasmOperation, WasmTask,
+  getValue, launch, type Outcome, runNow, WasmTask,
 } from './task.js'
-import {topLevelName} from './variables.js'
 
 // The most stack frames to show in a traceback.
 const maxStackFrames = 100
@@ -95,20 +94,51 @@ const {promising, Suspending} = WebAssembly as unknown as {
   Suspending: new (fn: (...args: never[]) => unknown) => WebAssembly.ImportValue
 }
 
-// A program that has been loaded.
-class Instance {
-  private readonly converter: Converter
+// Runs a program, or the lines of an interactive session, which share
+// values.
+export class WasmRunner {
+  private readonly converter = new Converter((closure, args) => this.callClosure(closure, args))
 
-  private readonly exports: Exports
+  // The functions of the program, or of the last line.
+  private exports!: Exports
 
-  // The task that runs the top level of the program.
-  private readonly mainTask = new WasmTask()
+  // The task that runs the top level of the program or line.
+  private mainTask!: WasmTask
 
   // How to get at the members and methods of the host's objects.
   private readonly impls = new ProgramImpls()
 
-  constructor(private readonly program: WasmProgram) {
-    this.converter = new Converter(program, (closure, args) => this.callClosure(closure, args))
+  // The programs that have been loaded, by their line numbers.
+  private readonly programs = new Map<number | undefined, WasmProgram>()
+
+  // The globals that the lines of a session share, by name: see
+  // `Runtime.exportedGlobals'.
+  private readonly globals = new Map<string, WebAssembly.Global>([
+    ['task', new WebAssembly.Global({value: 'externref', mutable: true})],
+  ])
+
+  // The values of Ark's globals that have been used.
+  private readonly globalValues = new Map<string, AnyValue>()
+
+  // Run a program or line. If `signal' is given, aborting it stops the program,
+  // including any operation it is waiting for, and `run' throws an error.
+  async run(program: WasmProgram, signal?: AbortSignal): Promise<ArkVal> {
+    Error.stackTraceLimit = Math.max(Error.stackTraceLimit, maxStackFrames)
+    this.load(program)
+    const task = run(() => this.runMain(program))
+    const halt = async () => {
+      // Effection does not halt the task until the result is awaited.
+      await task.halt()
+    }
+    signal?.addEventListener('abort', halt, {once: true})
+    try {
+      return await task
+    } finally {
+      signal?.removeEventListener('abort', halt)
+    }
+  }
+
+  private load(program: WasmProgram) {
     const options = {builtins: ['js-string']}
     const module = new WebAssembly.Module(program.bytes, options)
     const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
@@ -116,12 +146,21 @@ class Instance {
       imports[moduleName] ??= Object.create(null) as Record<string, WebAssembly.ImportValue>
       imports[moduleName][name] = this.makeImport(moduleName, name) as WebAssembly.ImportValue
     }
-    this.exports = new WebAssembly.Instance(module, imports).exports as unknown as Exports
-    this.converter.functions = this.exports
+    const {exports} = new WebAssembly.Instance(module, imports)
+    for (const [name, value] of Object.entries(exports)) {
+      if (value instanceof WebAssembly.Global) {
+        this.globals.set(name, value)
+      }
+    }
+    this.exports = exports as unknown as Exports
+    this.programs.set(program.line, program)
+    this.converter.setProgram(program, this.exports)
   }
 
-  * runMain(): Operation<ArkVal> {
-    const {program, converter, exports, mainTask} = this
+  private* runMain(program: WasmProgram): Operation<ArkVal> {
+    const {converter, exports} = this
+    const mainTask = new WasmTask()
+    this.mainTask = mainTask
     return converter.toArk(yield* mainTask.run(this.locatingErrors(promising(exports.main))), program.resultRep)
   }
 
@@ -142,7 +181,7 @@ class Instance {
       try {
         return await start()
       } catch (error) {
-        throw locateError(this.program, error)
+        throw this.locateError(error)
       }
     }
   }
@@ -183,7 +222,27 @@ class Instance {
         }
       }
       case 'value':
-        return () => converter.fromArk(globals.get(name)!)
+        return () => {
+          if (!this.globalValues.has(name)) {
+            this.globalValues.set(name, converter.fromArk(globals.get(name)!))
+          }
+          return this.globalValues.get(name)
+        }
+      case 'session':
+        return this.globals.get(name)
+      case 'get later':
+        return (obj: AnyValue) => {
+          const index = converter.findMember(obj, name)
+          return index === -1 ? null : converter.functions.item(obj, index)
+        }
+      case 'set later':
+        return (obj: AnyValue, val: AnyValue) => {
+          const index = converter.findMember(obj, name)
+          if (index !== -1) {
+            converter.functions.setItem(obj, index, val)
+          }
+          return index === -1 ? 0 : 1
+        }
       case 'get':
         return (obj: ArkVal) => converter.fromArk(impls.getProperty(obj, name))
       case 'set':
@@ -235,12 +294,48 @@ class Instance {
         return {error}
       }
     }),
+    pause: new Suspending(async (task: WasmTask) => task.perform({
+      * [Symbol.iterator]() {
+        yield* sleep(0)
+        return null
+      },
+    })),
     launch: new Suspending(async (task: WasmTask, closure: AnyValue) => (
       task.perform(launch(() => this.runClosure(closure, this.converter.listFromArk([]))))
     )),
-    await: new Suspending((task: WasmTask, operation: AnyValue) => (operation instanceof WasmOperation
-      ? task.perform(operation.task)
+    await: new Suspending((task: WasmTask, operation: AnyValue) => (operation instanceof ArkOperation
+      ? task.perform(operation.operation as Operation<AnyValue>)
       : {error: new ArkNativeError('Only an Operation can be awaited')})),
+  }
+
+  // Add the location of an error in the program, and a traceback, to its
+  // message.
+  private locateError(error: unknown): unknown {
+    const message = errorMessage(error)
+    if (message === undefined) {
+      return error
+    }
+    const calls: TracedCall[] = []
+    for (const [frame, index_, offset] of (error as Error).stack!.matchAll(/^.*wasm-function\[(\d+)\]:0x([\da-f]+)/gm)) {
+      // In a session, the number of the line is part of the function's name: see
+      // `ModuleBuilder.build'.
+      const line = /\b(\d+)#/.exec(frame)?.[1]
+      const program = this.programs.get(line === undefined ? undefined : Number(line))!
+      const index = Number(index_)
+      // Stop at the start of the task. If JavaScript called it, there may be earlier
+      // calls, depending on when JavaScript did so.
+      if (index === program.runIndex) {
+        break
+      }
+      const sourceLoc = program.positions.get(Number.parseInt(offset, 16))
+      // Ignore functions that are not part of the program.
+      if (sourceLoc !== undefined) {
+        const fnName = program.functionNames[index]
+        const isTopLevel = index === program.mainIndex || fnName === topLevelName
+        calls.push({sourceLoc, fnName: isTopLevel ? undefined : fnName})
+      }
+    }
+    return new WasmRuntimeError(message, calls[0]?.sourceLoc, calls.slice(1), {cause: error})
   }
 }
 
@@ -265,33 +360,6 @@ function errorMessage(error: unknown): string | undefined {
   return error instanceof WebAssembly.RuntimeError ? 'Value has the wrong type' : undefined
 }
 
-// Add the location of an error in the program, and a traceback, to its
-// message.
-function locateError(program: WasmProgram, error: unknown): unknown {
-  const message = errorMessage(error)
-  if (message === undefined) {
-    return error
-  }
-  const calls: TracedCall[] = []
-  // Stop at the start of the task. If JavaScript called it, there may be earlier
-  // calls, depending on when JavaScript did so.
-  for (const [, index, offset] of (error as Error).stack!.matchAll(/wasm-function\[(\d+)\]:0x([\da-f]+)/g)) {
-    if (Number(index) === program.runIndex) {
-      break
-    }
-    const sourceLoc = program.positions.get(Number.parseInt(offset, 16))
-    // Ignore functions that are not part of the program.
-    if (sourceLoc !== undefined) {
-      const fnName = program.functionNames[Number(index)]
-      const isTopLevel = Number(index) === program.mainIndex || fnName === topLevelName
-      calls.push({sourceLoc, fnName: isTopLevel ? undefined : fnName})
-    }
-  }
-  return new WasmRuntimeError(message, calls[0]?.sourceLoc, calls.slice(1), {cause: error})
-}
-
 export async function runWasm(program: WasmProgram): Promise<ArkVal> {
-  Error.stackTraceLimit = Math.max(Error.stackTraceLimit, maxStackFrames)
-  const instance = new Instance(program)
-  return run(() => instance.runMain())
+  return new WasmRunner().run(program)
 }

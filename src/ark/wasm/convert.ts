@@ -9,7 +9,7 @@ import {
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
-import {boxedVoid, kinds} from './runtime.js'
+import {boxedVoid, kinds} from './constants.js'
 
 // A value of type Any, whose representation is described under `Rep'.
 export type AnyValue = unknown
@@ -25,7 +25,11 @@ export type Inspectors = {
   structId: (val: AnyValue) => number
   length: (val: AnyValue) => number
   item: (val: AnyValue, index: number) => AnyValue
+  // Only for the lines of a session.
+  setItem: (val: AnyValue, index: number, item: AnyValue) => void
 }
+
+type StructConverter = {descriptor: ArkStructDescriptor, members: string[]}
 
 // The functions with which to make values: see `Runtime.makers'.
 export type Makers = {
@@ -43,26 +47,42 @@ export function smallToArk(val: number): ArkVal {
 }
 
 export class Converter {
-  // The program's functions, which are set when it has been loaded.
+  // The program's functions. For a session, they are those of the last line, as
+  // that knows about all the structs.
   functions!: Inspectors & Makers
 
-  private readonly structs: Map<number, {descriptor: ArkStructDescriptor, members: string[]}>
+  private memberNames: string[] = []
+
+  private structs = new Map<number, StructConverter>()
 
   // The ids of the variants of built-in enums, by name.
-  private readonly builtinIds: Map<string, number>
+  private builtinIds = new Map<string, number>()
 
   // The values from which others were converted. Converting one of the latter
   // back gives the original, not a copy.
   private readonly originals = new WeakMap<ArkVal, AnyValue>()
 
   constructor(
-    private readonly program: WasmProgram,
     private readonly callClosure: (closure: AnyValue, args: ArkVal[]) => Operation<ArkVal>,
-  ) {
-    this.structs = new Map(program.structs.map(({id, name, members}) => (
+  ) {}
+
+  // Use a program, or a line of a session, that has been loaded.
+  setProgram({structs, memberNames}: WasmProgram, functions: Inspectors & Makers) {
+    this.functions = functions
+    this.memberNames = memberNames
+    this.structs = new Map(structs.map(({id, name, members}) => (
       [id, {descriptor: new ArkStructDescriptor(name, members), members}]
     )))
-    this.builtinIds = new Map(program.structs.filter((s) => s.isBuiltin).map(({id, name}) => [name, id]))
+    this.builtinIds = new Map(structs.filter((s) => s.isBuiltin).map(({id, name}) => [name, id]))
+  }
+
+  // The index of a member of an object, or -1 if it does not have it.
+  findMember(obj: AnyValue, member: string): number {
+    return this.structOf(obj).members.indexOf(member)
+  }
+
+  private structOf(obj: AnyValue): StructConverter {
+    return this.structs.get(this.functions.structId(obj))!
   }
 
   toArk(val: unknown, rep: JsRep): ArkVal {
@@ -104,14 +124,14 @@ export class Converter {
     if (val instanceof Map) {
       return new ArkMap(new Map([...val as Map<Key, AnyValue>].map(([k, v]) => [this.keyToArk(k), this.anyToArk(v)])))
     }
-    const {kind, toNum, structId, hostFunction} = this.functions
+    const {kind, toNum, hostFunction} = this.functions
     switch (kind(val)) {
       case kinds.Bytes:
         return new ArkBytes(Uint8Array.from(this.items(val), (item) => toNum(item)))
       case kinds.List:
         return new ArkList(this.items(val).map((item) => this.anyToArk(item)))
       case kinds.object: {
-        const {descriptor, members} = this.structs.get(structId(val))!
+        const {descriptor, members} = this.structOf(val)
         const items = this.items(val, members.length)
         return new ArkStruct(descriptor, new Map(members.map((name, i) => [name, this.anyToArk(items[i])])))
       }
@@ -122,8 +142,9 @@ export class Converter {
         })
       }
       default: {
-        const items = this.items(val)
-        return new ArkStruct(ArkAnonymousStruct, new Map(this.program.memberNames.flatMap((name, i) => (
+        const {memberNames} = this
+        const items = this.items(val, memberNames.length)
+        return new ArkStruct(ArkAnonymousStruct, new Map(memberNames.flatMap((name, i) => (
           items[i] === null ? [] : [[name, this.anyToArk(items[i])]]
         ))))
       }

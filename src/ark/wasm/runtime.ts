@@ -14,6 +14,7 @@ import {
   ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType,
   type ArkType, ArkUnknownType, prune, typeName,
 } from '../type.js'
+import {boxedVoid, kinds} from './constants.js'
 import {
   anyref, arrayref, type Assembler, assembler, type Code, externref, f64, type Func, funcref, type Global, i32, i8,
   ModuleBuilder, nonNullExtern, refNull, type ValType,
@@ -35,13 +36,6 @@ import {baseType} from './variables.js'
 //   of the host, such as a Dir, an Operation, or a JavaScript object or
 //   function: see `Runtime.host'.
 export type Rep = 'Num' | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
-
-export const boxedVoid = 2
-
-// The kinds of value, as told to JavaScript by the exported function `kind'.
-export const kinds = {
-  Num: 0, Bytes: 1, List: 2, object: 3, closure: 4, descriptor: 5,
-}
 
 // The representation of a struct or enum. Each struct, and each variant of an
 // enum, has an id; those of an enum are consecutive.
@@ -65,6 +59,49 @@ type Layout = {
 
 // What JavaScript needs to know about a struct, or a variant of an enum.
 export type StructInfo = {id: number, name: string, members: string[], isBuiltin: boolean}
+
+// What the modules that share values must agree on. The lines of an interactive
+// session, each of which is a module, share one of these.
+export class SharedState {
+  // The number of parameters of each type given by `codeType'.
+  readonly arities = new Set<number>()
+
+  readonly methodIndices = new Map<string, number>()
+
+  readonly memberIndices = new Map<string, number>()
+
+  readonly structReps = new Map<ArkStructType, StructRep>()
+
+  // The representations of the members of each struct, or variant of an enum.
+  readonly members = new Map<ArkStructType, Map<string, Rep>>()
+
+  nextId = 1
+
+  // For a session, the types of the globals that earlier modules export, by
+  // name.
+  readonly globals: Map<string, {type: ValType, isMutable: boolean}> | undefined
+
+  constructor(readonly isSession: boolean) {
+    if (isSession) {
+      this.globals = new Map()
+      // Functions may be passed to those of earlier modules, which must be able to
+      // call them.
+      for (let i = 0; i <= maxSharedArity; i += 1) {
+        this.arities.add(i)
+      }
+    }
+  }
+}
+
+const maxSharedArity = 16
+
+// The number of names of methods, and of other members, for which there is room
+// in the descriptors of a session, as later lines may add to them.
+const maxSharedNames = 4096
+
+// How many times round loops, and calls, a session's program goes between
+// checks for whether it has been interrupted.
+const ticksPerPause = 2 ** 22
 
 // A method of a built-in type. `code' follows its operands: the object and
 // the arguments, each of which is followed by `operandCode'.
@@ -193,28 +230,20 @@ export class Runtime {
   // second is the function.
   private readonly hostClosureType = this.module.structType([{type: funcref}, {type: anyref}], this.closureType)
 
-  // The number of parameters of each type given by `codeType'.
-  private readonly arities = new Set<number>()
-
   // The current task: see `callHost'.
-  private readonly currentTask = this.module.addGlobal({type: externref, isMutable: true, init: asm`ref.null externref`})
+  private readonly currentTask: Global
+
+  // The globals that later modules may use, by name.
+  readonly exportedGlobals = new Map<string, Global>()
 
   private readonly helpers = new Map<string, Func>()
 
   private readonly constants = new Map<string, Global>()
 
-  private readonly methodIndices = new Map<string, number>()
-
-  private readonly memberIndices = new Map<string, number>()
-
   // The names of methods that are looked up when the program runs.
   private readonly dynamicMethods = new Set<string>()
 
-  private readonly structReps = new Map<ArkStructType, StructRep>()
-
   private readonly layouts = new Map<ArkStructType, Layout>()
-
-  private nextId = 1
 
   // The lengths of the arrays in descriptors, which are not known until all the
   // code has been generated.
@@ -224,6 +253,23 @@ export class Runtime {
 
   // Functions whose code depends on which structs the program has.
   private readonly unfinished: (() => void)[] = []
+
+  // How many names there were before this program.
+  private readonly methodCountBefore: number
+
+  private readonly memberCountBefore: number
+
+  constructor(private readonly shared: SharedState) {
+    this.methodCountBefore = shared.methodIndices.size
+    this.memberCountBefore = shared.memberIndices.size
+    this.usesHost = shared.isSession
+    this.isInspected = shared.isSession
+    this.currentTask = this.module.addGlobal(shared.isSession
+      ? {
+        type: externref, isMutable: true, init: [], importFrom: ['session', 'task'],
+      }
+      : {type: externref, isMutable: true, init: asm`ref.null externref`})
+  }
 
   // Representations.
 
@@ -241,11 +287,11 @@ export class Runtime {
   }
 
   private structRep(ty: ArkStructType): StructRep {
-    let rep = this.structReps.get(ty)
+    let rep = this.shared.structReps.get(ty)
     if (rep === undefined) {
-      rep = new StructRep(ty, this.nextId)
-      this.nextId += rep.variants.length
-      this.structReps.set(ty, rep)
+      rep = new StructRep(ty, this.shared.nextId)
+      this.shared.nextId += rep.variants.length
+      this.shared.structReps.set(ty, rep)
     }
     return rep
   }
@@ -280,7 +326,7 @@ export class Runtime {
   // The type of the function in a closure: it takes the closure and boxed
   // arguments, and returns a boxed result.
   codeType(arity: number): number {
-    this.arities.add(arity)
+    this.shared.arities.add(arity)
     return this.module.funcType([this.closureRef, ...Array.from({length: arity}, () => anyref)], [anyref])
   }
 
@@ -461,6 +507,28 @@ export class Runtime {
     return global
   }
 
+  // The same, for a value that the modules of a session must share. Its name is
+  // that of a global variable of Ark, so is not the same as any of the names
+  // given to a session's variables.
+  private sharedConstant(name: string, type: ValType, init: () => Code): Global {
+    let global = this.constants.get(name)
+    if (global === undefined) {
+      global = this.sessionGlobal(name)
+      if (global === undefined) {
+        global = this.module.addGlobal({type, isMutable: false, init: init()})
+        this.exportedGlobals.set(name, global)
+      }
+      this.constants.set(name, global)
+    }
+    return global
+  }
+
+  // Import a global that was exported by an earlier module of a session.
+  sessionGlobal(name: string): Global | undefined {
+    const found = this.shared.globals?.get(name)
+    return found && this.module.addGlobal({...found, init: [], importFrom: ['session', name]})
+  }
+
   // A string constant is an imported global whose name is the string, or, if
   // that is not valid UTF-16, its JSON.
   stringConstant(s: string): Code {
@@ -546,6 +614,24 @@ export class Runtime {
     ))
   }
 
+  // Let the host interrupt the program now and then.
+  tick(): Code {
+    if (!this.shared.isSession) {
+      return []
+    }
+    const reset = asm`i32.const ${ticksPerPause}`
+    return asm`call ${this.func('tick', {}, [], {}, (a) => {
+      const count = this.module.addGlobal({type: i32, isMutable: true, init: reset})
+      return a`
+        global.get ${count} i32.const 1 i32.sub global.set ${count}
+        global.get ${count} i32.eqz
+        if void
+          ${reset} global.set ${count}
+          ${this.callHost(this.host('pause', [externref], [externref], 'task'), [])} drop
+        end`
+    })}`
+  }
+
   // Call any closure with a list of arguments. Extra arguments are ignored,
   // and missing ones are `void'.
   apply(): Func {
@@ -566,7 +652,7 @@ export class Runtime {
         if anyref local.get $l local.get $i call ${this.listItem()} else ${this.convert('Void', 'Any')} end`)
       return a`
         ${callHost}
-        ${[...this.arities].flatMap((arity) => {
+        ${[...this.shared.arities].flatMap((arity) => {
           const type = this.codeType(arity)
           return a`
             ${code} ref.test ${type}
@@ -623,10 +709,14 @@ export class Runtime {
     let layout = this.layouts.get(ty)
     if (layout === undefined) {
       const rep = this.structRep(ty.enumType ?? ty)
+      let reps = this.shared.members.get(ty)
+      if (reps === undefined) {
+        reps = new Map([...ty.members].map(([name, member]) => [name, this.repOf(member.type)]))
+        this.shared.members.set(ty, reps)
+      }
       const fields: Layout['fields'] = new Map()
       const types: ValType[] = [this.descriptorRef]
-      for (const [name, member] of ty.members) {
-        const memberRep = this.repOf(member.type)
+      for (const [name, memberRep] of reps) {
         const [type] = this.results(memberRep) as (ValType | undefined)[]
         fields.set(name, {index: type === undefined ? undefined : types.length, rep: memberRep})
         if (type !== undefined) {
@@ -680,6 +770,13 @@ export class Runtime {
     return a`local.get $v ref.test ${this.objectType} if void ${cases} end`
   }
 
+  // Code to run if $v is an object. After the code for each layout, it must be
+  // one whose struct was declared by a later line of the session; get the
+  // host to deal with it, by using the newest module.
+  private ifLaterObject(a: Assembler, code: Code): Code {
+    return this.shared.isSession ? a`local.get $v ref.test ${this.objectType} if void ${code} end` : []
+  }
+
   getField(layout: Layout, name: string): Code {
     const {index} = layout.fields.get(name)!
     return index === undefined
@@ -700,6 +797,9 @@ export class Runtime {
         ? a`local.get $v ref.cast ${this.objectType} ${this.getField(layout, name)}
           ${this.convert(layout.fields.get(name)!.rep, 'Any')} return`
         : undefined))}
+      ${this.ifLaterObject(a, a`
+        local.get $v call ${this.host(name, [anyref], [anyref], 'get later')} local.tee $m ref.is_null i32.eqz
+        if void local.get $m return end`)}
       ${this.ifHostObject(a, a`local.get $v call ${this.host(name, [anyref], [anyref], 'get')} return`)}
       ${this.invalidProperty(a)}
       unreachable`)
@@ -711,6 +811,9 @@ export class Runtime {
         const field = layout.fields.get(name)
         return field === undefined ? undefined : a`${this.setField(layout, name, a`local.get $v`, a`local.get $x ${this.convert('Any', field.rep)}`)} return`
       })}
+      ${this.ifLaterObject(a, a`
+        local.get $v local.get $x call ${this.host(name, [anyref, anyref], [i32], 'set later')}
+        if void return end`)}
       ${this.ifHostObject(a, a`local.get $v local.get $x call ${this.host(name, [anyref, anyref], [], 'set')} return`)}
       ${this.invalidProperty(a)}`)
   }
@@ -732,16 +835,16 @@ export class Runtime {
   // Descriptors.
 
   methodIndex(name: string): number {
-    return indexOf(this.methodIndices, name)
+    return indexOf(this.shared.methodIndices, name)
   }
 
   // Replace the descriptor on the stack by a member of it, or null.
   getMember(name: string): Code {
-    return asm`struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.memberIndices, name)} array.get ${this.membersType}`
+    return asm`struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.shared.memberIndices, name)} array.get ${this.membersType}`
   }
 
   setMember(descriptor: Code, name: string, value: Code): Code {
-    return asm`${descriptor} struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.memberIndices, name)}
+    return asm`${descriptor} struct.get ${this.descriptorType} 2 i32.const ${indexOf(this.shared.memberIndices, name)}
       ${value} array.set ${this.membersType}`
   }
 
@@ -768,11 +871,11 @@ export class Runtime {
   builtinDescriptor(ty: ArkType): Code {
     const {name} = builtinDescriptors.get(ty)!
     if (!(ty instanceof ArkEnumType)) {
-      return asm`global.get ${this.constant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0))}`
+      return asm`global.get ${this.sharedConstant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0))}`
     }
-    const isNew = !this.constants.has(`$${name}`)
-    const methods = this.constant(`methods of ${name}`, refNull(this.methodsType), () => this.newMethods())
-    const descriptor = asm`global.get ${this.constant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0, asm`global.get ${methods}`))}`
+    const isNew = !this.constants.has(`$${name}`) && !this.shared.globals?.has(`$${name}`)
+    const methods = this.sharedConstant(`methods of ${name}`, refNull(this.methodsType), () => this.newMethods())
+    const descriptor = asm`global.get ${this.sharedConstant(`$${name}`, this.descriptorRef, () => this.newDescriptor(0, asm`global.get ${methods}`))}`
     if (isNew) {
       for (const [variantName, variant] of ty.variants) {
         this.init.push(...this.setMember(descriptor, variantName, this.builtinVariant(variant)))
@@ -787,7 +890,7 @@ export class Runtime {
     // Making the enum's descriptor makes its unit variants.
     this.builtinDescriptor(variant.enumType!)
     return variant.members.size === 0
-      ? asm`global.get ${this.constant(variant.name, this.objectRef, () => (
+      ? asm`global.get ${this.sharedConstant(variant.name, this.objectRef, () => (
         this.newObject(variant, this.builtinVariantDescriptor(variant))
       ))}`
       : this.builtinVariantDescriptor(variant)
@@ -798,7 +901,7 @@ export class Runtime {
     this.builtinDescriptor(enumType)
     const {id} = this.layout(variant)
     const methods = this.constants.get(`methods of ${enumType.name}`)!
-    return asm`global.get ${this.constant(`$${variant.name}`, this.descriptorRef, () => this.newDescriptor(id, asm`global.get ${methods}`))}`
+    return asm`global.get ${this.sharedConstant(`$${variant.name}`, this.descriptorRef, () => this.newDescriptor(id, asm`global.get ${methods}`))}`
   }
 
   newObject(ty: ArkStructType, descriptor: Code, members: Code = []): Code {
@@ -838,7 +941,7 @@ export class Runtime {
       if void ${this.builtinDescriptor(ArkStringTraitType)} return end
       local.get $v extern.convert_any call ${this.isMap()}
       if void ${this.builtinDescriptor(ArkMapTraitType)} return end
-      ${this.constants.has('$Dir')
+      ${this.constants.has('$Dir') || this.shared.isSession
         ? a`local.get $v call ${this.host('isDir', [anyref], [i32])}
           if void ${this.builtinDescriptor(ArkDirTraitType)} return end`
         : []}
@@ -1547,8 +1650,6 @@ export class Runtime {
       this.func('length', v, [i32], {}, (a) => a`
         local.get $v ref.test ${this.bytesType}
         if void local.get $v ref.cast ${this.bytesType} array.len return end
-        local.get $v ref.test ${this.descriptorType}
-        if void global.get ${this.memberCount} return end
         local.get $v ${list} ${this.listLength()}`),
       // Get an item of a List, a byte, or a member of an object or descriptor. A
       // descriptor may not have all the members, in which case get null.
@@ -1569,6 +1670,14 @@ export class Runtime {
           local.get $i array.get ${this.membersType} return
         end
         local.get $v ${list} local.get $i call ${this.listItem()}`),
+      ...this.shared.isSession
+        ? [this.lateFunc('setItem', {...v, i: i32, x: anyref}, [], {}, (a) => a`
+          ${this.forEachLayout(a, (layout) => [...layout.fields].flatMap(([name, {rep}], i) => a`
+            local.get $i i32.const ${i} i32.eq
+            if void
+              ${this.setField(layout, name, a`local.get $v`, a`local.get $x ${this.convert('Any', rep)}`)} return
+            end`))}`)]
+        : [],
     ]
   }
 
@@ -1611,6 +1720,12 @@ export class Runtime {
       this.builtinVariants().forEach((variant) => this.builtinVariant(variant))
       this.init.unshift(...asm`call ${this.host('current', [], [externref], 'task')} global.set ${this.currentTask}`)
     }
+    if (this.shared.isSession) {
+      // Know all the structs of earlier lines.
+      for (const ty of this.shared.members.keys()) {
+        this.layout(ty)
+      }
+    }
     this.addDynamicMethods()
     const exported = [
       ...this.isInspected ? this.inspectors() : [],
@@ -1619,14 +1734,24 @@ export class Runtime {
     while (this.unfinished.length > 0) {
       this.unfinished.shift()!()
     }
-    this.methodCount.init.push(...asm`i32.const ${this.methodIndices.size}`)
-    this.memberCount.init.push(...asm`i32.const ${this.memberIndices.size}`)
+    const {isSession, methodIndices, memberIndices} = this.shared
+    if (isSession && Math.max(methodIndices.size, memberIndices.size) > maxSharedNames) {
+      // Forget the program's names.
+      for (const [indices, count] of [[methodIndices, this.methodCountBefore], [memberIndices, this.memberCountBefore]] as const) {
+        for (const name of [...indices.keys()].slice(count)) {
+          indices.delete(name)
+        }
+      }
+      throw new ArkCompilerError('Too many different names of members and methods for one session')
+    }
+    this.methodCount.init.push(...asm`i32.const ${isSession ? maxSharedNames : methodIndices.size}`)
+    this.memberCount.init.push(...asm`i32.const ${isSession ? maxSharedNames : memberIndices.size}`)
     const builtins = new Set<ArkType | undefined>(builtinDescriptors.keys())
     const structs = [...this.layouts].map(([ty, {id, name, fields}]) => ({
       id, name, members: [...fields.keys()], isBuiltin: builtins.has(ty.enumType),
     }))
     return {
-      exported, structs, memberNames: [...this.memberIndices.keys()], run: this.usesHost ? exported.at(-1) : undefined,
+      exported, structs, memberNames: [...memberIndices.keys()], run: this.usesHost ? exported.at(-1) : undefined,
     }
   }
 }

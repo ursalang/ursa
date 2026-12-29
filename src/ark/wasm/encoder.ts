@@ -38,11 +38,11 @@ function float64(x: number): Bytes {
   return Array.from({length: 8}, (_, i) => view.getUint8(i))
 }
 
-function sized(bytes: Bytes): Bytes {
+export function sized(bytes: Bytes): Bytes {
   return [...unsigned(bytes.length), ...bytes]
 }
 
-function name(s: string): Bytes {
+export function name(s: string): Bytes {
   return sized([...new TextEncoder().encode(s)])
 }
 
@@ -272,8 +272,10 @@ export class ModuleBuilder {
     return global
   }
 
-  // Write the module, which exports the given functions under their names.
-  build(exported: Func[]): {bytes: Uint8Array<ArrayBuffer>, functions: Func[], positions: SourcePositions} {
+  // Write the module, which exports the given functions under their names, and
+  // the given globals. `prefix' is added to the names of functions that engines
+  // show.
+  build(exported: Func[], exportedGlobals = new Map<string, Global>(), prefix = ''): {bytes: Uint8Array<ArrayBuffer>, functions: Func[], positions: SourcePositions} {
     const imports = this.functions.filter((f) => f.importFrom !== undefined)
     const defined = this.functions.filter((f) => f.importFrom === undefined)
     const functions = [...imports, ...defined]
@@ -325,11 +327,14 @@ export class ModuleBuilder {
       ...section(1, this.types),
       ...section(2, [
         ...imports.map((f) => [...importName(f), 0, ...unsigned(f.type)]),
-        ...importedGlobals.map((g) => [...importName(g), 3, ...g.type, 0]),
+        ...importedGlobals.map((g) => [...importName(g), 3, ...g.type, g.isMutable ? 1 : 0]),
       ]),
       ...section(3, defined.map((f) => unsigned(f.type))),
       ...section(6, globals),
-      ...section(7, exported.map((f) => [...name(f.name), 0, ...unsigned(indices.get(f)!)])),
+      ...section(7, [
+        ...exported.map((f) => [...name(f.name), 0, ...unsigned(indices.get(f)!)]),
+        ...[...exportedGlobals].map(([globalName, g]) => [...name(globalName), 3, ...unsigned(globalIndices.get(g)!)]),
+      ]),
       // Functions used by `ref.func' must be declared.
       ...referenced.size === 0
         ? []
@@ -338,7 +343,7 @@ export class ModuleBuilder {
     const code = section(10, bodies.map(({bytes}) => bytes))
     const names = [
       ...name('name'),
-      1, ...sized(vector(functions.map((f, i) => [...unsigned(i), ...name(f.name)]))),
+      1, ...sized(vector(functions.map((f, i) => [...unsigned(i), ...name(`${prefix}${f.name}`)]))),
     ]
     const positions: SourcePositions = new Map()
     let offset = start.length + code.length

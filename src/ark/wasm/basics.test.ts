@@ -5,6 +5,7 @@
 import fs from 'fs'
 
 import test from 'ava'
+import {execa} from 'execa'
 import tmp from 'tmp'
 
 import {
@@ -13,10 +14,12 @@ import {
 import {ArkNativeError} from '../error.js'
 import {expToInst} from '../flatten.js'
 import {ArkState} from '../interpreter.js'
+import programVersion from '../../version.js'
 import {compile} from '../../ursa/compiler.js'
 import {run, testWasmtime} from '../../testutil.js'
 import {arkToWasm} from './compiler.js'
 import {signed, unsigned} from './encoder.js'
+import {programFromFile} from './file.js'
 import {runWasm} from './run.js'
 
 const compileToWasm = (source: string, relaxed = false) => (
@@ -482,17 +485,37 @@ test('Too few arguments', async (t) => {
   t.regex(message, /^Line 1, col 27:[\s\S]*\nValue has the wrong type\n/)
 })
 
-test('WASM target: command line', async (t) => {
+test('Compiled programs in files', async (t) => {
   const tempFile = tmp.fileSync()
   t.teardown(() => tempFile.removeCallback())
-  const source = 'test/sum-ints-from-1-to-10.ursa'
-  await run(['--target=wasm', 'compile', `--output=${tempFile.name}`, source], {})
-  t.true(WebAssembly.validate(fs.readFileSync(tempFile.name)))
-  for (const [args, what] of [
-    [['run', '--interactive', source], 'interactive mode'],
-    [['compile', '--executable', source], 'executables'],
-  ] as const) {
-    const {stderr} = await run(['--target=wasm', ...args], {reject: false})
-    t.is(stderr, `run.js: Error: The WASM target does not support ${what} yet`)
-  }
+  const {name} = tempFile
+  await run(['--relaxed', 'compile', `--output=${name}`, 'test/runtime-error-traceback.ursa'], {})
+  const expected = fs.readFileSync('test/runtime-error-traceback.stderr', {encoding: 'utf-8'})
+  const {stderr} = await run([name], {reject: false})
+  t.is(stderr, `run.js: ${expected}`)
+  const {stderr: interactiveError} = await run(['run', '-i', name], {reject: false})
+  t.is(interactiveError, 'run.js: Error: A compiled program cannot be followed by interactive mode')
+
+  // What an executable does.
+  const file = fs.readFileSync(name)
+  const {stderr: executableError} = await execa('node', ['--input-type=module', '--eval', `
+    import {runExecutable} from './lib/ark/wasm/node.js'
+    await runExecutable('${file.toString('base64')}')
+  `, 'name'], {reject: false})
+  t.is(executableError, `name: ${expected}`)
+
+  // A file from another version, and one that is not from Ursa.
+  const version = Buffer.from(`"version":"${programVersion}"`)
+  file[file.indexOf(version) + version.length - 2] = 'x'.codePointAt(0)!
+  t.throws(() => programFromFile(file), {message: /was compiled by version .*x of Ursa, but this is version/})
+  t.throws(() => programFromFile(Uint8Array.from(file.subarray(0, 8))), {message: 'This WebAssembly file was not made by Ursa'})
+})
+
+test('The result and arguments of a compiled program', async (t) => {
+  const tempFile = tmp.fileSync()
+  t.teardown(() => tempFile.removeCallback())
+  const {stdout: file} = await run(['compile', '--output=-', '-'], {input: 'argv.get(1)', encoding: 'buffer'})
+  fs.writeFileSync(tempFile.name, file as Uint8Array)
+  const {stdout} = await run(['run', '--output=-', tempFile.name, 'foo'], {})
+  t.is(stdout, '["str","foo"]')
 })
