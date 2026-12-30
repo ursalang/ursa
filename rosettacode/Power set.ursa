@@ -1,0 +1,22 @@
+let powerSet = fn<T>(set: List<T>): List<List<T>> {
+    let subsets: List<List<T>> = [[]]
+    for item in set.iter() {
+        // Add a copy of every subset so far, with the item in it.
+        for subset in subsets.slice().iter() { subsets.push(subset.slice().push(item)) }
+    }
+    subsets
+}
+
+let show = fn<T>(set: List<T>, showItem: fn(item: T): Str): Str {
+    let items: List<Str> = []
+    for item in set.iter() { items.push(showItem(item)) }
+    "{" + items.join(", ") + "}"
+}
+
+let showNumbers = fn(set: List<Num>): Str { show(set, fn(n: Num): Str { n.toString() }) }
+
+print(show(powerSet([1, 2, 3, 4]), showNumbers))
+
+let empty: List<Num> = []
+print(show(powerSet(empty), showNumbers))
+print(show(powerSet([empty]), fn(set: List<List<Num>>): Str { show(set, showNumbers) }))

@@ -1,0 +1,13 @@
+let isPangram = fn(s: Str): Bool {
+    // Each bit stands for a letter.
+    var seen = 0
+    for b in s.toBytes().iter() {
+        if b >= 65 and b <= 90 { seen := seen | (1 << b - 65) }
+        if b >= 97 and b <= 122 { seen := seen | (1 << b - 97) }
+    }
+    seen == (1 << 26) - 1
+}
+
+for s in ["The quick brown fox jumps over the lazy dog", "The quick brown fox jumped over the lazy dog"].iter() {
+    print(s + ": " + (if isPangram(s) { "a pangram" } else { "not a pangram" }))
+}

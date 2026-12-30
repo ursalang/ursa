@@ -1,0 +1,32 @@
+let digitSum = fn(n: Num): Num {
+    var sum = 0
+    var rest = n
+    loop {
+        if rest == 0 { return sum }
+        sum := sum + rest % 10
+        rest := (rest - rest % 10) / 10
+    }
+    sum
+}
+
+// Generate the Harshad numbers after the given number.
+let harshads = gen(after: Num): Num {
+    var n = after + 1
+    loop {
+        if n % digitSum(n) == 0 { yield n }
+        n := n + 1
+    }
+}
+
+var count = 0
+for n in harshads(0) {
+    write(n.toString() + " ")
+    count := count + 1
+    if count == 20 { break }
+}
+print("")
+
+for n in harshads(1000) {
+    print(n)
+    break
+}

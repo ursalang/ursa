@@ -1,0 +1,25 @@
+let contains = fn(l: List<Str>, item: Str): Bool {
+    for x in l.iter() { if x == item { return true } }
+    false
+}
+
+// The items of a that are not in b, without duplicates.
+let difference = fn(a: List<Str>, b: List<Str>): List<Str> {
+    let out: List<Str> = []
+    for x in a.iter() {
+        if not contains(b, x) and not contains(out, x) { out.push(x) }
+    }
+    out
+}
+
+let symmetricDifference = fn(a: List<Str>, b: List<Str>): List<Str> {
+    let out = difference(a, b)
+    for x in difference(b, a).iter() { out.push(x) }
+    out
+}
+
+let a = ["John", "Serena", "Bob", "Mary", "Serena"]
+let b = ["Jim", "Mary", "John", "Jim", "Bob"]
+print("A \\ B: " + difference(a, b).join(", "))
+print("B \\ A: " + difference(b, a).join(", "))
+print("Symmetric difference: " + symmetricDifference(a, b).join(", "))

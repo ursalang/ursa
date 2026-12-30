@@ -1,0 +1,13 @@
+let isValid = fn(number: Str): Bool {
+    let digits = number.toBytes()
+    var sum = 0
+    for i in range(digits.len()) {
+        let digit = digits.get(digits.len() - 1 - i) - 48
+        sum := sum + (if i % 2 == 0 { digit } else if digit < 5 { digit * 2 } else { digit * 2 - 9 })
+    }
+    sum % 10 == 0
+}
+
+for number in ["49927398716", "49927398717", "1234567812345678", "1234567812345670"].iter() {
+    print(number + ": " + (if isValid(number) { "valid" } else { "not valid" }))
+}

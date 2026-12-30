@@ -1,0 +1,11 @@
+let size = 12
+
+write("  x|")
+for i in range(size) { write((i + 1).toString().padStart(4)) }
+print("")
+print("---+" + "".padEnd(size * 4, "-"))
+for i in range(size) {
+    write((i + 1).toString().padStart(3) + "|")
+    for j in range(size) { write((if j < i { "" } else { ((i + 1) * (j + 1)).toString() }).padStart(4)) }
+    print("")
+}

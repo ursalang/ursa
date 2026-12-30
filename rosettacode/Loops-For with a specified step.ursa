@@ -1,0 +1,12 @@
+// A generator that counts from one number to another by the given step.
+let steps = gen(from: Num, to: Num, step: Num): Num {
+    var i = from
+    loop {
+        if i > to { return }
+        yield i
+        i := i + step
+    }
+}
+
+for i in steps(2, 8, 2) { write(i.toString() + ", ") }
+print("who do we appreciate?")

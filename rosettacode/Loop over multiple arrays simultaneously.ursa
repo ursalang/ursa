@@ -1,0 +1,7 @@
+let a = ["a", "b", "c"]
+let b = ["A", "B", "C"]
+let c = [1, 2, 3]
+
+// If b or c were shorter than a, this would end with an error, "index out of
+// range". If they were longer, the rest of their items would be ignored.
+for i in range(a.len()) { print(a.get(i) + b.get(i) + c.get(i).toString()) }

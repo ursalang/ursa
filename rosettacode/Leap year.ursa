@@ -1,0 +1,5 @@
+let isLeapYear = fn(year: Num): Bool { year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) }
+
+for year in [1900, 1999, 2000, 2024, 2100].iter() {
+    print(year.toString() + (if isLeapYear(year) { " is a leap year" } else { " is not a leap year" }))
+}

@@ -1,0 +1,15 @@
+// The day of the week of a date in the Gregorian calendar, where 0 is Sunday.
+let dayOfWeek = fn(year: Num, month: Num, day: Num): Num {
+    let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let quotient = fn(a: Num, b: Num): Num { (a - a % b) / b }
+    // Count January and February as part of the year before.
+    let y = if month < 3 { year - 1 } else { year }
+    (y + quotient(y, 4) - quotient(y, 100) + quotient(y, 400) + offsets.get(month - 1) + day) % 7
+}
+
+let years: List<Num> = []
+for i in range(2121 - 2008 + 1) {
+    let year = 2008 + i
+    if dayOfWeek(year, 12, 25) == 0 { years.push(year) }
+}
+print(years.join(" "))

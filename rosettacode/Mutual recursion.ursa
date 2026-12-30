@@ -1,0 +1,9 @@
+let female = fn(n: Num): Num { if n == 0 { 1 } else { n - male(female(n - 1)) } }
+and let male = fn(n: Num): Num { if n == 0 { 0 } else { n - female(male(n - 1)) } }
+
+write("F:")
+for n in range(20) { write(" " + female(n).toString()) }
+print("")
+write("M:")
+for n in range(20) { write(" " + male(n).toString()) }
+print("")

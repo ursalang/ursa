@@ -1,0 +1,22 @@
+// Whether a character is a mark that is combined with the one before it.
+let isCombining = fn(c: Str): Bool {
+    (c >= "\u0300" and c <= "\u036f") or (c >= "\u20d0" and c <= "\u20ff")
+}
+
+let reverse = fn(s: Str): Str {
+    var out = ""
+    // A character, with the marks that are combined with it.
+    var group = ""
+    for c in s.iter() {
+        if isCombining(c) {
+            group := group + c
+        } else {
+            out := group + out
+            group := c
+        }
+    }
+    group + out
+}
+
+print(reverse("asdf"))
+print(reverse("as\u20dddf\u0305"))

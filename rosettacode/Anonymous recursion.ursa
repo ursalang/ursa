@@ -1,0 +1,18 @@
+// Call an anonymous function with a function that calls it again.
+let recurse = fn(f: fn(again: fn(n: Num): Num, n: Num): Num, n: Num): Num {
+    f(fn(m: Num): Num { recurse(f, m) }, n)
+}
+
+let fib = fn(n: Num): Option<Num> {
+    if n < 0 { return None }
+    Some {
+        value = recurse(fn(again: fn(n: Num): Num, n: Num): Num { if n < 2 { n } else { again(n - 1) + again(n - 2) } }, n)
+    }
+}
+
+for n in [-1, 0, 1, 10, 20].iter() {
+    match fib(n) {
+        Some { value } => print("fib(" + n.toString() + ") = " + value.toString())
+        None => print("fib(" + n.toString() + ") is not defined")
+    }
+}

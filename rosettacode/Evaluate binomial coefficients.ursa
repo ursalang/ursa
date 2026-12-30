@@ -1,0 +1,8 @@
+let binomial = fn(n: Num, k: Num): Num {
+    var out = 1
+    for i in range(k) { out := out * (n - i) / (i + 1) }
+    out
+}
+
+print(binomial(5, 3))
+print(binomial(49, 6))

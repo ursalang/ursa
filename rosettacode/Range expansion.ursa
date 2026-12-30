@@ -1,0 +1,28 @@
+let parse = fn(s: Str): Num {
+    var n = 0
+    for b in s.toBytes().iter() { n := n * 10 + b - 48 }
+    n
+}
+
+let expand = fn(s: Str): List<Num> {
+    let out: List<Num> = []
+    for item in s.split(",").iter() {
+        // An empty string means that the next number is negative.
+        let ends: List<Num> = []
+        var sign = 1
+        for part in item.split("-").iter() {
+            if part == "" {
+                sign := -1
+            } else {
+                ends.push(sign * parse(part))
+                sign := 1
+            }
+        }
+        let first = ends.get(0)
+        let last = ends.get(ends.len() - 1)
+        for i in range(last - first + 1) { out.push(first + i) }
+    }
+    out
+}
+
+print(expand("-6,-3--1,3-5,7-11,14,15,17-20").join(", "))

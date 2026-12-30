@@ -1,0 +1,20 @@
+// The members so far. The first is not used, so that members count from 1.
+let q = [0, 1, 1]
+let hofstadter = fn(n: Num): Num {
+    loop {
+        let next = q.len()
+        if next > n { break }
+        q.push(q.get(next - q.get(next - 1)) + q.get(next - q.get(next - 2)))
+    }
+    q.get(n)
+}
+
+for i in range(10) { write(hofstadter(i + 1).toString() + " ") }
+print("")
+print(hofstadter(1000))
+
+var decreases = 0
+for i in range(100000 - 1) {
+    if hofstadter(i + 2) < hofstadter(i + 1) { decreases := decreases + 1 }
+}
+print(decreases)

@@ -1,0 +1,17 @@
+let floyd = fn(rows: Num): Void {
+    // The first number in the last row, whose numbers are the widest.
+    let last = rows * (rows - 1) / 2 + 1
+    var n = 1
+    for row in range(rows) {
+        for col in range(row + 1) {
+            if col > 0 { write(" ") }
+            write(n.toString().padStart((last + col).toString().len()))
+            n := n + 1
+        }
+        print("")
+    }
+}
+
+floyd(5)
+print("")
+floyd(14)

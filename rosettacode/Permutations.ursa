@@ -1,0 +1,17 @@
+let permutations = gen(items: List<Num>): List<Num> {
+    if items.len() == 0 {
+        yield []
+        return
+    }
+    for i in range(items.len()) {
+        let rest = items.slice(0, i)
+        for x in items.slice(i + 1).iter() { rest.push(x) }
+        for p in permutations(rest) {
+            let next = [items.get(i)]
+            for x in p.iter() { next.push(x) }
+            yield next
+        }
+    }
+}
+
+for p in permutations([1, 2, 3]) { print(p.join(" ")) }

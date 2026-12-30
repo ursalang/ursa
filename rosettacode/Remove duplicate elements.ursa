@@ -1,0 +1,13 @@
+let unique = fn(l: List<Num>): List<Num> {
+    let seen: Map<Num, Bool> = {}
+    let out: List<Num> = []
+    for x in l.iter() {
+        if not seen.has(x) {
+            seen.set(x, true)
+            out.push(x)
+        }
+    }
+    out
+}
+
+print(unique([3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5]).join(" "))

@@ -1,0 +1,15 @@
+// By recursion on n.
+let catalan = fn(n: Num): Num { if n == 0 { 1 } else { 2 * (2 * n - 1) * catalan(n - 1) / (n + 1) } }
+
+// By summing products of earlier members, which are kept in a list.
+let known = [1]
+let catalanSum = fn(n: Num): Num {
+    if n >= known.len() {
+        var sum = 0
+        for i in range(n) { sum := sum + catalanSum(i) * catalanSum(n - 1 - i) }
+        known.push(sum)
+    }
+    known.get(n)
+}
+
+for n in range(15) { print(catalan(n).toString().padStart(8) + catalanSum(n).toString().padStart(8)) }

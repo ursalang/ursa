@@ -1,0 +1,9 @@
+let horner = fn(coefficients: List<Num>, x: Num): Num {
+    var total = 0
+    for i in range(coefficients.len()) {
+        total := total * x + coefficients.get(coefficients.len() - 1 - i)
+    }
+    total
+}
+
+print(horner([-19, 7, -4, 6], 3))

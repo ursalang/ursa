@@ -1,0 +1,13 @@
+// Add m numbers, from the given one up to n - 1, to a combination.
+let combinations = gen(m: Num, n: Num, from: Num, sofar: List<Num>): List<Num> {
+    if m == 0 {
+        yield sofar
+        return
+    }
+    for i in range(n - m - from + 1) {
+        let next = from + i
+        for c in combinations(m - 1, n, next + 1, sofar.slice().push(next)) { yield c }
+    }
+}
+
+for c in combinations(3, 5, 0, []) { print(c.join(" ")) }

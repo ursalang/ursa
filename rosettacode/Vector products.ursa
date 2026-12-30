@@ -1,0 +1,29 @@
+struct Vector {
+    x: Num
+    y: Num
+    z: Num
+}
+
+impl Vector {
+    dot: fn(self, v: Vector): Num { self.x * v.x + self.y * v.y + self.z * v.z }
+    cross: fn(self, v: Vector): Vector {
+        Vector {
+            x = self.y * v.z - self.z * v.y
+            y = self.z * v.x - self.x * v.z
+            z = self.x * v.y - self.y * v.x
+        }
+    }
+    show: fn(self): Str { "(" + [self.x, self.y, self.z].join(", ") + ")" }
+}
+
+let scalarTriple = fn(a: Vector, b: Vector, c: Vector): Num { a.dot(b.cross(c)) }
+let vectorTriple = fn(a: Vector, b: Vector, c: Vector): Vector { a.cross(b.cross(c)) }
+
+let a = Vector { x = 3; y = 4; z = 5 }
+let b = Vector { x = 4; y = 3; z = 5 }
+let c = Vector { x = -5; y = -12; z = -13 }
+
+print("a . b = " + a.dot(b).toString())
+print("a x b = " + a.cross(b).show())
+print("a . (b x c) = " + scalarTriple(a, b, c).toString())
+print("a x (b x c) = " + vectorTriple(a, b, c).show())

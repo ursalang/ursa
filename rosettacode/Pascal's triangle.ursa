@@ -1,0 +1,14 @@
+// Print the first n rows. For n less than 1, nothing is printed.
+let pascal = fn(n: Num): Void {
+    var row = [1]
+    for i in range(n) {
+        write("".padStart((n - 1 - i) * 2))
+        for x in row.iter() { write(x.toString().padStart(4)) }
+        print("")
+        let next = [1]
+        for j in range(i) { next.push(row.get(j) + row.get(j + 1)) }
+        row := next.push(1)
+    }
+}
+
+pascal(8)

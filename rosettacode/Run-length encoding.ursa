@@ -1,0 +1,34 @@
+let encode = fn(s: Str): Str {
+    var out = ""
+    var count = 0
+    for i in range(s.len()) {
+        count := count + 1
+        if i == s.len() - 1 or s.get(i + 1) != s.get(i) {
+            out := out + count.toString() + s.get(i)
+            count := 0
+        }
+    }
+    out
+}
+
+let decode = fn(s: Str): Str {
+    var out = ""
+    var count = 0
+    let codes = s.toBytes()
+    for i in range(s.len()) {
+        let code = codes.get(i)
+        if code >= 48 and code <= 57 {
+            count := count * 10 + code - 48
+        } else {
+            out := out + "".padEnd(count, s.get(i))
+            count := 0
+        }
+    }
+    out
+}
+
+let text = "WWWWWWWWWWWWBWWWWWWWWWWWWBBBWWWWWWWWWWWWWWWWWWWWWWWWBWWWWWWWWWWWWWW"
+let encoded = encode(text)
+print(encoded)
+print(decode(encoded))
+print(decode(encoded) == text)

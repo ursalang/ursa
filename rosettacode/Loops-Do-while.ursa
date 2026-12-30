@@ -1,0 +1,6 @@
+var value = 0
+loop {
+    value := value + 1
+    print(value)
+    if value % 6 == 0 { break }
+}

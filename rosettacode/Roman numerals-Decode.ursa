@@ -1,0 +1,15 @@
+let values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+let decode = fn(roman: Str): Num {
+    var total = 0
+    var previous = 0
+    for c in roman.iter() {
+        let value = values.get(c).unwrapOr(0)
+        // A numeral before a larger one is subtracted, but has just been added.
+        total := total + value - (if previous < value { 2 * previous } else { 0 })
+        previous := value
+    }
+    total
+}
+
+for roman in ["MCMXC", "MMVIII", "MDCLXVI"].iter() { print(roman + " = " + decode(roman).toString()) }

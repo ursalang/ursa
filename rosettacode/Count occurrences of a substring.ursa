@@ -1,0 +1,6 @@
+// Splitting a string at each occurrence gives one more part than there are
+// occurrences.
+let count = fn(s: Str, substring: Str): Num { s.split(substring).len() - 1 }
+
+print(count("the three truths", "th"))
+print(count("ababababab", "abab"))

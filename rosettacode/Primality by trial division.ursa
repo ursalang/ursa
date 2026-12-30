@@ -1,0 +1,16 @@
+let isPrime = fn(n: Num): Bool {
+    if n < 2 { return false }
+    if n % 2 == 0 { return n == 2 }
+    var i = 3
+    loop {
+        if i * i > n { return true }
+        if n % i == 0 { return false }
+        i := i + 2
+    }
+    true
+}
+
+for n in range(100) {
+    if isPrime(n) { write(n.toString() + " ") }
+}
+print("")

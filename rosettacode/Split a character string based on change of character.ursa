@@ -1,0 +1,17 @@
+let splitOnChange = fn(s: Str): List<Str> {
+    let out: List<Str> = []
+    var run = ""
+    var previous = ""
+    for c in s.iter() {
+        if run != "" and c != previous {
+            out.push(run)
+            run := ""
+        }
+        run := run + c
+        previous := c
+    }
+    if run != "" { out.push(run) }
+    out
+}
+
+print(splitOnChange("gHHH5YY++///\\").join(", "))

@@ -1,0 +1,11 @@
+let dot = fn(a: List<Num>, b: List<Num>): Option<Num> {
+    if a.len() != b.len() { return None }
+    var sum = 0
+    for i in range(a.len()) { sum := sum + a.get(i) * b.get(i) }
+    Some { value = sum }
+}
+
+match dot([1, 3, -5], [4, -2, -1]) {
+    Some { value } => print(value)
+    None => print("The vectors have different lengths")
+}

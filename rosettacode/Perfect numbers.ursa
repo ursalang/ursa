@@ -1,0 +1,14 @@
+let isPerfect = fn(n: Num): Bool {
+    var sum = 1
+    var i = 2
+    loop {
+        if i * i > n { break }
+        if n % i == 0 { sum := sum + i + (if i * i == n { 0 } else { n / i }) }
+        i := i + 1
+    }
+    n > 1 and sum == n
+}
+
+for n in range(10000) {
+    if isPerfect(n) { print(n) }
+}

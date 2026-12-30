@@ -1,0 +1,5 @@
+let binary = fn(n: Num): Str {
+    if n < 2 { n.toString() } else { binary((n - n % 2) / 2) + (n % 2).toString() }
+}
+
+for n in [5, 50, 9000].iter() { print(binary(n)) }

@@ -1,0 +1,8 @@
+// The number is a string of digits, so that it can be in any base up to 36.
+let digitSum = fn(number: Str): Num {
+    var sum = 0
+    for b in number.toBytes().iter() { sum := sum + (if b < 58 { b - 48 } else { b - 87 }) }
+    sum
+}
+
+for number in ["1", "1234", "fe", "f0e"].iter() { print(number + ": " + digitSum(number).toString()) }

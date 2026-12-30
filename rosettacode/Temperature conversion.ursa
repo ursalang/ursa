@@ -1,0 +1,8 @@
+let convert = fn(kelvin: Num): Void {
+    print("K " + kelvin.toFixed(2))
+    print("C " + (kelvin - 273.15).toFixed(2))
+    print("F " + (kelvin * 1.8 - 459.67).toFixed(2))
+    print("R " + (kelvin * 1.8).toFixed(2))
+}
+
+convert(21)

@@ -1,0 +1,21 @@
+let limit = 20000
+
+// Find the sum of the proper divisors of every number up to the limit.
+let sums: List<Num> = []
+for i in range(limit) { sums.push(0) }
+for i in range(limit / 2 - 1) {
+    let divisor = i + 1
+    var n = divisor * 2
+    loop {
+        if n >= limit { break }
+        sums.set(n, sums.get(n) + divisor)
+        n := n + divisor
+    }
+}
+
+for a in range(limit) {
+    let b = sums.get(a)
+    if b > a and b < limit {
+        if sums.get(b) == a { print(a.toString() + " and " + b.toString()) }
+    }
+}

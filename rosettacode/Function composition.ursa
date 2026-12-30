@@ -1,0 +1,9 @@
+let compose = fn<A, B, C>(f: fn(x: B): C, g: fn(x: A): B): fn(x: A): C {
+    fn(x: A): C { f(g(x)) }
+}
+
+let double = fn(x: Num): Num { x * 2 }
+let show = fn(x: Num): Str { "The answer is " + x.toString() }
+
+let showDouble = compose(show, double)
+print(showDouble(21))

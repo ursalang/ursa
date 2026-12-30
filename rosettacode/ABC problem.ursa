@@ -1,0 +1,34 @@
+let blocks = ["BO", "XK", "DQ", "CP", "NA", "GT", "RE", "TG", "QD", "FS", "JW", "HU", "VI", "AN", "OB", "ER", "FS", "LY", "PC", "ZM"]
+
+// Convert the letters a to z to upper case.
+let upper = fn(s: Str): Str {
+    let out: List<Num> = []
+    for b in s.toBytes().iter() { out.push(if b >= 97 and b <= 122 { b - 32 } else { b }) }
+    bytes(out).toStr().unwrapOr("")
+}
+
+// Whether the letters of a word from the given one onwards can be made with
+// the blocks that aren't yet used.
+let canSpell = fn(word: Str, from: Num, used: List<Bool>): Bool {
+    if from == word.len() { return true }
+    let letter = word.get(from)
+    for i in range(blocks.len()) {
+        let block = blocks.get(i)
+        if not used.get(i) and (block.get(0) == letter or block.get(1) == letter) {
+            used.set(i, true)
+            if canSpell(word, from + 1, used) { return true }
+            used.set(i, false)
+        }
+    }
+    false
+}
+
+let canMakeWord = fn(word: Str): Bool {
+    let used: List<Bool> = []
+    for i in range(blocks.len()) { used.push(false) }
+    canSpell(upper(word), 0, used)
+}
+
+for word in ["A", "BARK", "BOOK", "treat", "COMMON", "SQUAD", "CONFUSE"].iter() {
+    print(word + ": " + (if canMakeWord(word) { "True" } else { "False" }))
+}

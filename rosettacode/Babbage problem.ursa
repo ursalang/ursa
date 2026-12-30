@@ -1,0 +1,21 @@
+// We look for the smallest positive whole number whose square ends in the
+// digits 269696.
+//
+// The last six digits of a number are what is left when it is divided by a
+// million. The sign % gives what is left after a division.
+
+// Begin with the number 1.
+var number = 1
+
+loop {
+    // If the square of the number ends in 269696, stop looking.
+    if number * number % 1000000 == 269696 { break }
+
+    // Otherwise, go on to the next number.
+    number := number + 1
+}
+
+// Every smaller number has been tried, so this is the smallest.
+print("The smallest number whose square ends in 269696 is " + number.toString())
+print("Its square is " + (number * number).toString())
+if number == 99736 { print("Mr Babbage was right") } else { print("It is smaller than Mr Babbage's guess, 99736") }

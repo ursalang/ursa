@@ -1,0 +1,8 @@
+var i = 1
+loop {
+    write(i.toString())
+    if i == 10 { break }
+    write(", ")
+    i := i + 1
+}
+print("")

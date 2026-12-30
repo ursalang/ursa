@@ -1,0 +1,26 @@
+let zigzag = fn(size: Num): List<List<Num>> {
+    let matrix: List<List<Num>> = []
+    for i in range(size) {
+        let row: List<Num> = []
+        for j in range(size) { row.push(0) }
+        matrix.push(row)
+    }
+    var n = 0
+    // The row and column of each cell in a diagonal add up to the same number.
+    for sum in range(2 * size - 1) {
+        for i in range(sum + 1) {
+            let row = if sum % 2 == 0 { sum - i } else { i }
+            let col = sum - row
+            if row < size and col < size {
+                matrix.get(row).set(col, n)
+                n := n + 1
+            }
+        }
+    }
+    matrix
+}
+
+for row in zigzag(5).iter() {
+    for n in row.iter() { write(n.toString().padStart(3)) }
+    print("")
+}

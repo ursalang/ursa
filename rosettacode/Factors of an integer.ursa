@@ -1,0 +1,15 @@
+let factors = fn(n: Num): List<Num> {
+    let out: List<Num> = []
+    var i = 1
+    loop {
+        if i * i > n { break }
+        if n % i == 0 {
+            out.push(i)
+            if i * i != n { out.push(n / i) }
+        }
+        i := i + 1
+    }
+    out.sorted()
+}
+
+for n in [45, 53, 64].iter() { print(n.toString() + ": " + factors(n).join(" ")) }
