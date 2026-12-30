@@ -18,7 +18,6 @@
 
 * Comprehensions: `loop [elem, …]` and `loop {k = v; …}`.
 * 100% test coverage.
-* Tail recursion elimination
 * `self`
 * Streams, and use as interface to files.
 * Code formatting: have blank lines between top-level multiline `let`s, and
