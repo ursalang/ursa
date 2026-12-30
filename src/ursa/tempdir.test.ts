@@ -8,6 +8,7 @@ import {setTimeout} from 'timers/promises'
 import test, {type ExecutionContext} from 'ava'
 import tmp from 'tmp'
 
+import {makeTempDir} from '../ark/tempdir.js'
 import {run} from '../testutil.js'
 
 // Make a directory for the program under test to make its own in.
@@ -82,6 +83,24 @@ test('Deleting a temporary directory does not follow links', async (t) => {
 test('It is an error if a temporary directory cannot be made', async (t) => {
   const {stderr} = await eval_(path.join(tempRoot(t), 'missing'), 'tempDir()', {reject: false})
   t.regex(stderr as string, /Line 1, col 1:[\s\S]*cannot make a temporary directory: ENOENT/)
+})
+
+test('It is not an error if a temporary directory cannot be deleted', (t) => {
+  const task = new AbortController()
+  const dir = makeTempDir(task.signal)
+  const {rmSync} = fs
+  fs.rmSync = () => {
+    throw new Error('Permission denied')
+  }
+  try {
+    t.notThrows(() => {
+      task.abort()
+    })
+  } finally {
+    fs.rmSync = rmSync
+  }
+  t.true(fs.existsSync(dir))
+  fs.rmSync(dir, {recursive: true})
 })
 
 for (const [when, source] of [['waits', 'sleep(1000000)'], ['computes', 'loop {}']]) {
