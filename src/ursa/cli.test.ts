@@ -525,6 +525,24 @@ test('fmt command', async (t) => {
   t.is(twoSpaces, format(source, '  '))
 })
 
+test('Layout of formatted code', (t) => {
+  const layout = (source: string) => format(source).trimEnd()
+  // Brackets around operands, and semicolons.
+  t.is(layout('{ f((1+2)*(3+4), 5-(if true {1} else {2})) ; g() }'), '{ f((1 + 2) * (3 + 4), 5 - (if true { 1 } else { 2 })); g() }')
+  // Mutually recursive declarations.
+  t.is(layout('let f = fn() { g() }\nand let g = fn() { f() }'), 'let f = fn() { g() }\nand let g = fn() { f() }')
+  // Arguments and items are indented if the first is on a new line.
+  for (const source of [
+    'f(\n    1, 2,\n    fn() {\n        g()\n    }\n)',
+    'f(1, fn() {\n    g()\n})',
+    '[\n    1, 2,\n    [3]\n]',
+    '{\n    "a": 1,\n    "b": 2\n}',
+  ]) {
+    t.is(layout(source), source)
+    t.is(layout(source.replaceAll(/^ +/gm, '')), source)
+  }
+})
+
 test('interact command', async (t) => {
   const {stdout} = await run(['interact'], {input: 'print(1)\n'})
   t.is(stdout, `Welcome to Ursa ${version}.\n> 1\n> `)

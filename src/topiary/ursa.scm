@@ -19,16 +19,30 @@
 
 ; Surround spaces
 [
-  "and"
   "else"
   "in"
   "is"
-  "or"
   "="
   ":="
 ] @prepend_space @append_space
 
-(binary_exp (_) _ @prepend_space @append_space (_))
+; The operators are named, because the brackets around an operand are also
+; children of the expression.
+(binary_exp
+  operator: [
+    "or" "and"
+    "&" "^" "|" "<<" ">>" ">>>"
+    "==" "!=" "<" "<=" ">" ">="
+    "+" "-"
+    "*" "/" "%"
+    "**"
+  ] @prepend_space @append_space
+)
+
+; The `and' of mutually recursive declarations may start a line
+(let
+  "and" @prepend_input_softline @append_space
+)
 
 ; Append spaces
 [
@@ -81,12 +95,119 @@
 
 ; Append softlines, unless followed by comments.
 (
-  [
-    ","
-    ";"
-  ] @append_spaced_softline
+  ";" @append_spaced_softline
   .
   [(block_comment) (line_comment)]* @do_nothing
+)
+
+; The input decides whether there is a line break after a comma.
+(
+  "," @append_input_softline
+  .
+  [(block_comment) (line_comment)]* @do_nothing
+)
+
+; No space before a semicolon between statements.
+(
+  ";" @prepend_antispace
+)
+
+; If there is a line break before the first argument of a call, or item of a
+; list or map, then indent them all, and put the closing bracket on its own
+; line. Otherwise leave them alone, so that a function or block at the end of
+; the arguments is not indented twice. The measuring scope is what checks for
+; the line break.
+(call
+  function: (_)
+  .
+  "(" @append_begin_scope @append_begin_measuring_scope
+  .
+  (_) @prepend_end_measuring_scope
+  ")" @prepend_end_scope
+  .
+  (#scope_id! "call")
+)
+
+(call
+  function: (_)
+  .
+  "(" @append_empty_scoped_softline
+  .
+  (_)
+  ")" @prepend_empty_scoped_softline
+  .
+  (#scope_id! "call")
+)
+
+(call
+  function: (_)
+  .
+  "(" @append_indent_start
+  .
+  (_)
+  ")" @prepend_indent_end
+  .
+  (#multi_line_scope_only! "call")
+)
+
+(list
+  .
+  "[" @append_begin_scope @append_begin_measuring_scope
+  .
+  (_) @prepend_end_measuring_scope
+  "]" @prepend_end_scope
+  .
+  (#scope_id! "list")
+)
+
+(list
+  .
+  "[" @append_empty_scoped_softline
+  .
+  (_)
+  "]" @prepend_empty_scoped_softline
+  .
+  (#scope_id! "list")
+)
+
+(list
+  .
+  "[" @append_indent_start
+  .
+  (_)
+  "]" @prepend_indent_end
+  .
+  (#multi_line_scope_only! "list")
+)
+
+(map
+  .
+  "{" @append_begin_scope @append_begin_measuring_scope
+  .
+  (_) @prepend_end_measuring_scope
+  "}" @prepend_end_scope
+  .
+  (#scope_id! "map")
+)
+
+(map
+  .
+  "{" @append_empty_scoped_softline
+  .
+  (_)
+  "}" @prepend_empty_scoped_softline
+  .
+  (#scope_id! "map")
+)
+
+(map
+  .
+  "{" @append_indent_start
+  .
+  (_)
+  "}" @prepend_indent_end
+  .
+  (#multi_line_scope_only! "map")
 )
 
 ; Prepend softlines before dots
