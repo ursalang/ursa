@@ -35,8 +35,9 @@ export type WasmProgram = {
   bytes: Uint8Array<ArrayBuffer>
   // The representation of the program's result.
   resultRep: JsRep
-  // The names of the module's functions, by index.
-  functionNames: string[]
+  // The names of the module's functions, by index, or null for those that are not
+  // part of the program, but of its run-time library.
+  functionNames: (string | null)[]
   // The index of the function that is the top level of the program.
   mainIndex: number
   // The index of the function that runs a closure in a new task: see
@@ -201,14 +202,14 @@ class Generator {
     const line = this.session && this.exportVariables(this.session)
     const {exported, structs, memberNames, run} = runtime.finish()
     main.code = asm`${runtime.init} ${code}`
-    const {bytes, functions, positions} = line === undefined
+    const {bytes, functions, functionNames, positions} = line === undefined
       ? this.module.build([main, ...exported])
       : this.module.build([main, ...exported], runtime.exportedGlobals, `${line}#`)
     this.session?.add(this.info.declarations, runtime.exportedGlobals)
     return {
       bytes,
       resultRep,
-      functionNames: functions.map((f) => f.name),
+      functionNames,
       mainIndex: functions.indexOf(main),
       runIndex: functions.indexOf(run!),
       positions,

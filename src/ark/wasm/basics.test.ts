@@ -468,6 +468,22 @@ Traceback (most recent call last)
   line 7
     twice(show), at top level`,
   })
+  // Safari's stacks don't have the offsets of instructions.
+  const errorInSafari = new ArkNativeError('native')
+  globals.set('print', new NativeFn(undefined, ArkVoidTraitType, () => {
+    Error.captureStackTrace(errorInSafari)
+    errorInSafari.stack = errorInSafari.stack!.replaceAll(/:0x[\da-f]+/g, '')
+    throw errorInSafari
+  }))
+  await t.throwsAsync(runWasm(program), {
+    message: `\
+native
+
+Traceback (most recent call last)
+  in show
+  in twice
+  at top level`,
+  })
   // Other errors are internal errors, which are not changed.
   const error = new Error('internal')
   failWith(error)

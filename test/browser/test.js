@@ -94,9 +94,11 @@ async function startSession() {
 }
 
 // Safari's stacks don't say where in a function each call is, so its errors
-// have no location or traceback.
-function withoutLocation(error) {
-  return error?.replace(/^Error: Line .*?\n\n(.*?)(\n\nTraceback .*)?$/s, 'Error: $1')
+// have no location, and their tracebacks have only the names of functions.
+function withoutLocations(error) {
+  return error
+    ?.replace(/^Error: Line .*?\n\n/s, 'Error: ')
+    .replaceAll(/^ {2}line \d+\n {4}.*, (in .*|at top level)$/gm, '  $1')
 }
 
 const script = await bundle()
@@ -128,7 +130,9 @@ try {
     })
     const { stack } = actual
     if (/wasm-function\[\d+\]$/m.test(stack)) {
-      expected.error = withoutLocation(expected.error)
+      expected.error = withoutLocations(expected.error)
+      // The traceback also has the function in which the error occurred.
+      actual.error = actual.error.replace(/(\n\nTraceback .*)\n.*/, '$1').replace(/\n\nTraceback .*$/, '')
     }
     if (summary(actual) === summary(expected)) {
       console.log(`✔ ${name}`)

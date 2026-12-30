@@ -319,10 +319,11 @@ export class WasmRunner {
       return error
     }
     const calls: TracedCall[] = []
-    for (const [frame, index_, offset] of (error as Error).stack!.matchAll(/^.*wasm-function\[(\d+)\]:0x([\da-f]+)/gm)) {
+    // Safari does not give the offset of the instruction.
+    for (const [frame, index_, offset] of (error as Error).stack!.matchAll(/^.*wasm-function\[(\d+)\](?::0x([\da-f]+))?/gm) as Iterable<(string | undefined)[]>) {
       // In a session, the number of the line is part of the function's name: see
       // `ModuleBuilder.build'.
-      const line = /\b(\d+)#/.exec(frame)?.[1]
+      const line = /\b(\d+)#/.exec(frame!)?.[1]
       const program = this.programs.get(line === undefined ? undefined : Number(line))!
       const index = Number(index_)
       // Stop at the start of the task. If JavaScript called it, there may be earlier
@@ -330,15 +331,17 @@ export class WasmRunner {
       if (index === program.runIndex) {
         break
       }
-      const sourceLoc = program.positions.get(Number.parseInt(offset, 16))
+      const sourceLoc = offset === undefined ? undefined : program.positions.get(Number.parseInt(offset, 16))
+      const fnName = program.functionNames[index]
       // Ignore functions that are not part of the program.
-      if (sourceLoc !== undefined) {
-        const fnName = program.functionNames[index]
+      if (fnName !== null && (sourceLoc !== undefined || offset === undefined)) {
         const isTopLevel = index === program.mainIndex || fnName === topLevelName
         calls.push({sourceLoc, fnName: isTopLevel ? undefined : fnName})
       }
     }
-    return new WasmRuntimeError(message, calls[0]?.sourceLoc, calls.slice(1), {cause: error})
+    // The error's own location is shown before the message, not in the traceback.
+    const sourceLoc = calls[0]?.sourceLoc
+    return new WasmRuntimeError(message, sourceLoc, sourceLoc === undefined ? calls : calls.slice(1), {cause: error})
   }
 }
 

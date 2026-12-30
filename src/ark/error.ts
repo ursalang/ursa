@@ -23,8 +23,8 @@ export class ArkCompilerErrors extends ArkCompilerError {
 // at the place in the program where the native function was called.
 export class ArkNativeError extends Error {}
 
-// A call that was in progress when an error occurred: its location, and the name of the function that it is in, or undefined for the top level.
-export type TracedCall = {sourceLoc: Interval, fnName?: string}
+// A call that was in progress when an error occurred: its location, if known, and the name of the function that it is in, or undefined for the top level.
+export type TracedCall = {sourceLoc?: Interval, fnName?: string}
 
 // Format a traceback, to follow an error message. The calls are in order from
 // the most recent.
@@ -33,8 +33,12 @@ export function formatTraceback(calls: TracedCall[]): string {
     return ''
   }
   const lines = calls.map(({sourceLoc, fnName}) => {
+    const place = fnName === undefined ? 'at top level' : `in ${fnName}`
+    if (sourceLoc === undefined) {
+      return `  ${place}`
+    }
     const {lineNum, line} = sourceLoc.getLineAndColumn()
-    return `  line ${lineNum}\n    ${line}, ${fnName === undefined ? 'at top level' : `in ${fnName}`}`
+    return `  line ${lineNum}\n    ${line}, ${place}`
   })
   return `\n\nTraceback (most recent call last)\n${lines.join('\n')}`
 }

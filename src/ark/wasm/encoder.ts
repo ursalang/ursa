@@ -274,8 +274,8 @@ export class ModuleBuilder {
 
   // Write the module, which exports the given functions under their names, and
   // the given globals. `prefix' is added to the names of functions that engines
-  // show.
-  build(exported: Func[], exportedGlobals = new Map<string, Global>(), prefix = ''): {bytes: Uint8Array<ArrayBuffer>, functions: Func[], positions: SourcePositions} {
+  // show. `functionNames' has null for functions without source locations.
+  build(exported: Func[], exportedGlobals = new Map<string, Global>(), prefix = ''): {bytes: Uint8Array<ArrayBuffer>, functions: Func[], functionNames: (string | null)[], positions: SourcePositions} {
     const imports = this.functions.filter((f) => f.importFrom !== undefined)
     const defined = this.functions.filter((f) => f.importFrom === undefined)
     const functions = [...imports, ...defined]
@@ -356,6 +356,7 @@ export class ModuleBuilder {
     return {
       bytes: Uint8Array.from([...start, ...code, 0, ...sized(names)]),
       functions,
+      functionNames: [...imports.map(() => null), ...defined.map((f, i) => (bodies[i].locs.length > 0 ? f.name : null))],
       positions,
     }
   }
