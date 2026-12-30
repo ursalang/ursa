@@ -1,0 +1,12 @@
+let gcd = fn(a: Num, b: Num): Num {
+    if b != 0 {
+        gcd(b, a % b)
+    } else if a < 0 {
+        -a
+    } else {
+        a
+    }
+}
+
+print(gcd(1071, 462))
+print(gcd(12, -18))

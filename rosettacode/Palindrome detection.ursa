@@ -1,0 +1,32 @@
+let isPalindrome = fn(s: Str): Bool {
+    // Iterating over a string gives whole Unicode characters.
+    let chars: List<Str> = []
+    for c in s.iter() { chars.push(c) }
+    for i in range(chars.len()) {
+        if chars.get(i) != chars.get(chars.len() - 1 - i) { return false }
+    }
+    true
+}
+
+// Ignore case, and anything except the letters A to Z.
+let isInexactPalindrome = fn(s: Str): Bool {
+    let letters: List<Num> = []
+    for b in s.toBytes().iter() {
+        if b >= 97 and b <= 122 {
+            letters.push(b)
+        } else if b >= 65 and b <= 90 {
+            letters.push(b + 32)
+        }
+    }
+    isPalindrome(bytes(letters).toStr().unwrapOr(""))
+}
+
+for s in ["rotor", "été", "🐻a🐻", "rosetta", "In girum imus nocte et consumimur igni"].iter() {
+    print(s + ": " + (if isPalindrome(s) {
+        "exact"
+    } else if isInexactPalindrome(s) {
+        "inexact"
+    } else {
+        "not a palindrome"
+    }))
+}

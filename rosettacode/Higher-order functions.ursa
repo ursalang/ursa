@@ -1,0 +1,5 @@
+let twice = fn(f: fn(x: Num): Num, x: Num): Num { f(f(x)) }
+let square = fn(x: Num): Num { x * x }
+
+print(twice(square, 3))
+print(twice(fn(x) { x + 1 }, 3))

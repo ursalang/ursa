@@ -1,0 +1,38 @@
+// Whether a queen in the next row can be in the given column.
+let isSafe = fn(queens: List<Num>, col: Num): Bool {
+    let row = queens.len()
+    for r in range(row) {
+        let c = queens.get(r)
+        if c == col or c - col == row - r or col - c == row - r { return false }
+    }
+    true
+}
+
+// The ways to add queens to a board. A solution gives the column of the queen
+// in each row.
+let solutions = gen(size: Num, queens: List<Num>): List<Num> {
+    if queens.len() == size {
+        yield queens
+        return
+    }
+    for col in range(size) {
+        if isSafe(queens, col) {
+            for solution in solutions(size, queens.slice().push(col)) { yield solution }
+        }
+    }
+}
+
+for queens in solutions(8, []) {
+    for queen in queens.iter() {
+        for col in range(8) { write(if col == queen { "Q " } else { ". " }) }
+        print("")
+    }
+    break
+}
+
+// Count the solutions for each size of board.
+for i in range(8) {
+    var count = 0
+    for queens in solutions(i + 1, []) { count := count + 1 }
+    print((i + 1).toString() + ": " + count.toString())
+}

@@ -1,0 +1,2 @@
+let factorial = fn(n: Num): Num { if n <= 1 { 1 } else { n * factorial(n - 1) } }
+for i in range(11) { print(i.toString() + "! = " + factorial(i).toString()) }

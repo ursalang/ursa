@@ -1,0 +1,27 @@
+// Sort a list of any type, given a function that compares two elements.
+let quicksort = fn<T>(l: List<T>, isLess: fn(a: T, b: T): Bool): List<T> {
+    if l.len() <= 1 { return l }
+    let pivot = l.get(l.len() >> 1)
+    let less: List<T> = []
+    let equal: List<T> = []
+    let greater: List<T> = []
+    for x in l.iter() {
+        if isLess(x, pivot) {
+            less.push(x)
+        } else if isLess(pivot, x) {
+            greater.push(x)
+        } else {
+            equal.push(x)
+        }
+    }
+    let sorted = quicksort(less, isLess)
+    for x in equal.iter() { sorted.push(x) }
+    for x in quicksort(greater, isLess).iter() { sorted.push(x) }
+    sorted
+}
+
+let numbers = [4, 65, 2, -31, 0, 99, 2, 83, 782, 1]
+print(quicksort(numbers, fn(a: Num, b: Num): Bool { a < b }).join(" "))
+
+let words = ["pear", "fig", "banana", "apple", "cherry"]
+print(quicksort(words, fn(a: Str, b: Str): Bool { a < b }).join(" "))

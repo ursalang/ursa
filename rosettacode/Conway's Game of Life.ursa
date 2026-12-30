@@ -1,0 +1,41 @@
+let neighbours = fn(grid: List<List<Num>>, row: Num, col: Num): Num {
+    let size = grid.len()
+    var count = 0
+    for i in range(3) {
+        for j in range(3) {
+            let r = row + i - 1
+            let c = col + j - 1
+            if (r != row or c != col) and r >= 0 and r < size and c >= 0 and c < size {
+                count := count + grid.get(r).get(c)
+            }
+        }
+    }
+    count
+}
+
+let step = fn(grid: List<List<Num>>): List<List<Num>> {
+    let next: List<List<Num>> = []
+    for row in range(grid.len()) {
+        let cells: List<Num> = []
+        for col in range(grid.len()) {
+            let n = neighbours(grid, row, col)
+            cells.push(if n == 3 or (n == 2 and grid.get(row).get(col) == 1) { 1 } else { 0 })
+        }
+        next.push(cells)
+    }
+    next
+}
+
+let show = fn(grid: List<List<Num>>): Void {
+    for row in grid.iter() {
+        for cell in row.iter() { write(if cell == 1 { "#" } else { "." }) }
+        print("")
+    }
+}
+
+var grid = [[0, 1, 0], [0, 1, 0], [0, 1, 0]]
+for i in range(3) {
+    print("Generation " + i.toString())
+    show(grid)
+    grid := step(grid)
+}

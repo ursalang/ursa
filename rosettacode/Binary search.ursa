@@ -1,0 +1,38 @@
+let searchIterative = fn(l: List<Num>, target: Num): Option<Num> {
+    var low = 0
+    var high = l.len() - 1
+    loop {
+        if low > high { return None }
+        let mid = low + (high - low >> 1)
+        let value = l.get(mid)
+        if value == target { return Some { value = mid } }
+        if value < target { low := mid + 1 } else { high := mid - 1 }
+    }
+    None
+}
+
+let searchRecursive = fn(l: List<Num>, target: Num, low: Num, high: Num): Option<Num> {
+    if low > high { return None }
+    let mid = low + (high - low >> 1)
+    let value = l.get(mid)
+    if value == target {
+        Some { value = mid }
+    } else if value < target {
+        searchRecursive(l, target, mid + 1, high)
+    } else {
+        searchRecursive(l, target, low, mid - 1)
+    }
+}
+
+let report = fn(target: Num, index: Option<Num>): Void {
+    print(target.toString() + (match index {
+        Some { value } => " is at index " + value.toString()
+        None => " is not in the list"
+    }))
+}
+
+let numbers = [1, 3, 4, 7, 11, 18, 29, 47]
+for target in [7, 8].iter() {
+    report(target, searchIterative(numbers, target))
+    report(target, searchRecursive(numbers, target, 0, numbers.len() - 1))
+}

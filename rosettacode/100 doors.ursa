@@ -1,0 +1,20 @@
+let isOpen: List<Bool> = []
+for i in range(100) { isOpen.push(false) }
+
+for i in range(100) {
+    let pass = i + 1
+    var door = pass
+    loop {
+        if door > 100 { break }
+        isOpen.set(door - 1, not isOpen.get(door - 1))
+        door := door + pass
+    }
+}
+
+let open: List<Str> = []
+for i in range(100) {
+    if isOpen.get(i) { open.push((i + 1).toString()) }
+}
+
+print("Open doors: " + open.join(", "))
+print("The other doors are closed.")

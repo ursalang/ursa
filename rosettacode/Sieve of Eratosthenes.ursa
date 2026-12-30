@@ -1,0 +1,22 @@
+let sieve = fn(limit: Num): List<Num> {
+    let isComposite: List<Bool> = []
+    for i in range(limit + 1) { isComposite.push(false) }
+    let primes: List<Num> = []
+    var n = 2
+    loop {
+        if n > limit { break }
+        if not isComposite.get(n) {
+            primes.push(n)
+            var multiple = n * n
+            loop {
+                if multiple > limit { break }
+                isComposite.set(multiple, true)
+                multiple := multiple + n
+            }
+        }
+        n := n + 1
+    }
+    primes
+}
+
+print(sieve(100).join(" "))

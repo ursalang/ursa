@@ -1,0 +1,39 @@
+let text = r"Given$a$text$file$of$many$lines,$where$fields$within$a$line$
+are$delineated$by$a$single$'dollar'$character,$write$a$program
+that$aligns$each$column$of$fields$by$ensuring$that$words$in$each$
+column$are$separated$by$at$least$one$space.
+Further,$allow$for$each$word$in$a$column$to$be$either$left$
+justified,$right$justified,$or$center$justified$within$its$column."
+
+let left = fn(word: Str, width: Num): Str { word.padEnd(width) }
+let right = fn(word: Str, width: Num): Str { word.padStart(width) }
+let centre = fn(word: Str, width: Num): Str {
+    word.padStart(word.len() + (width - word.len() >> 1)).padEnd(width)
+}
+
+let rows: List<List<Str>> = []
+let widths: List<Num> = []
+for line in text.split("\n").iter() {
+    let row = line.split("$")
+    rows.push(row)
+    for i in range(row.len()) {
+        let width = row.get(i).len()
+        if i == widths.len() {
+            widths.push(width)
+        } else if width > widths.get(i) {
+            widths.set(i, width)
+        }
+    }
+}
+
+let show = fn(justify: fn(word: Str, width: Num): Str): Void {
+    for row in rows.iter() {
+        for i in range(row.len()) { write(justify(row.get(i), widths.get(i)) + " ") }
+        print("")
+    }
+    print("")
+}
+
+show(left)
+show(right)
+show(centre)

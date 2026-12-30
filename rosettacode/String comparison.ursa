@@ -1,0 +1,23 @@
+// Convert the letters A to Z to lower case.
+let lower = fn(s: Str): Str {
+    let out: List<Num> = []
+    for b in s.toBytes().iter() { out.push(if b >= 65 and b <= 90 { b + 32 } else { b }) }
+    bytes(out).toStr().unwrapOr("")
+}
+
+let compare = fn(a: Str, b: Str): Void {
+    if a == b { print(a + " and " + b + " are equal") }
+    if a != b { print(a + " and " + b + " are not equal") }
+    if a < b { print(a + " is before " + b) }
+    if a > b { print(a + " is after " + b) }
+    if a <= b { print(a + " is not after " + b) }
+    if a >= b { print(a + " is not before " + b) }
+    if lower(a) == lower(b) { print(a + " and " + b + " are equal if case is ignored") }
+}
+
+compare("bear", "bear")
+compare("bear", "Bear")
+compare("bear", "wolf")
+// Numeric strings are compared like any others.
+compare("10", "9")
+// Comparing a string with a number is a type error: there are no conversions.

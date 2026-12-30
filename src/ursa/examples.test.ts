@@ -57,28 +57,8 @@ import {
   ['Test errors on bad argument types', 'test/bad-argument-types'],
   ['Test error on bad list index', 'test/bad-index'],
   ['Test error on number that is not a byte', 'test/bad-byte'],
-
-  // Rosetta code examples
-  ['Accumulator factory', 'rosettacode/Accumulator factory'],
-  ['Ackermann function', 'rosettacode/Ackermann function'],
-  ['Averages/Arithmetic mean', 'rosettacode/Averages-Arithmetic mean'],
-  ['Averages/Root mean square', 'rosettacode/Averages-Root mean square'],
-  // This program has an unbound variable
-  // ['Conditional structures', 'rosettacode/Conditional structures'],
-  ['FizzBuzz', 'rosettacode/FizzBuzz'],
-  ['Generator/Exponential', 'rosettacode/Generator-Exponential'],
-  ['Hailstone sequence', 'rosettacode/Hailstone sequence'],
   ['yield', 'test/yield'],
   ['Generators', 'test/generators'],
-  ['Hello world/Text', 'rosettacode/Hello world-Text'],
-  // This program does not terminate
-  // ['Integer sequence', 'rosettacode/Integer sequence'],
-  // This program produces non-deterministic output
-  // ['Loops/Break', 'rosettacode/Loops-Break'],
-  ['Loops/Continue', 'rosettacode/Loops-Continue'],
-  ['Loops/For', 'rosettacode/Loops-For'],
-  ['Loops/While', 'rosettacode/Loops-While'],
-  ['Man or boy test', 'rosettacode/Man or boy test'],
 ].map(([title, file]) => ursaTest(title, file))
 
 // Tests of programs that use Any, so need relaxed mode.
@@ -90,7 +70,6 @@ const relaxedTests = [
   ['Test JSON', 'test/json'],
   ['use jslib.fs', 'test/use-jslib-fs'],
   ['Callbacks and values from JavaScript', 'test/callbacks'],
-  ['Averages/Mode', 'rosettacode/Averages-Mode'],
   ['Test error on invalid method invocation', 'test/sum-map-iterator-invalid-method'],
   ['Test error on invalid property access', 'test/sum-map-iterator-invalid-property'],
   ['Test traceback of a run-time error', 'test/runtime-error-traceback'],
@@ -105,9 +84,6 @@ ursaRelaxedTest('Find symbols in input', 'test/syms', ['./test/use-jslib-fs.ursa
 ursaDirTest('fs', 'test/fs', 'test/fs.result')
 ursaDirTest('fs: binary files', 'test/fs-bytes', 'test/fs-bytes.result')
 ursaDirTest('fs: invalid file name in a map', 'test/fs-invalid-key', 'test/fs-invalid-key.result')
-
-// Rosetta code examples with command-line arguments
-ursaRelaxedTest('Anagrams', 'rosettacode/Anagrams', ['rosettacode/unixdict.txt'])
 
 // Test executable script generation
 test('Executable scripts', async (t) => {

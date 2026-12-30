@@ -1,0 +1,14 @@
+let quibble = fn(words: List<Str>): Str {
+    let last = words.len() - 1
+    let text = if last < 1 {
+        words.join("")
+    } else {
+        words.slice(0, last).join(", ") + " and " + words.get(last)
+    }
+    "{" + text + "}"
+}
+
+print(quibble([]))
+print(quibble(["ABC"]))
+print(quibble(["ABC", "DEF"]))
+print(quibble(["ABC", "DEF", "G", "H"]))

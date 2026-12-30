@@ -1,0 +1,63 @@
+struct Node {
+    value: Num
+    left: Option<Node> = None
+    right: Option<Node> = None
+}
+
+let preorder = gen(tree: Option<Node>): Num {
+    if tree is None { return }
+    yield tree.value.value
+    for n in preorder(tree.value.left) { yield n }
+    for n in preorder(tree.value.right) { yield n }
+}
+
+let inorder = gen(tree: Option<Node>): Num {
+    if tree is None { return }
+    for n in inorder(tree.value.left) { yield n }
+    yield tree.value.value
+    for n in inorder(tree.value.right) { yield n }
+}
+
+let postorder = gen(tree: Option<Node>): Num {
+    if tree is None { return }
+    for n in postorder(tree.value.left) { yield n }
+    for n in postorder(tree.value.right) { yield n }
+    yield tree.value.value
+}
+
+let levelOrder = gen(tree: Option<Node>): Num {
+    let queue = [tree]
+    var i = 0
+    loop {
+        if i == queue.len() { return }
+        let next = queue.get(i)
+        i := i + 1
+        if next is Some {
+            yield next.value.value
+            queue.push(next.value.left)
+            queue.push(next.value.right)
+        }
+    }
+}
+
+let show = fn(name: Str, values: Step<Void, Num>): Void {
+    write((name + ":").padEnd(13))
+    for n in values { write(n.toString() + " ") }
+    print("")
+}
+
+let node = fn(value: Num, left: Option<Node>, right: Option<Node>): Option<Node> {
+    Some { value = Node { value = value; left = left; right = right } }
+}
+
+let leaf = fn(value: Num): Option<Node> { node(value, None, None) }
+let tree = node(
+    1,
+    node(2, node(4, leaf(7), None), leaf(5)),
+    node(3, node(6, leaf(8), leaf(9)), None)
+)
+
+show("preorder", preorder(tree))
+show("inorder", inorder(tree))
+show("postorder", postorder(tree))
+show("level-order", levelOrder(tree))

@@ -1,0 +1,15 @@
+let mul = fn(a: List<List<Num>>, b: List<List<Num>>): List<List<Num>> {
+    let out: List<List<Num>> = []
+    for row in a.iter() {
+        let r: List<Num> = []
+        for j in range(b.get(0).len()) {
+            var sum = 0
+            for k in range(b.len()) { sum := sum + row.get(k) * b.get(k).get(j) }
+            r.push(sum)
+        }
+        out.push(r)
+    }
+    out
+}
+
+print(mul([[1, 2], [3, 4], [5, 6]], [[1, 2, 3], [4, 5, 6]]))

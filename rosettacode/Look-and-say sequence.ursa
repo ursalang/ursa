@@ -1,0 +1,18 @@
+let next = fn(s: Str): Str {
+    var out = ""
+    var i = 0
+    loop {
+        if i >= s.len() { break }
+        var n = 1
+        loop {
+            if i + n >= s.len() or s.get(i + n) != s.get(i) { break }
+            n := n + 1
+        }
+        out := out + n.toString() + s.get(i)
+        i := i + n
+    }
+    out
+}
+
+var s = "1"
+for i in range(10) { print(s); s := next(s) }

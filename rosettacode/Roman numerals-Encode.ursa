@@ -1,0 +1,32 @@
+struct Numeral { value: Num; text: Str }
+
+let numerals = [
+    Numeral { value = 1000; text = "M" },
+    Numeral { value = 900; text = "CM" },
+    Numeral { value = 500; text = "D" },
+    Numeral { value = 400; text = "CD" },
+    Numeral { value = 100; text = "C" },
+    Numeral { value = 90; text = "XC" },
+    Numeral { value = 50; text = "L" },
+    Numeral { value = 40; text = "XL" },
+    Numeral { value = 10; text = "X" },
+    Numeral { value = 9; text = "IX" },
+    Numeral { value = 5; text = "V" },
+    Numeral { value = 4; text = "IV" },
+    Numeral { value = 1; text = "I" }
+]
+
+let roman = fn(n: Num): Str {
+    var rest = n
+    var out = ""
+    for r in numerals.iter() {
+        loop {
+            if rest < r.value { break }
+            out := out + r.text
+            rest := rest - r.value
+        }
+    }
+    out
+}
+
+for y in [1990, 2008, 1666].iter() { print(roman(y)) }

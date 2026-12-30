@@ -1,0 +1,12 @@
+let bottles = fn(n: Num): Str {
+    (if n == 0 { "No more" } else { n.toString() }) + (if n == 1 { " bottle" } else { " bottles" }) + " of beer"
+}
+
+for i in range(99) {
+    let n = 99 - i
+    print(bottles(n) + " on the wall,")
+    print(bottles(n) + ".")
+    print("Take one down, pass it around,")
+    print(bottles(n - 1) + " on the wall.")
+    print("")
+}

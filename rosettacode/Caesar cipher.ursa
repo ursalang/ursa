@@ -1,0 +1,18 @@
+let shift = fn(c: Num, base: Num, key: Num): Num { (c - base + key + 26) % 26 + base }
+let caesar = fn(text: Str, key: Num): Str {
+    let out: List<Num> = []
+    for c in text.toBytes().iter() {
+        out.push(if c >= 65 and c <= 90 {
+            shift(c, 65, key)
+        } else if c >= 97 and c <= 122 {
+            shift(c, 97, key)
+        } else {
+            c
+        })
+    }
+    bytes(out).toStr().unwrapOr("")
+}
+
+let secret = caesar("The quick brown fox jumps over the lazy dog", 3)
+print(secret)
+print(caesar(secret, -3))
