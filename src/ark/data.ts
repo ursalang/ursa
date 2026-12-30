@@ -9,6 +9,7 @@ import {
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
+import {makeTempDir} from './tempdir.js'
 import programVersion from '../version.js'
 import {debug, decodeUtf8} from './util.js'
 
@@ -242,14 +243,22 @@ export class ArkOperation extends ArkVal {
   }
 }
 
-// A function whose body takes an AbortSignal, before its arguments. The signal is
-// aborted when the task that calls the function ends, and what the function is
-// doing should then stop.
+// What a NativeOperation needs to know about the task that calls it.
+type TaskSignals = {
+  // Aborted when the task ends. What the function is doing should then stop.
+  signal: AbortSignal
+  // Aborted when anything that the task has made for its own use should be
+  // deleted. This is also when the task ends, except that what is made at the
+  // top level of an interactive session lasts until the session ends.
+  lifetime: AbortSignal
+}
+
+// A function whose body takes a task's signals, before its arguments.
 export class NativeOperation extends ArkCallable {
   constructor(
     params: ArkTypedId[],
     returnType: ArkType,
-    public body: (signal: AbortSignal, ...args: ArkVal[]) => Promise<ArkVal>,
+    public body: (task: TaskSignals, ...args: ArkVal[]) => ArkVal | Promise<ArkVal>,
   ) {
     super(params, returnType)
   }
@@ -616,6 +625,7 @@ ArkDirTraitType.methods = new Map([
   ['has', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
   ['isDir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
   ['bytes', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], new ArkInstantiatedType(ArkDirTraitType, [ArkBytesTraitType])))],
+  ['path', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
   ['toMap', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], DirMapType))],
   ['keys', iterMethodType(ArkStringTraitType)],
   ['iter', iterMethodType(ArkStringTraitType)],
@@ -695,6 +705,7 @@ export class ArkDir extends ArkStructBase {
       ['keys', keys],
       ['iter', keys],
       ['bytes', new NativeFn([], ArkDirTraitType, (thisVal: ArkDir) => new ArkDir(new FsMap(thisVal.dir.directory, true)))],
+      ['path', new NativeFn([], ArkStringTraitType, (thisVal: ArkDir) => ArkString(thisVal.dir.directory))],
       ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => dirMapToArk(thisVal.dir.toStruct()))],
     ])
   }
@@ -785,8 +796,13 @@ export const globals = new Map<string, ArkVal>([
     new ArkInstantiatedType(ArkDirTraitType, [ArkStringTraitType]),
     (path: ArkStringVal) => new ArkDir(new FsMap(path.val)),
   )],
+  ['tempDir', new NativeOperation(
+    [],
+    new ArkInstantiatedType(ArkDirTraitType, [ArkStringTraitType]),
+    ({lifetime}) => new ArkDir(new FsMap(makeTempDir(lifetime))),
+  )],
   // FIXME: type
-  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, async (signal, ms) => {
+  ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, async ({signal}, ms) => {
     const {promise, resolve} = Promise.withResolvers<ArkVal>()
     const stop = () => {
       clearTimeout(timer)

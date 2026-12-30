@@ -1,0 +1,18 @@
+// Use temporary directories, which are deleted when the task that made them ends.
+let d = tempDir()
+d.set("hello", File { contents = "Hello, world!" })
+d.mkdir("sub").set("x", File { contents = "y" })
+for name in d.keys() {
+    print(name)
+}
+print(fs(d.path()).has("hello"))
+print(d.path() == tempDir().path())
+let task = launch {
+    let t = tempDir()
+    t.set("a", File { contents = "b" })
+    print(t.has("a"))
+    t.path()
+}
+let path = await task
+print(fs(d.path()).has("hello"))
+fs(path)

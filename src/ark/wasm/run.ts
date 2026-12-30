@@ -133,12 +133,15 @@ export class WasmRunner {
   // The values of Ark's globals that have been used.
   private readonly globalValues = new Map<string, AnyValue>()
 
+  // In an interactive session, `session' is aborted when the session ends.
+  constructor(private readonly session?: AbortSignal) {}
+
   // Run a program or line. If `signal' is given, aborting it stops the program,
   // including any operation it is waiting for, and `run' throws an error.
   async run(program: WasmProgram, signal?: AbortSignal): Promise<ArkVal> {
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, maxStackFrames)
     this.load(program)
-    const task = new Task()
+    const task = new Task(undefined, this.session)
     this.mainTask = task
     const stop = () => {
       task.stop()
@@ -291,7 +294,7 @@ export class WasmRunner {
       const {converter} = this
       const vals = converter.items(args).map((arg) => converter.anyToArk(arg))
       try {
-        const result = fn instanceof NativeOperation ? fn.body(task.signal, ...vals) : (fn as NativeFn<ArkVal[]>).body(...vals)
+        const result = fn instanceof NativeOperation ? fn.body(task, ...vals) : (fn as NativeFn<ArkVal[]>).body(...vals)
         return result instanceof Promise
           ? task.wait(result.then((val) => converter.fromArk(val)))
           : {value: converter.fromArk(result)}

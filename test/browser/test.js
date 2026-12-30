@@ -24,7 +24,7 @@ const dir = fileURLToPath(new URL('.', import.meta.url))
 
 // Leave out programs that use Node's facilities, are for interactive mode,
 // never end, or whose output is random.
-const nodeOnly = /\bjslib\b|\bfs\(|\bargv\b|\bprocess\b/
+const nodeOnly = /\bjslib\b|\b(?:fs|tempDir)\(|\bargv\b|\bprocess\b/
 const programFiles = [path.join(dir, '..'), path.join(dir, '../../rosettacode')].flatMap((d) => (
   fs.readdirSync(d).filter((file) => /^(?!repl-|Integer sequence|Loops-Break).*\.ursa$/.test(file)).map((file) => path.join(d, file))
 ))
@@ -50,7 +50,7 @@ g() + 1`,
 // programs in a browser.
 const stubs = {
   name: 'stubs',
-  resolveId: (id) => (['fs', 'path', 'util'].includes(id) ? `\0${id}` : null),
+  resolveId: (id) => (['child_process', 'fs', 'os', 'path', 'util'].includes(id) ? `\0${id}` : null),
   load: (id) => (id.startsWith('\0') ? 'export default {}' : null),
   transform: (code, id) => (id.endsWith('.json') ? `export default ${code}` : null),
 }

@@ -25,7 +25,12 @@ export class Task {
 
   private readonly started = Promise.withResolvers<void>()
 
-  constructor(private readonly parent?: Task) {
+  // Aborted when what the task has made for its own use should be deleted: see
+  // `TaskSignals'.
+  readonly lifetime: AbortSignal
+
+  constructor(private readonly parent?: Task, lifetime?: AbortSignal) {
+    this.lifetime = lifetime ?? this.signal
     parent?.children.add(this)
     // It is not an error if nothing awaits a task that fails.
     this.result.catch(() => {})

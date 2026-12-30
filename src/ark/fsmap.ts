@@ -65,15 +65,21 @@ export class FsMap {
   directory: string
 
   constructor(fspath: string, private readonly isBinary = false) {
-    fspath = path.resolve(fspath)
-    if (!fs.statSync(fspath, {throwIfNoEntry: false})?.isDirectory()) {
-      throw new FsMapError(`\`${fspath}' does not exist or is not a directory`)
+    this.directory = path.resolve(fspath)
+    this.checkDirectory()
+  }
+
+  // Throw an error unless the directory exists. It may have been deleted since
+  // the FsMap was made.
+  private checkDirectory() {
+    if (!fs.statSync(this.directory, {throwIfNoEntry: false})?.isDirectory()) {
+      throw new FsMapError(`\`${this.directory}' does not exist or is not a directory`)
     }
-    this.directory = fspath
   }
 
   private path(key: unknown): string {
     checkKey(key)
+    this.checkDirectory()
     return path.join(this.directory, key)
   }
 
@@ -152,6 +158,7 @@ export class FsMap {
 
   // The names of the entries in the directory, in sorted order.
   keys(): string[] {
+    this.checkDirectory()
     return fs.readdirSync(this.directory).toSorted()
   }
 

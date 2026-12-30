@@ -308,17 +308,25 @@ async function readStdin(isIncomplete: (source: string) => boolean, evaluate: (s
 // Compiles and runs a program, or the lines entered in interactive mode, and any
 // program that precedes them.
 class Engine {
-  private readonly runner = new WasmRunner()
+  private readonly runner: WasmRunner
 
   private readonly compiler: CompilerSession | undefined
 
+  private readonly session = new AbortController()
+
   constructor(isInteractive: boolean) {
     this.compiler = isInteractive ? new CompilerSession() : undefined
+    this.runner = new WasmRunner(isInteractive ? this.session.signal : undefined)
     enlargeStacks()
   }
 
   async run(exp: ArkExp, signal?: AbortSignal) {
     return this.runner.run(arkToWasm(exp, this.compiler), signal)
+  }
+
+  // End an interactive session.
+  endSession() {
+    this.session.abort()
   }
 
   // Returns a function to undo what the next line declares.
@@ -362,6 +370,7 @@ async function repl(args: Args, session = new Session(), engine = new Engine(tru
   }
   const read = process.stdin.isTTY && process.stdout.isTTY ? readTerminal : readStdin
   await read((source) => args.syntax === 'ursa' && isIncomplete(source), evaluate)
+  engine.endSession()
   return result
 }
 
