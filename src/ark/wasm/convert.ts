@@ -3,7 +3,7 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
+  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloatVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
 import {ArkAnyType} from '../type.js'
@@ -14,13 +14,15 @@ import {boxedVoid, kinds} from './constants.js'
 export type AnyValue = unknown
 
 // A key of a map: Nums, Bools and `void' are JavaScript values, so that they are
-// compared by value. Other keys are the same as for Any.
+// compared by value. For Floats, see `floatToKey'. Other keys are the same as for
+// Any.
 export type Key = unknown
 
 // The functions with which to look inside values: see `Runtime.inspectors'.
 export type Inspectors = {
   kind: (val: AnyValue) => number
   toNum: (val: AnyValue) => number
+  toFloat: (val: AnyValue) => number
   structId: (val: AnyValue) => number
   length: (val: AnyValue) => number
   item: (val: AnyValue, index: number) => AnyValue
@@ -33,6 +35,7 @@ type StructConverter = {descriptor: ArkStructDescriptor, members: string[]}
 // The functions with which to make values: see `Runtime.makers'.
 export type Makers = {
   newNum: (val: number) => AnyValue
+  newFloat: (val: number) => AnyValue
   newList: () => AnyValue
   push: (list: AnyValue, item: AnyValue) => void
   newBytes: (list: AnyValue) => AnyValue
@@ -44,6 +47,16 @@ export type Makers = {
 // Convert the integer that represents a Bool or `void'.
 export function smallToArk(val: number): ArkVal {
   return val === boxedVoid ? ArkVoid() : ArkBoolean(val === 1)
+}
+
+// The key for a Float is a symbol that is the same whenever the value is, but is
+// not the same as the key for a Num.
+export function floatToKey(n: number): symbol {
+  return Symbol.for(n.toString())
+}
+
+export function keyToFloat(key: symbol): number {
+  return Number(key.description)
 }
 
 export class Converter {
@@ -89,6 +102,8 @@ export class Converter {
     switch (rep) {
       case 'Num':
         return ArkNumber(val as number)
+      case 'Float':
+        return ArkFloat(val as number)
       case 'Bool':
         return ArkBoolean(val === 1)
       case 'Str':
@@ -112,8 +127,12 @@ export class Converter {
     if (val instanceof ArkVal) {
       return val
     }
-    if (!(val instanceof Map) && this.functions.kind(val) === kinds.Num) {
+    const kind = val instanceof Map ? undefined : this.functions.kind(val)
+    if (kind === kinds.Num) {
       return ArkNumber(this.functions.toNum(val))
+    }
+    if (kind === kinds.Float) {
+      return ArkFloat(this.functions.toFloat(val))
     }
     const res = this.objectToArk(val)
     this.originals.set(res, val)
@@ -156,6 +175,9 @@ export class Converter {
     if (typeof key === 'boolean') {
       return ArkBoolean(key)
     }
+    if (typeof key === 'symbol') {
+      return ArkFloat(keyToFloat(key))
+    }
     return key === undefined ? ArkVoid() : this.anyToArk(key)
   }
 
@@ -173,6 +195,9 @@ export class Converter {
   fromArk(val: ArkVal): AnyValue {
     if (val instanceof ArkNumberVal) {
       return this.functions.newNum(val.val)
+    }
+    if (val instanceof ArkFloatVal) {
+      return this.functions.newFloat(val.val)
     }
     if (val instanceof ArkBooleanVal) {
       return Number(val.val)

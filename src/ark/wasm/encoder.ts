@@ -123,6 +123,8 @@ const op = {
   i64RemS: [0x81],
   f64Abs: [0x99],
   f64Neg: [0x9A],
+  f64Ceil: [0x9B],
+  f64Floor: [0x9C],
   f64Trunc: [0x9D],
   f64Sqrt: [0x9F],
   f64Add: [0xA0],

@@ -8,7 +8,7 @@ export const boxedVoid = 2
 
 // The kinds of value, as told to JavaScript by the exported function `kind'.
 export const kinds = {
-  Num: 0, Bytes: 1, List: 2, object: 3, closure: 4, descriptor: 5,
+  Num: 0, Bytes: 1, List: 2, object: 3, closure: 4, descriptor: 5, Float: 6,
 }
 
 // The name given to the top level of a program, and to tasks that it launches.

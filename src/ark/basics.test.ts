@@ -8,7 +8,7 @@ import {
   debug,
 } from './util.js'
 import {
-  ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType,
+  ArkBooleanTraitType, ArkFloatTraitType, ArkNumberTraitType, ArkStringTraitType,
   ArkListTraitType, ArkMapTraitType, ArkVoidTraitType, ArkTypedId, toJs,
 } from './data.js'
 import {compile} from './reader.js'
@@ -48,6 +48,7 @@ testErrors('Expressions used in the wrong place', [
 
 testErrors('Malformed expressions', [
   [['str', 1], "Invalid 'str' str,1"],
+  [['float', 'a'], "Invalid 'float' float,a"],
   [['byte-string', 1, 256], "Invalid 'byte-string' byte-string,1,256"],
   [['byte-string', 'a'], "Invalid 'byte-string' byte-string,a"],
   [['let', 1], "Invalid 'let'"],
@@ -123,7 +124,7 @@ testGroup('Concrete values', [
 testGroup('Intrinsics', [
   ['["invoke",3,"add",4]', 7, ArkNumberTraitType],
   ['["invoke",["invoke",3,"add",4],"mul",5]', 35, ArkNumberTraitType],
-  ['"pi"', Math.PI, ArkNumberTraitType],
+  ['"pi"', Math.PI, ArkFloatTraitType],
   ['["seq","pi",["invoke",3,"add",5]]', 8, ArkNumberTraitType],
   ['["invoke",["invoke",3,"add",4],"equals",7]', true, ArkBooleanTraitType],
   ['["invoke",true,"not"]', false, ArkBooleanTraitType],

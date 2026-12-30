@@ -14,7 +14,7 @@ import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
 import {boxedVoid, topLevelName} from './constants.js'
 import {
-  type AnyValue, Converter, type Inspectors, type Key, type Makers, smallToArk,
+  type AnyValue, Converter, floatToKey, type Inspectors, type Key, keyToFloat, type Makers, smallToArk,
 } from './convert.js'
 import {getValue, type Outcome, Task} from './task.js'
 
@@ -89,9 +89,12 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
   },
   key: {
     fromNum: (x: number) => x,
+    fromFloat: floatToKey,
     fromSmall: (x: number) => toJs(smallToArk(x)),
     isNum: (key: Key) => (typeof key === 'number' ? 1 : 0),
     isSmall: (key: Key) => (typeof key === 'boolean' || key === undefined ? 1 : 0),
+    isFloat: (key: Key) => (typeof key === 'symbol' ? 1 : 0),
+    toFloat: keyToFloat,
     toNum: (key: number) => key,
     toSmall: (key: boolean | undefined) => (key === undefined ? boxedVoid : Number(key)),
   },

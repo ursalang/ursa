@@ -10,7 +10,7 @@ import {
   ArkProperty, ArkReturn, ArkSequence, ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, desugar,
 } from '../code.js'
 import {
-  ArkBooleanVal, ArkBytes, ArkListTraitType, ArkNumberTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
+  ArkBooleanVal, ArkBytes, ArkFloatVal, ArkListTraitType, ArkNumberTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
   associatedFnName,
 } from '../data.js'
 import {
@@ -29,7 +29,7 @@ import {
 
 // How a value is passed to JavaScript, which can only look inside a value if it
 // is an Any.
-export type JsRep = 'Num' | 'Bool' | 'Str' | 'Void' | 'Never' | 'Any'
+export type JsRep = 'Num' | 'Float' | 'Bool' | 'Str' | 'Void' | 'Never' | 'Any'
 
 export type WasmProgram = {
   bytes: Uint8Array<ArrayBuffer>
@@ -654,7 +654,7 @@ class Generator {
     }
     const mathFn = runtime.mathFn(fn.name)
     if (mathFn !== undefined) {
-      return asm`${this.expAs(args[0], 'Num')} ${mathFn} ${runtime.convert('Num', rep)}`
+      return asm`${this.expAs(args[0], 'Float')} ${mathFn} ${runtime.convert('Float', rep)}`
     }
     if (!outputFns.has(fn.name)) {
       return undefined
@@ -680,7 +680,7 @@ class Generator {
     const resultRep = this.repOf(exp)
     const definitions = this.info.methods(baseType(typeOf(obj)), prop)
     const callee = this.info.calleeOfCall(exp)
-    if (prop === 'equals' && !(rep === 'Num' && definitions.length === 0)) {
+    if (prop === 'equals' && !((rep === 'Num' || rep === 'Float') && definitions.length === 0)) {
       return asm`${this.equals(exp, rep, callee, definitions)} ${runtime.convert('Bool', resultRep)}`
     }
     if (callee !== undefined) {
@@ -949,7 +949,7 @@ class Generator {
   }
 
   private literal(val: ArkVal): Code {
-    if (val instanceof ArkNumberVal) {
+    if (val instanceof ArkNumberVal || val instanceof ArkFloatVal) {
       return asm`f64.const ${val.val}`
     }
     if (val instanceof ArkBooleanVal) {
@@ -979,7 +979,7 @@ class Generator {
     if (mathFn !== undefined) {
       return asm`${mathFn} ${this.runtime.convert('Fn', rep)}`
     }
-    return val instanceof ArkNumberVal || val instanceof ArkStringVal
+    return val instanceof ArkNumberVal || val instanceof ArkFloatVal || val instanceof ArkStringVal
       ? asm`${this.literal(val)} ${this.runtime.convert(this.runtime.repOf(val.type), rep)}`
       : asm`${this.runtime.hostValue(name)} ${this.runtime.convert('Any', rep)}`
   }

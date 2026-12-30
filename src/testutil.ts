@@ -47,7 +47,7 @@ const hasWasmtime = process.env.GITHUB_ACTIONS !== undefined
 // Check that a program gives the same result in Wasmtime as in Node. Programs
 // that use the host, or whose results Wasmtime cannot print, are not checked.
 export async function testWasmtime(t: ExecutionContext, program: WasmProgram, expected: unknown) {
-  if (!hasWasmtime || !['Num', 'Bool'].includes(program.resultRep)
+  if (!hasWasmtime || !['Num', 'Float', 'Bool'].includes(program.resultRep)
     || WebAssembly.Module.imports(new WebAssembly.Module(program.bytes)).length > 0) {
     return
   }

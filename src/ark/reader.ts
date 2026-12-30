@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
-  globals, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
+  globals, ArkVoid, ArkBoolean, ArkNumber, ArkFloat, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {
@@ -204,6 +204,11 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
             throw new ArkCompilerError(`Invalid 'str' ${value}`)
           }
           return new ArkLiteral(ArkString(value[1]))
+        case 'float':
+          if (value.length !== 2 || typeof value[1] !== 'number') {
+            throw new ArkCompilerError(`Invalid 'float' ${value}`)
+          }
+          return new ArkLiteral(ArkFloat(value[1]))
         case 'byte-string': {
           const bytes = value.slice(1)
           if (bytes.some((b) => !isByte(b))) {

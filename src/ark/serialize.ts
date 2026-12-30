@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkVoidTraitType,
+  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkFloatVal, ArkVoidTraitType,
 } from './data.js'
 import {
   type ArkExp, ArkSequence,
@@ -26,6 +26,7 @@ export const arkVersion = 1
 const keywords = new Set([
   'str',
   'byte-string',
+  'float',
   'let',
   'fn',
   'gen',
@@ -134,7 +135,7 @@ export function programToJs(program: ArkExp): ArkProgram {
     if (exp.debug.name !== undefined) {
       return exp.debug.name
     } else if (exp instanceof ArkLiteral) {
-      return valToJs(exp.val)
+      return exp.val instanceof ArkFloatVal ? ['float', exp.val.val] : valToJs(exp.val)
     } else if (exp instanceof ArkGenerator) {
       // A generator's types are those it yields and, if not Void, that it
       // is sent.

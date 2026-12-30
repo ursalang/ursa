@@ -14,7 +14,7 @@ import {runWasm} from '../ark/wasm/run.js'
 
 import {testUrsaGroup as testGroup, testUrsaRelaxedGroup as testRelaxedGroup} from '../testutil.js'
 import {
-  ArkVoidTraitType, ArkBooleanTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
+  ArkVoidTraitType, ArkBooleanTraitType, ArkFloatTraitType, ArkNumberTraitType, ArkStringTraitType, ArkBytesTraitType,
   ArkMapTraitType, ArkListTraitType, type ArkStruct, type ArkNumberVal,
 } from '../ark/data.js'
 import {
@@ -57,11 +57,11 @@ testGroup('Intrinsics', [
 ])
 
 testGroup('Globals', [
-  ['pi', Math.PI, ArkNumberTraitType],
+  ['pi', Math.PI, ArkFloatTraitType],
 ])
 
 testGroup('Sequences', [
-  ['{ pi }', Math.PI, ArkNumberTraitType],
+  ['{ pi }', Math.PI, ArkFloatTraitType],
   ['{ pi; 3+4 }', 7, ArkNumberTraitType],
   ['{ pi; 3+4; }', 7, ArkNumberTraitType],
 ])
@@ -2563,7 +2563,7 @@ Line 1, col 63:
 Member \`contents' of variant DirValue.File should be Bytes, but is Str`)
 
 testGroup('Prelude', [
-  ['[sqrt(4), exp(0), log(1), sin(0), cos(0), tan(0)]', [2, 1, 0, 0, 1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['[sqrt(4), exp(0), log(1), sin(0), cos(0), tan(0)]', [2, 1, 0, 0, 1, 0], new ArkInstantiatedType(ArkListTraitType, [ArkFloatTraitType])],
   ['infinity > 1000000000', true, ArkBooleanTraitType],
   ['var t = 0; for i in range(4) { t := t + i }; t', 6, ArkNumberTraitType],
 ])

@@ -158,34 +158,58 @@ ArkStringTraitType.methods = new Map([
   ['padEnd', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('width', ArkNumberTraitType), new ArkTypedId('pad', ArkStringTraitType)], ArkStringTraitType), false, 1)],
 ])
 
+// Floating-point numbers, in the 64-bit format of IEEE 754.
+export const ArkFloatTraitType = new ArkTraitType('Float')
+
+function method(params: [name: string, type: ArkType][], returnType: ArkType): ArkMethodType {
+  return new ArkMethodType(new ArkFnType(
+    [new ArkTypedId('self', ArkSelfType), ...params.map(([name, type]) => new ArkTypedId(name, type))],
+    returnType,
+  ))
+}
+
+// The methods that Num and Float both have, given which of them it is.
+function numberMethods(type: ArkTraitType): [string, ArkMethodType][] {
+  return [
+    ['toString', method([], ArkStringTraitType)],
+    ['toFixed', method([['digits', ArkNumberTraitType]], ArkStringTraitType)],
+    ...['pos', 'neg', 'floor', 'ceil', 'round', 'trunc'].map((name): [string, ArkMethodType] => (
+      [name, method([], type)]
+    )),
+    ...['lt', 'leq', 'gt', 'geq'].map((name): [string, ArkMethodType] => (
+      [name, method([['right', ArkSelfType]], ArkBooleanTraitType)]
+    )),
+    ...['add', 'sub', 'mul', 'div', 'mod', 'exp'].map((name): [string, ArkMethodType] => (
+      [name, method([['right', ArkSelfType]], type)]
+    )),
+  ]
+}
+
 ArkNumberTraitType.methods = new Map([
-  ['toString', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkStringTraitType))],
-  ['toFixed', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('digits', ArkNumberTraitType)], ArkStringTraitType))],
-  ['pos', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['neg', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseNot', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
-  ['lt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['leq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['gt', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['geq', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkBooleanTraitType))],
-  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['add', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['sub', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['mul', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['div', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['mod', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['exp', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseAnd', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseOr', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['bitwiseXor', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftLeft', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftRight', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
-  ['shiftRightArith', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('right', ArkSelfType)], ArkNumberTraitType))],
+  ...numberMethods(ArkNumberTraitType),
+  ['toFloat', method([], ArkFloatTraitType)],
+  ['isWhole', method([], ArkBooleanTraitType)],
+  ['bitwiseNot', method([], ArkNumberTraitType)],
+  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight', 'shiftRightArith'].map(
+    (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], ArkNumberTraitType)],
+  ),
 ])
-ArkNumberTraitType.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
+ArkFloatTraitType.methods = new Map([
+  ...numberMethods(ArkFloatTraitType),
+  ['toNum', method([], ArkNumberTraitType)],
+  ['isNan', method([], ArkBooleanTraitType)],
+  ['isFinite', method([], ArkBooleanTraitType)],
+])
+for (const ty of [ArkNumberTraitType, ArkFloatTraitType]) {
+  ty.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
+}
 
 export class ArkNumberVal extends ArkConcreteVal<number> {
   type = ArkNumberTraitType
+}
+
+export class ArkFloatVal extends ArkConcreteVal<number> {
+  type = ArkFloatTraitType
 }
 
 export class ArkStringVal extends ArkConcreteVal<string> {
@@ -228,6 +252,10 @@ export function ArkBoolean(b: boolean) {
 }
 export function ArkNumber(n: number) {
   return intern<ArkNumberVal, number>(ArkNumberVal, n)
+}
+// Floats are not interned, as Num has the same JavaScript values.
+export function ArkFloat(n: number) {
+  return new ArkFloatVal(n)
 }
 export function ArkString(s: string) {
   return intern<ArkStringVal, string>(ArkStringVal, s)
@@ -746,6 +774,7 @@ export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
   [ArkVoidTraitType, new ArkStructDescriptor('Void', [])],
   [ArkBooleanTraitType, new ArkStructDescriptor('Bool', [])],
   [ArkNumberTraitType, new ArkStructDescriptor('Num', [])],
+  [ArkFloatTraitType, new ArkStructDescriptor('Float', [])],
   [ArkStringTraitType, new ArkStructDescriptor('Str', [])],
   [ArkBytesTraitType, new ArkStructDescriptor('Bytes', [])],
   [ArkListTraitType, new ArkStructDescriptor('List', [])],
@@ -765,7 +794,7 @@ function jsGlobal(name: string): ArkVal {
 
 function mathFn(name: string, fn: (x: number) => number): [string, ArkVal] {
   return [name, new NativeFn(
-    [new ArkTypedId('x', ArkNumberTraitType)], ArkNumberTraitType, (x: ArkNumberVal) => ArkNumber(fn(x.val)),
+    [new ArkTypedId('x', ArkFloatTraitType)], ArkFloatTraitType, (x: ArkFloatVal) => ArkFloat(fn(x.val)),
   )]
 }
 
@@ -825,8 +854,8 @@ export const globals = new Map<string, ArkVal>([
   ))],
 
   // Maths.
-  ['pi', ArkNumber(Math.PI)],
-  ['infinity', ArkNumber(Infinity)],
+  ['pi', ArkFloat(Math.PI)],
+  ['infinity', ArkFloat(Infinity)],
   mathFn('sqrt', Math.sqrt),
   mathFn('exp', Math.exp),
   mathFn('log', Math.log),
@@ -939,6 +968,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Void', ArkVoidTraitType],
   ['Bool', ArkBooleanTraitType],
   ['Num', ArkNumberTraitType],
+  ['Float', ArkFloatTraitType],
   ['Str', ArkStringTraitType],
   ['Bytes', ArkBytesTraitType],
 
