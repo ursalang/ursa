@@ -9,6 +9,7 @@ import {
   globals, ArkVoid, ArkBoolean, ArkNumber, ArkFloat, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
+import {parseExact} from './exact.js'
 import {
   type ArkType, ArkStructType, ArkEnumType,
 } from './type.js'
@@ -191,6 +192,9 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
     return new ArkLiteral(ArkBoolean(value))
   }
   if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new ArkCompilerError(`Invalid number ${value}: use 'num' or 'float'`)
+    }
     return new ArkLiteral(ArkNumber(value))
   }
   if (typeof value === 'string') {
@@ -204,6 +208,11 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
             throw new ArkCompilerError(`Invalid 'str' ${value}`)
           }
           return new ArkLiteral(ArkString(value[1]))
+        case 'num':
+          if (value.length !== 2 || typeof value[1] !== 'string' || !/^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(value[1])) {
+            throw new ArkCompilerError(`Invalid 'num' ${value}`)
+          }
+          return new ArkLiteral(ArkNumber(parseExact(value[1])))
         case 'float':
           if (value.length !== 2 || typeof value[1] !== 'number') {
             throw new ArkCompilerError(`Invalid 'float' ${value}`)

@@ -80,6 +80,7 @@ import {
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
 import {ArkCompilerError} from './error.js'
+import {exactToNumber} from './exact.js'
 import {type Session} from './session.js'
 
 // Whether a function type is that of a generator's step, fn(T): Step<T, R>.
@@ -416,7 +417,7 @@ function literalToFloat(exp: ArkExp) {
     [exp.obj, ...exp.args].forEach(literalToFloat)
   } else {
     const literal = exp as ArkLiteral
-    literal.val = ArkFloat((literal.val as ArkNumberVal).val)
+    literal.val = ArkFloat(exactToNumber((literal.val as ArkNumberVal).val))
   }
   exp.type = ArkFloatTraitType
 }
@@ -2013,7 +2014,7 @@ class TypeChecker {
       // If the object is a literal number, it has the type of the other operand.
       const [otherType] = argTypes.map(prune)
       const hasOtherType = argTypes.length === 1 && isLiteralNumber(exp.obj) && !ArkStructTraitType.methods.has(exp.prop)
-        ? isFloat(otherType) || isUnknown(otherType)
+        ? isFloat(otherType) || isUnknown(otherType) || (otherType === ArkAnyType && arithmeticMethods.has(exp.prop))
         : exp.prop === 'equals' && isFloat(otherType) && isLiteralNumber(exp.obj)
       return this.invoke(exp, hasOtherType ? otherType : objType, argTypes)
     } else if (exp instanceof ArkAssociatedFn) {

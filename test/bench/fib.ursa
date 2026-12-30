@@ -2,4 +2,4 @@
 let fib = fn(n: Num): Num {
     if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 }
-fib(23)
+fib(32)

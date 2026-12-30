@@ -22,7 +22,7 @@ import tmp from 'tmp'
 
 import programVersion from '../version.js'
 import {debug} from '../ark/util.js'
-import {toJs, ArkVoid, type ArkVal} from '../ark/data.js'
+import {toDisplay, ArkVoid, type ArkVal} from '../ark/data.js'
 import {type ArkExp} from '../ark/code.js'
 import {compile as arkCompile} from '../ark/reader.js'
 import {Session} from '../ark/session.js'
@@ -352,7 +352,7 @@ async function repl(args: Args, session = new Session(), engine = new Engine(tru
       const exp = compile({...args, relaxed: args.relaxed ?? true}, source, session)
       result = await engine.run(exp, interrupt.signal)
       if (result !== ArkVoid()) {
-        debug(toJs(result))
+        debug(toDisplay(result))
       }
     } catch (error) {
       undoDeclarations()

@@ -87,14 +87,14 @@ Line 2, col 1:
 Error: ENOENT: no such file or directory, open '/nonexistent'`)
 
 testRuntimeError('A JavaScript value cannot be converted', `\
-use js.BigInt
-BigInt(3)`, `\
+use js.Symbol
+Symbol("s")`, `\
 Line 2, col 1:
-  1 | use js.BigInt
-> 2 | BigInt(3)
+  1 | use js.Symbol
+> 2 | Symbol("s")
       ^~~~~~
 
-Cannot convert JavaScript value 3`)
+Cannot convert JavaScript value Symbol(s)`)
 
 testRuntimeError('An error in a function called from JavaScript', `\
 use js.navigator

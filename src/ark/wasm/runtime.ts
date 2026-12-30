@@ -14,16 +14,18 @@ import {
   ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType,
   type ArkType, ArkUnknownType, prune, typeName,
 } from '../type.js'
-import {boxedVoid, kinds} from './constants.js'
+import {boxedFalse, boxedVoid, kinds} from './constants.js'
 import {
   anyref, arrayref, type Assembler, assembler, type Code, externref, f64, type Func, funcref, type Global, i32, i8,
   ModuleBuilder, nonNullExtern, refNull, type ValType,
 } from './encoder.js'
+import {Numbers} from './numbers.js'
 import {baseType} from './variables.js'
 
 // How a value is represented. The static type of a value gives its
 // representation:
-// - Num is an f64, and Bool an i32;
+// - Num is an anyref: see `Numbers';
+// - Float is an f64, and Bool an i32;
 // - Void has no representation, as it has only one value;
 // - Never is for expressions that do not return a value;
 // - Str is a string of the host, and Map a map of the host, both externrefs;
@@ -31,8 +33,8 @@ import {baseType} from './variables.js'
 // - Fn is a reference to a closure: see `Runtime.closureType';
 // - a StructRep is a reference to an object: see `Runtime.objectType';
 // - Any, which is also used for type parameters and traits, is an anyref to a
-//   boxed value: a Num is in a struct, a Bool is the i31 0 or 1, `void' is the
-//   i31 `boxedVoid', and others are the same as above. It may also be an object
+//   boxed value: a Float is in a struct, a Bool is the i31 `boxedFalse' or
+//   `boxedTrue', `void' is the i31 `boxedVoid', and others are the same as above. It may also be an object
 //   of the host, such as a Dir, an Operation, or a JavaScript object or
 //   function: see `Runtime.host'.
 export type Rep = 'Num' | 'Float' | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
@@ -104,12 +106,11 @@ const maxSharedNames = 4096
 const ticksPerPause = 2 ** 22
 
 // A method of a built-in type. `code' follows its operands: the object and
-// the arguments, each of which is followed by `operandCode'.
-type BuiltinMethod = {
+// the arguments.
+export type BuiltinMethod = {
   params: Rep[]
   result: Rep
   code: Code
-  operandCode?: Code
 }
 
 const asm = assembler([])
@@ -123,38 +124,28 @@ export function locate(code: Code, loc: Interval | undefined): Code {
   return code.flatMap((item, i) => (typeof code[i + 1] === 'object' && 'code' in (code[i + 1] as object) ? [loc, item] : [item]))
 }
 
-const binary = (result: Rep, code: Code, params: Rep[] = ['Num']): BuiltinMethod => ({params, result, code})
+const binary = (result: Rep, code: Code, params: Rep[]): BuiltinMethod => ({params, result, code})
 const unary = (result: Rep, code: Code): BuiltinMethod => ({params: [], result, code})
 
-const numMethods = new Map<string, BuiltinMethod>([
-  ['equals', binary('Bool', asm`f64.eq`)],
-  ['lt', binary('Bool', asm`f64.lt`)],
-  ['leq', binary('Bool', asm`f64.le`)],
-  ['gt', binary('Bool', asm`f64.gt`)],
-  ['geq', binary('Bool', asm`f64.ge`)],
-  ['pos', unary('Num', [])],
-  ['neg', unary('Num', asm`f64.neg`)],
-  ['add', binary('Num', asm`f64.add`)],
-  ['sub', binary('Num', asm`f64.sub`)],
-  ['mul', binary('Num', asm`f64.mul`)],
-  ['div', binary('Num', asm`f64.div`)],
-  ['floor', unary('Num', asm`f64.floor`)],
-  ['ceil', unary('Num', asm`f64.ceil`)],
-  ['trunc', unary('Num', asm`f64.trunc`)],
+const floatMethods = new Map<string, BuiltinMethod>([
+  ['pos', unary('Float', [])],
+  ['neg', unary('Float', asm`f64.neg`)],
+  ['add', binary('Float', asm`f64.add`, ['Float'])],
+  ['sub', binary('Float', asm`f64.sub`, ['Float'])],
+  ['mul', binary('Float', asm`f64.mul`, ['Float'])],
+  ['div', binary('Float', asm`f64.div`, ['Float'])],
+  ['floor', unary('Float', asm`f64.floor`)],
+  ['ceil', unary('Float', asm`f64.ceil`)],
+  ['trunc', unary('Float', asm`f64.trunc`)],
+  ['isFinite', unary('Bool', asm`f64.abs f64.const ${Infinity} f64.lt`)],
 ])
 
-// The names of methods that compare numbers.
-const comparisons = new Set(['equals', 'lt', 'leq', 'gt', 'geq'])
-
-// The methods of Num that work on 32-bit integers.
-const intMethods = new Map<string, BuiltinMethod>([
-  ['bitwiseNot', unary('Num', asm`i32.const -1 i32.xor f64.convert_i32_s`)],
-  ['bitwiseAnd', binary('Num', asm`i32.and f64.convert_i32_s`)],
-  ['bitwiseOr', binary('Num', asm`i32.or f64.convert_i32_s`)],
-  ['bitwiseXor', binary('Num', asm`i32.xor f64.convert_i32_s`)],
-  ['shiftLeft', binary('Num', asm`i32.shl f64.convert_i32_s`)],
-  ['shiftRight', binary('Num', asm`i32.shr_s f64.convert_i32_s`)],
-  ['shiftRightArith', binary('Num', asm`i32.shr_u f64.convert_i32_u`)],
+const floatComparisons = new Map<string, Code>([
+  ['equals', asm`f64.eq`],
+  ['lt', asm`f64.lt`],
+  ['leq', asm`f64.le`],
+  ['gt', asm`f64.gt`],
+  ['geq', asm`f64.ge`],
 ])
 
 const builtinReps = new Map<ArkType, Rep>([
@@ -178,12 +169,10 @@ const builtinReps = new Map<ArkType, Rep>([
 export class Runtime {
   readonly module = new ModuleBuilder()
 
-  // A boxed Num.
-  readonly boxedNumType = this.module.structType([{type: f64}])
+  readonly numbers = new Numbers(this)
 
-  // A boxed Float. Its field is mutable only to make its type differ from that of a
-  // boxed Num.
-  readonly boxedFloatType = this.module.structType([{type: f64, isMutable: true}])
+  // A boxed Float.
+  readonly boxedFloatType = this.module.structType([{type: f64}])
 
   // A closure: a struct whose first field is a function with the type given by
   // `codeType'. The closure of a function with captures has a subtype, with a
@@ -214,9 +203,9 @@ export class Runtime {
   readonly objectRef = refNull(this.objectType)
 
   // A list: the array that holds its items, which may be longer than the list;
-  // and its length. If every item so far is a Num, the array may be of f64s;
+  // and its length. If every item so far is a Float, the array may be of f64s;
   // otherwise it is of anyrefs.
-  readonly numsType = this.module.arrayType(f64)
+  readonly floatsType = this.module.arrayType(f64)
 
   readonly itemsType = this.membersType
 
@@ -313,7 +302,6 @@ export class Runtime {
       return [this.objectRef]
     }
     switch (rep) {
-      case 'Num':
       case 'Float':
         return [f64]
       case 'Bool':
@@ -327,12 +315,23 @@ export class Runtime {
         return [this.listRef]
       case 'Fn':
         return [this.closureRef]
+      case 'Num':
       case 'Any':
         return [anyref]
       case 'Void':
       case 'Never':
         return []
     }
+  }
+
+  // The value types that hold a representation when it is passed to JavaScript.
+  jsResults(rep: Rep): ValType[] {
+    return rep === 'Num' ? [externref] : this.results(rep)
+  }
+
+  // Convert the value on the stack to pass it to JavaScript.
+  toJs(rep: Rep): Code {
+    return rep === 'Num' ? asm`call ${this.numbers.toHost()}` : []
   }
 
   // The type of the function in a closure: it takes the closure and boxed
@@ -369,17 +368,16 @@ export class Runtime {
       return []
     }
     switch (rep) {
-      case 'Num':
-        return asm`struct.new ${this.boxedNumType}`
       case 'Float':
         return asm`struct.new ${this.boxedFloatType}`
       case 'Bool':
-        return asm`ref.i31`
+        return asm`i32.const ${boxedFalse} i32.or ref.i31`
       case 'Void':
         return asm`i32.const ${boxedVoid} ref.i31`
       case 'Str':
       case 'Map':
         return asm`any.convert_extern`
+      case 'Num':
       case 'Bytes':
       case 'List':
       case 'Fn':
@@ -395,11 +393,11 @@ export class Runtime {
     }
     switch (rep) {
       case 'Num':
-        return asm`ref.cast ${this.boxedNumType} struct.get ${this.boxedNumType} 0`
+        return asm`call ${this.numbers.toNum()}`
       case 'Float':
         return asm`ref.cast ${this.boxedFloatType} struct.get ${this.boxedFloatType} 0`
       case 'Bool':
-        return asm`ref.cast i31 i31.get_s`
+        return asm`call ${this.toBool()}`
       case 'Str':
         return asm`extern.convert_any call ${this.str('cast', [externref], [nonNullExtern])}`
       case 'Map':
@@ -414,6 +412,13 @@ export class Runtime {
       case 'Never':
         return asm`call ${this.toFn()}`
     }
+  }
+
+  private toBool(): Func {
+    return this.func('to Bool', {v: anyref}, [i32], {i: i32}, (a) => a`
+      local.get $v ref.cast i31 i31.get_s i32.const ${boxedFalse} i32.sub local.tee $i i32.const 1 i32.gt_u
+      if void unreachable end
+      local.get $i`)
   }
 
   private toFn(): Func {
@@ -523,6 +528,18 @@ export class Runtime {
     return global
   }
 
+  // The same, for a value of type Any that can only be computed when the program
+  // starts.
+  lateConstant(name: string, value: Code): Global {
+    let global = this.constants.get(name)
+    if (global === undefined) {
+      global = this.module.addGlobal({type: anyref, isMutable: true, init: asm`ref.null any`})
+      this.constants.set(name, global)
+      this.init.push(...asm`${value} global.set ${global}`)
+    }
+    return global
+  }
+
   // The same, for a value that the modules of a session must share. Its name is
   // that of a global variable of Ark, so is not the same as any of the names
   // given to a session's variables.
@@ -584,14 +601,7 @@ export class Runtime {
 
   // The value of one of Ark's globals.
   hostValue(name: string): Code {
-    const key = `value ${name}`
-    let global = this.constants.get(key)
-    if (global === undefined) {
-      global = this.module.addGlobal({type: anyref, isMutable: true, init: asm`ref.null any`})
-      this.constants.set(key, global)
-      this.init.push(...asm`call ${this.host(name, [], [anyref], 'value')} global.set ${global}`)
-    }
-    return asm`global.get ${global}`
+    return asm`global.get ${this.lateConstant(`value ${name}`, asm`call ${this.host(name, [], [anyref], 'value')}`)}`
   }
 
   private hostClosure(fn: Code): Code {
@@ -691,7 +701,7 @@ export class Runtime {
     const list = {l: anyref}
     const theList = asm`local.get 0 ref.cast ${this.listType}`
     return [
-      this.func('newNum', {n: f64}, [anyref], {}, (a) => a`local.get $n ${this.convert('Num', 'Any')}`),
+      this.func('newNum', {n: externref}, [anyref], {}, (a) => a`local.get $n call ${this.numbers.fromHost()}`),
       this.func('newFloat', {n: f64}, [anyref], {}, (a) => a`local.get $n ${this.convert('Float', 'Any')}`),
       this.func('newList', {}, [anyref], {}, (a) => a`
         i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`),
@@ -939,7 +949,6 @@ export class Runtime {
   // The descriptor of any value that has methods, or null.
   descriptorOf(): Func {
     const cases: [number, ArkType][] = [
-      [this.boxedNumType, ArkNumberTraitType],
       [this.boxedFloatType, ArkFloatTraitType],
       [this.listType, ArkListTraitType],
       [this.bytesType, ArkBytesTraitType],
@@ -949,6 +958,8 @@ export class Runtime {
       if void local.get $v ref.cast ${this.objectType} struct.get ${this.objectType} 0 return end
       ${cases.flatMap(([type, ty]) => a`
         local.get $v ref.test ${type} if void ${this.builtinDescriptor(ty)} return end`)}
+      local.get $v call ${this.numbers.isNum()}
+      if void ${this.builtinDescriptor(ArkNumberTraitType)} return end
       local.get $v ref.test i31
       if void
         local.get $v ref.cast i31 i31.get_s i32.const ${boxedVoid} i32.eq
@@ -1034,10 +1045,8 @@ export class Runtime {
         local.get $m struct.get ${this.closureType} 0 ref.cast ${this.codeType(2)} call_ref ${this.codeType(2)}
         ${this.convert('Any', 'Bool')} return
       end
-      ${bothAre(a, this.boxedNumType)}
-      if void
-        local.get $x ${this.convert('Any', 'Num')} local.get $y ${this.convert('Any', 'Num')} f64.eq return
-      end
+      local.get $x call ${this.numbers.isNum()} local.get $y call ${this.numbers.isNum()} i32.and
+      if void local.get $x local.get $y ${this.numbers.method('equals')!.code} return end
       ${bothAre(a, this.boxedFloatType)}
       if void
         local.get $x ${this.convert('Any', 'Float')} local.get $y ${this.convert('Any', 'Float')}
@@ -1061,14 +1070,14 @@ export class Runtime {
   // Built-in methods.
 
   // A method of a built-in type, or undefined if the type does not have it.
-  // `ofNums' says that a list's items are known to be Nums.
-  builtinMethod(rep: Rep, name: string, ofNums = false): BuiltinMethod | undefined {
+  // `ofFloats' says that a list's items are known to be Floats.
+  builtinMethod(rep: Rep, name: string, ofFloats = false): BuiltinMethod | undefined {
     if (rep instanceof StructRep) {
       return builtinDescriptors.has(rep.type) ? this.enumMethod(rep, name) : undefined
     }
     switch (rep) {
       case 'Num':
-        return this.numMethod(name)
+        return this.numbers.method(name)
       case 'Float':
         return this.floatMethod(name)
       case 'Bool':
@@ -1083,7 +1092,7 @@ export class Runtime {
       case 'Bytes':
         return this.bytesMethod(name)
       case 'List':
-        return this.listMethod(name, ofNums)
+        return this.listMethod(name, ofFloats)
       case 'Map':
         return this.mapMethod(name)
       case 'Fn':
@@ -1116,73 +1125,45 @@ export class Runtime {
     })}`
   }
 
-  private numMethod(name: string): BuiltinMethod | undefined {
-    if (name === 'mod') {
-      return binary('Num', asm`call ${this.mod()}`)
-    }
-    if (name === 'exp') {
-      return binary('Num', asm`call ${this.imported('num', 'exp', [f64, f64], [f64])}`)
-    }
-    if (name === 'toString') {
-      return unary('Str', asm`call ${this.imported('num', 'toString', [f64], [externref])}`)
-    }
-    if (name === 'toFixed') {
-      return binary('Str', asm`call ${this.imported('num', 'toFixed', [f64, f64], [externref])}`)
-    }
-    if (name === 'round') {
-      return unary('Num', asm`call ${this.round()}`)
-    }
-    if (name === 'isWhole') {
-      return unary('Bool', asm`call ${this.func('Num.isWhole', {x: f64}, [i32], {}, (a) => a`
-        local.get $x f64.trunc local.get $x f64.eq`)}`)
-    }
-    if (name === 'toFloat') {
-      return unary('Float', [])
-    }
-    const intMethod = intMethods.get(name)
-    return intMethod === undefined
-      ? numMethods.get(name)
-      : {...intMethod, operandCode: asm`call ${this.toInt32()}`}
-  }
-
   private floatMethod(name: string): BuiltinMethod | undefined {
-    if (comparisons.has(name)) {
+    const comparison = floatComparisons.get(name)
+    if (comparison !== undefined) {
       // Every comparison of a NaN is false.
       return binary('Bool', asm`call ${this.func(`Float.${name}`, {x: f64, y: f64}, [i32], {}, (a) => a`
-        local.get $x local.get $y ${numMethods.get(name)!.code}
+        local.get $x local.get $y ${comparison}
         if void i32.const 1 return end
         local.get $x local.get $x f64.eq local.get $y local.get $y f64.eq i32.and i32.eqz
         if void ${this.error('A NaN cannot be compared: use `isNan\' to test for one')} end
         i32.const 0`)}`, ['Float'])
     }
     switch (name) {
+      case 'mod':
+      case 'exp':
+        return binary('Float', asm`call ${this.imported('float', name, [f64, f64], [f64])}`, ['Float'])
+      case 'round':
+        return unary('Float', asm`call ${this.round()}`)
       case 'isNan':
         return unary('Bool', asm`call ${this.func('Float.isNan', {x: f64}, [i32], {}, (a) => a`
           local.get $x local.get $x f64.ne`)}`)
-      case 'isFinite':
-        return unary('Bool', asm`f64.abs f64.const ${Infinity} f64.lt`)
       case 'toNum':
-        return unary('Num', asm`call ${this.func('Float.toNum', {x: f64}, [f64], {}, (a) => a`
+        return unary('Num', asm`call ${this.func('Float.toNum', {x: f64}, [anyref], {}, (a) => a`
           local.get $x f64.abs f64.const ${Infinity} f64.lt i32.eqz
           if void ${this.error('toNum: only a finite Float can be converted to a Num')} end
-          local.get $x`)}`)
+          local.get $x call ${this.numbers.fromFloat()}`)}`)
+      case 'toString':
+        return unary('Str', asm`call ${this.imported('float', name, [f64], [externref])}`)
       case 'toFixed':
-        return this.numMethod(name)
-      case 'toFloat':
-      case 'isWhole':
-        return undefined
-      default: {
-        const method = intMethods.has(name) ? undefined : this.numMethod(name)
-        const toFloat = (rep: Rep) => (rep === 'Num' ? 'Float' : rep)
-        return method && {...method, params: method.params.map(toFloat), result: toFloat(method.result)}
-      }
+        return binary('Str', asm`
+          call ${this.numbers.toHost()} call ${this.imported('float', name, [f64, externref], [externref])}`, ['Num'])
+      default:
+        return floatMethods.get(name)
     }
   }
 
   // Round to the nearest whole number, or, halfway between two, to the one
   // further from 0.
   private round(): Func {
-    return this.func('Num.round', {x: f64}, [f64], {t: f64}, (a) => a`
+    return this.func('Float.round', {x: f64}, [f64], {t: f64}, (a) => a`
       local.get $x f64.trunc local.set $t
       local.get $x local.get $t f64.sub f64.abs f64.const 0.5 f64.ge
       if f64 local.get $t f64.const 1 local.get $x f64.copysign f64.add else local.get $t end`)
@@ -1211,55 +1192,25 @@ export class Runtime {
       : undefined
   }
 
-  // Convert a Num to a 32-bit integer, as JavaScript's bitwise operators do:
-  // discard the fraction, then take the remainder modulo 2^32. NaN and the
-  // infinities give 0: the operations used for large numbers are exact, but
-  // give NaN for an infinity, and NaN is converted to 0.
-  private toInt32(): Func {
-    return this.func('toInt32', {x: f64}, [i32], {}, (a) => a`
-      local.get $x f64.abs f64.const ${2 ** 63} f64.lt
-      if i32 local.get $x i64.trunc_sat_f64_s i32.wrap_i64
-      else
-        local.get $x
-        local.get $x f64.const ${2 ** 32} f64.div f64.trunc f64.const ${2 ** 32} f64.mul
-        f64.sub i64.trunc_sat_f64_s i32.wrap_i64
-      end`)
-  }
-
-  // The remainder of a division, which has the sign of the dividend. If both
-  // operands are integers that an i64 can hold, use integer division;
-  // otherwise, call the host.
-  private mod(): Func {
-    const isInteger = (n: Code) => asm`
-      ${n} ${n} f64.trunc f64.eq ${n} f64.abs f64.const ${2 ** 63} f64.lt i32.and`
-    return this.func('mod', {x: f64, y: f64}, [f64], {}, (a) => a`
-      ${isInteger(a`local.get $x`)} ${isInteger(a`local.get $y`)} i32.and
-      local.get $y f64.const 0 f64.ne i32.and
-      if f64
-        local.get $x i64.trunc_sat_f64_s local.get $y i64.trunc_sat_f64_s i64.rem_s f64.convert_i64_s
-        local.get $x f64.copysign
-      else
-        local.get $x local.get $y call ${this.imported('num', 'mod', [f64, f64], [f64])}
-      end`)
-  }
-
   // Convert the index of an element to an i32, after checking that it is a
   // whole number less than `end'.
   private checkIndex(method: string): Func {
-    return this.func(`check index for ${method}`, {n: f64, end: i32}, [i32], {i: i32}, (a) => a`
-      local.get $n i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $n f64.eq
-      local.get $i local.get $end i32.lt_u i32.and i32.eqz
-      if void local.get $n call ${this.imported('index', method, [f64], [])} unreachable end
-      local.get $i`)
+    return this.func(`check index for ${method}`, {n: anyref, end: i32}, [i32], {i: i32}, (a) => a`
+      local.get $n ref.test i31
+      if void
+        local.get $n ref.cast i31 i31.get_s local.tee $i local.get $end i32.lt_u
+        if void local.get $i return end
+      end
+      local.get $n call ${this.numbers.toHost()} call ${this.imported('index', method, [externref], [])} unreachable`)
   }
 
   // The position in a list that an argument of `slice' gives, or the default
   // if it is not a Num. A negative argument counts from the end.
   private sliceIndex(): Func {
     return this.func('slice index', {v: anyref, len: i32, default: i32}, [i32], {n: f64}, (a) => a`
-      local.get $v ref.test ${this.boxedNumType} i32.eqz
+      local.get $v call ${this.numbers.isNum()} i32.eqz
       if void local.get $default return end
-      local.get $v ${this.convert('Any', 'Num')} f64.trunc local.tee $n f64.const 0 f64.lt
+      local.get $v ${this.numbers.method('trunc')!.code} call ${this.numbers.toFloat()} local.tee $n f64.const 0 f64.lt
       if void
         local.get $n local.get $len f64.convert_i32_s f64.add local.set $n
       end
@@ -1285,19 +1236,19 @@ export class Runtime {
       }
       case 'padStart':
       case 'padEnd':
-        return binary('Str', asm`call ${this.func(`Str.${name}`, {s: str, width: f64, pad: anyref}, [externref], {}, (a) => a`
-          local.get $s local.get $width
+        return binary('Str', asm`call ${this.func(`Str.${name}`, {s: str, width: anyref, pad: anyref}, [externref], {}, (a) => a`
+          local.get $s local.get $width call ${this.numbers.toHost()}
           local.get $pad extern.convert_any call ${this.isStr()}
           if externref local.get $pad extern.convert_any else ${this.stringConstant(' ')} end
-          call ${this.imported('str', name, [str, f64, str], [externref])}`)}`, ['Num', 'Any'])
+          call ${this.imported('str', name, [str, externref, str], [externref])}`)}`, ['Num', 'Any'])
       case 'len':
-        return unary('Num', asm`call ${this.str('length', [str], [i32])} f64.convert_i32_s`)
+        return unary('Num', asm`call ${this.str('length', [str], [i32])} ref.i31`)
       case 'get':
-        return binary('Str', asm`call ${this.func('Str.get', {s: str, n: f64}, [externref], {i: i32}, (a) => a`
+        return binary('Str', asm`call ${this.func('Str.get', {s: str, n: anyref}, [externref], {i: i32}, (a) => a`
           local.get $s
           local.get $n local.get $s call ${this.str('length', [str], [i32])} call ${this.checkIndex('get')}
           local.tee $i local.get $i i32.const 1 i32.add
-          call ${this.str('substring', [str, i32, i32], [nonNullExtern])}`)}`)
+          call ${this.str('substring', [str, i32, i32], [nonNullExtern])}`)}`, ['Num'])
       case 'split':
         return binary('List', asm`call ${this.imported('str', 'split', [str, str], [externref])} call ${this.listFromArray()}`, ['Str'])
       case 'iter':
@@ -1369,11 +1320,11 @@ export class Runtime {
       case 'equals':
         return binary('Bool', asm`call ${this.bytesEqual()}`, ['Bytes'])
       case 'len':
-        return unary('Num', asm`array.len f64.convert_i32_s`)
+        return unary('Num', asm`array.len ref.i31`)
       case 'get':
-        return binary('Num', asm`call ${this.func('Bytes.get', {b: bytes, n: f64}, [f64], {}, (a) => a`
+        return binary('Num', asm`call ${this.func('Bytes.get', {b: bytes, n: anyref}, [anyref], {}, (a) => a`
           local.get $b local.get $n local.get $b array.len call ${this.checkIndex('get')}
-          array.get_u ${type} f64.convert_i32_s`)}`)
+          array.get_u ${type} ref.i31`)}`, ['Num'])
       case 'add':
         return binary('Bytes', asm`call ${this.func('Bytes.add', {x: bytes, y: bytes}, [bytes], {r: bytes}, (a) => a`
           local.get $x array.len local.get $y array.len i32.add array.new_default ${type} local.tee $r
@@ -1413,12 +1364,12 @@ export class Runtime {
           'Bytes.iter',
           {b: bytes},
           [this.listRef],
-          {items: refNull(this.numsType), i: i32},
+          {items: refNull(this.itemsType), i: i32},
           (a) => a`
-            local.get $b array.len array.new_default ${this.numsType} local.set $items
+            local.get $b array.len array.new_default ${this.itemsType} local.set $items
             ${this.forEach(a, a`local.get $b array.len`, a`
               local.get $items local.get $i
-              local.get $b local.get $i array.get_u ${type} f64.convert_i32_s array.set ${this.numsType}`)}
+              local.get $b local.get $i array.get_u ${type} ref.i31 array.set ${this.itemsType}`)}
             local.get $items local.get $b array.len struct.new ${this.listType}`,
         )} ${this.listIter()}`)
       default:
@@ -1438,17 +1389,16 @@ export class Runtime {
   // Make Bytes from a list.
   bytesFromList(): Func {
     return this.func('bytes', {l: this.listRef}, [this.bytesRef], {
-      b: this.bytesRef, i: i32, v: anyref, n: f64,
+      b: this.bytesRef, i: i32, v: anyref, n: i32,
     }, (a) => a`
       local.get $l ${this.listLength()} array.new_default ${this.bytesType} local.set $b
       ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
-        f64.const -1 local.set $n
-        local.get $l local.get $i call ${this.listItem()} local.tee $v ref.test ${this.boxedNumType}
-        if void local.get $v ${this.convert('Any', 'Num')} local.set $n end
-        local.get $n f64.trunc local.get $n f64.eq
-        local.get $n f64.const 0 f64.ge i32.and local.get $n f64.const 255 f64.le i32.and i32.eqz
+        i32.const -1 local.set $n
+        local.get $l local.get $i call ${this.listItem()} local.tee $v ref.test i31
+        if void local.get $v ref.cast i31 i31.get_s local.set $n end
+        local.get $n i32.const 255 i32.gt_u
         if void local.get $v call ${this.inspecting('byte', 'invalid', [anyref], [])} unreachable end
-        local.get $b local.get $i local.get $n i32.trunc_sat_f64_s array.set ${this.bytesType}`)}
+        local.get $b local.get $i local.get $n array.set ${this.bytesType}`)}
       local.get $b`)
   }
 
@@ -1461,19 +1411,19 @@ export class Runtime {
   // Get an item, boxed, given its index.
   private listItem(): Func {
     return this.func('item of list', {l: this.listRef, i: i32}, [anyref], {}, (a) => a`
-      ${this.isNums(a)}
-      if anyref ${this.nums(a)} local.get $i array.get ${this.numsType} ${this.convert('Num', 'Any')}
+      ${this.isFloats(a)}
+      if anyref ${this.floats(a)} local.get $i array.get ${this.floatsType} ${this.convert('Float', 'Any')}
       else ${this.items(a)} local.get $i array.get ${this.itemsType}
       end`)
   }
 
   // Whether the items of the list $l are stored as f64s.
-  private isNums(a: Assembler): Code {
-    return a`local.get $l struct.get ${this.listType} 0 ref.test ${this.numsType}`
+  private isFloats(a: Assembler): Code {
+    return a`local.get $l struct.get ${this.listType} 0 ref.test ${this.floatsType}`
   }
 
-  private nums(a: Assembler): Code {
-    return a`local.get $l struct.get ${this.listType} 0 ref.cast ${this.numsType}`
+  private floats(a: Assembler): Code {
+    return a`local.get $l struct.get ${this.listType} 0 ref.cast ${this.floatsType}`
   }
 
   private items(a: Assembler): Code {
@@ -1485,17 +1435,17 @@ export class Runtime {
   private setListItem(): Func {
     const type = refNull(this.itemsType)
     return this.func('set item of list', {l: this.listRef, n: i32, v: anyref}, [], {items: type, i: i32}, (a) => a`
-      ${this.isNums(a)}
+      ${this.isFloats(a)}
       if void
-        local.get $v ref.test ${this.boxedNumType}
+        local.get $v ref.test ${this.boxedFloatType}
         if void
-          ${this.nums(a)} local.get $n local.get $v ${this.convert('Any', 'Num')} array.set ${this.numsType}
+          ${this.floats(a)} local.get $n local.get $v ${this.convert('Any', 'Float')} array.set ${this.floatsType}
           return
         end
-        ${this.nums(a)} array.len array.new_default ${this.itemsType} local.set $items
+        ${this.floats(a)} array.len array.new_default ${this.itemsType} local.set $items
         ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
           local.get $items local.get $i
-          ${this.nums(a)} local.get $i array.get ${this.numsType} ${this.convert('Num', 'Any')}
+          ${this.floats(a)} local.get $i array.get ${this.floatsType} ${this.convert('Float', 'Any')}
           array.set ${this.itemsType}`)}
         local.get $l local.get $items struct.set ${this.listType} 0
       end
@@ -1512,11 +1462,11 @@ export class Runtime {
         local.get $l local.get ${local} struct.set ${this.listType} 0
       end`
     return this.func('extend list', {l: this.listRef}, [i32], {
-      len: i32, nums: refNull(this.numsType), items: refNull(this.itemsType),
+      len: i32, floats: refNull(this.floatsType), items: refNull(this.itemsType),
     }, (a) => a`
       local.get $l ${this.listLength()} local.set $len
-      ${this.isNums(a)}
-      if void ${grow(a, this.nums(a), this.numsType, a`$nums`)}
+      ${this.isFloats(a)}
+      if void ${grow(a, this.floats(a), this.floatsType, a`$floats`)}
       else ${grow(a, this.items(a), this.itemsType, a`$items`)}
       end
       local.get $l local.get $len i32.const 1 i32.add struct.set ${this.listType} 1
@@ -1546,33 +1496,33 @@ export class Runtime {
       end`)
   }
 
-  private listMethod(name: string, ofNums: boolean): BuiltinMethod | undefined {
+  private listMethod(name: string, ofFloats: boolean): BuiltinMethod | undefined {
     const {listRef: list} = this
-    const item: Rep = ofNums ? 'Num' : 'Any'
-    const itemType = ofNums ? f64 : anyref
-    const suffix = ofNums ? ' of Nums' : ''
+    const item: Rep = ofFloats ? 'Float' : 'Any'
+    const itemType = ofFloats ? f64 : anyref
+    const suffix = ofFloats ? ' of Floats' : ''
     const index = (a: Assembler, method: string, end: Code) => a`
       local.get $n ${end} call ${this.checkIndex(method)}`
     // Set the item $i to $v.
     const setItem = (a: Assembler) => {
       const set = a`local.get $l local.get $i local.get $v ${this.convert(item, 'Any')} call ${this.setListItem()}`
-      return ofNums
-        ? a`${this.isNums(a)} if void ${this.nums(a)} local.get $i local.get $v array.set ${this.numsType} else ${set} end`
+      return ofFloats
+        ? a`${this.isFloats(a)} if void ${this.floats(a)} local.get $i local.get $v array.set ${this.floatsType} else ${set} end`
         : set
     }
     switch (name) {
       case 'len':
-        return unary('Num', asm`${this.listLength()} f64.convert_i32_s`)
+        return unary('Num', asm`${this.listLength()} ref.i31`)
       case 'get':
-        return binary(item, asm`call ${this.func(`List.get${suffix}`, {l: list, n: f64}, [itemType], {i: i32}, (a) => a`
+        return binary(item, asm`call ${this.func(`List.get${suffix}`, {l: list, n: anyref}, [itemType], {i: i32}, (a) => a`
           ${index(a, 'get', a`local.get $l ${this.listLength()}`)} local.set $i
-          ${ofNums
-            ? a`${this.isNums(a)} if void ${this.nums(a)} local.get $i array.get ${this.numsType} return end`
+          ${ofFloats
+            ? a`${this.isFloats(a)} if void ${this.floats(a)} local.get $i array.get ${this.floatsType} return end`
             : []}
-          local.get $l local.get $i call ${this.listItem()} ${this.convert('Any', item)}`)}`)
+          local.get $l local.get $i call ${this.listItem()} ${this.convert('Any', item)}`)}`, ['Num'])
       case 'set':
         // Setting the element after the last extends the list.
-        return binary('List', asm`call ${this.func(`List.set${suffix}`, {l: list, n: f64, v: itemType}, [list], {i: i32}, (a) => a`
+        return binary('List', asm`call ${this.func(`List.set${suffix}`, {l: list, n: anyref, v: itemType}, [list], {i: i32}, (a) => a`
           ${index(a, 'set', a`local.get $l ${this.listLength()} i32.const 1 i32.add`)}
           local.tee $i local.get $l ${this.listLength()} i32.eq
           if void local.get $l call ${this.extendList()} drop end
@@ -1610,11 +1560,11 @@ export class Runtime {
       i32.const 0 ${array} local.get $start local.get $len array.copy ${type} ${type}
       local.get ${local} local.get $len struct.new ${this.listType}`
     return this.func('List.slice', {l: this.listRef, from: anyref, to: anyref}, [this.listRef], {
-      start: i32, len: i32, nums: refNull(this.numsType), items: refNull(this.itemsType),
+      start: i32, len: i32, floats: refNull(this.floatsType), items: refNull(this.itemsType),
     }, (a) => a`
       ${this.sliceBounds(a, a`local.get $l ${this.listLength()}`)}
-      ${this.isNums(a)}
-      if ${this.listRef} ${copy(a, this.nums(a), this.numsType, a`$nums`)}
+      ${this.isFloats(a)}
+      if ${this.listRef} ${copy(a, this.floats(a), this.floatsType, a`$floats`)}
       else ${copy(a, this.items(a), this.itemsType, a`$items`)}
       end`)
   }
@@ -1639,9 +1589,9 @@ export class Runtime {
   // Floats, Strs, Bools and `void' by value, and others by identity.
   private toKey(): Func {
     return this.func('to key', {v: anyref}, [externref], {}, (a) => a`
-      local.get $v ref.test ${this.boxedNumType}
+      local.get $v call ${this.numbers.isNum()}
       if void
-        local.get $v ${this.convert('Any', 'Num')} call ${this.imported('key', 'fromNum', [f64], [externref])} return
+        local.get $v call ${this.numbers.toHost()} call ${this.imported('key', 'fromNum', [externref], [externref])} return
       end
       local.get $v ref.test ${this.boxedFloatType}
       if void
@@ -1658,7 +1608,7 @@ export class Runtime {
     const imported = (name: string, result: ValType) => this.imported('key', name, [externref], [result])
     return this.func('from key', {k: externref}, [anyref], {}, (a) => a`
       local.get $k call ${imported('isNum', i32)}
-      if void local.get $k call ${imported('toNum', f64)} ${this.convert('Num', 'Any')} return end
+      if void local.get $k call ${imported('toNum', externref)} call ${this.numbers.fromHost()} return end
       local.get $k call ${imported('isSmall', i32)}
       if void local.get $k call ${imported('toSmall', i32)} ref.i31 return end
       local.get $k call ${imported('isFloat', i32)}
@@ -1744,12 +1694,13 @@ export class Runtime {
     const list = asm`ref.cast ${this.listType}`
     return [
       this.func('kind', v, [i32], {}, (a) => a`
-        ${is(a, this.boxedNumType, kinds.Num)} ${is(a, this.boxedFloatType, kinds.Float)}
+        local.get $v call ${this.numbers.isNum()} if void i32.const ${kinds.Num} return end
+        ${is(a, this.boxedFloatType, kinds.Float)}
         ${is(a, this.bytesType, kinds.Bytes)}
         ${is(a, this.listType, kinds.List)} ${is(a, this.objectType, kinds.object)}
         ${is(a, this.closureType, kinds.closure)}
         i32.const ${kinds.descriptor}`),
-      this.func('toNum', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Num')}`),
+      this.func('toNum', v, [externref], {}, (a) => a`local.get $v call ${this.numbers.toHost()}`),
       this.func('toFloat', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Float')}`),
       this.func('structId', v, [i32], {}, (a) => a`local.get $v ref.cast ${this.objectType} ${this.typeId()}`),
       this.func('length', v, [i32], {}, (a) => a`
@@ -1767,7 +1718,7 @@ export class Runtime {
         local.get $v ref.test ${this.bytesType}
         if void
           local.get $v ref.cast ${this.bytesType} local.get $i array.get_u ${this.bytesType}
-          f64.convert_i32_s ${this.convert('Num', 'Any')} return
+          ref.i31 return
         end
         local.get $v ref.test ${this.descriptorType}
         if void
@@ -1805,12 +1756,12 @@ export class Runtime {
         const rep = this.repOf(ty)
         const method = this.builtinMethod(rep, name)
         if (method !== undefined) {
-          const {params, result, code, operandCode = []} = method
+          const {params, result, code} = method
           const func = this.helper(`${typeName(ty)}.${name} (boxed)`, {
             name, type: this.codeType(params.length + 1), locals: [], code: [],
           }, (func) => {
             func.code = asm`
-              ${[rep, ...params].flatMap((p, i) => asm`local.get ${i + 1} ${this.convert('Any', p)} ${operandCode}`)}
+              ${[rep, ...params].flatMap((p, i) => asm`local.get ${i + 1} ${this.convert('Any', p)}`)}
               ${code} ${this.convert(result, 'Any')}`
           })
           this.init.push(...this.setMethod(this.builtinDescriptor(ty), name, asm`ref.func ${func} struct.new ${this.closureType}`))

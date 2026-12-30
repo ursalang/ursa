@@ -2,5 +2,5 @@ var n = 1024
 loop {
   if not (n > 0) { break }
   print(n)
-  n := n >>> 1  
+  n := n >> 1  
 }

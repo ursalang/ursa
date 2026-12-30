@@ -509,7 +509,7 @@ test('Run a program from standard input', async (t) => {
 test('Compile to Ark JSON on standard output, and run the result', async (t) => {
   const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/print.ursa'], {})
   const {ark, source, code} = JSON.parse(json as string) as Record<string, unknown>
-  t.is(ark, 1)
+  t.is(ark, 2)
   t.is(source, fs.readFileSync('test/print.ursa', {encoding: 'utf-8'}))
   t.deepEqual(code, ['print', ['str', 'Hello, world!']])
   const {stdout} = await run(['--syntax=json', 'run', '-'], {input: json as string})

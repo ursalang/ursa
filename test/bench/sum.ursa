@@ -1,0 +1,9 @@
+// A sum that becomes too large for a small number.
+var i = 0
+var total = 0
+loop {
+    if i == 10000000 { break }
+    i := i + 1
+    total := total + i
+}
+total

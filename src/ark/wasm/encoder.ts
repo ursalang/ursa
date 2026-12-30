@@ -32,6 +32,19 @@ export function signed(n: number): Bytes {
   }
 }
 
+// The same, for a BigInt.
+function signed64(n: bigint): Bytes {
+  const res = []
+  for (;;) {
+    const byte = Number(BigInt.asUintN(7, n))
+    n >>= 7n
+    if ((n === 0n && byte < 64) || (n === -1n && byte >= 64)) {
+      return [...res, byte]
+    }
+    res.push(byte + 128)
+  }
+}
+
 function float64(x: number): Bytes {
   const view = new DataView(new ArrayBuffer(8))
   view.setFloat64(0, x, true)
@@ -57,6 +70,7 @@ function section(id: number, items: Bytes[]): Bytes {
 // Value types.
 export type ValType = Bytes
 export const i32: ValType = [0x7F]
+export const i64: ValType = [0x7E]
 export const f64: ValType = [0x7C]
 export const anyref: ValType = [0x6E]
 export const funcref: ValType = [0x70]
@@ -96,6 +110,7 @@ const op = {
   globalGet: [0x23],
   globalSet: [0x24],
   i32Const: [0x41],
+  i64Const: [0x42],
   f64Const: [0x44],
   i32Eqz: [0x45],
   i32Eq: [0x46],
@@ -103,8 +118,17 @@ const op = {
   i32LtS: [0x48],
   i32LtU: [0x49],
   i32GtS: [0x4A],
+  i32GtU: [0x4B],
   i32LeS: [0x4C],
   i32GeS: [0x4E],
+  i32GeU: [0x4F],
+  i64Eq: [0x51],
+  i64Ne: [0x52],
+  i64LtS: [0x53],
+  i64LtU: [0x54],
+  i64GtS: [0x55],
+  i64LeS: [0x57],
+  i64GeS: [0x59],
   f64Eq: [0x61],
   f64Ne: [0x62],
   f64Lt: [0x63],
@@ -114,13 +138,22 @@ const op = {
   i32Add: [0x6A],
   i32Sub: [0x6B],
   i32Mul: [0x6C],
+  i32DivS: [0x6D],
+  i32RemS: [0x6F],
   i32And: [0x71],
   i32Or: [0x72],
   i32Xor: [0x73],
-  i32Shl: [0x74],
   i32ShrS: [0x75],
-  i32ShrU: [0x76],
+  i64Add: [0x7C],
+  i64Sub: [0x7D],
+  i64Mul: [0x7E],
+  i64DivS: [0x7F],
   i64RemS: [0x81],
+  i64And: [0x83],
+  i64Or: [0x84],
+  i64Xor: [0x85],
+  i64Shl: [0x86],
+  i64ShrS: [0x87],
   f64Abs: [0x99],
   f64Neg: [0x9A],
   f64Ceil: [0x9B],
@@ -135,8 +168,8 @@ const op = {
   f64Max: [0xA5],
   f64Copysign: [0xA6],
   i32WrapI64: [0xA7],
+  i64ExtendI32S: [0xAC],
   f64ConvertI32S: [0xB7],
-  f64ConvertI32U: [0xB8],
   f64ConvertI64S: [0xB9],
   refNull: [0xD0],
   refIsNull: [0xD1],
@@ -367,12 +400,12 @@ export class ModuleBuilder {
 // The words that can follow instructions in `assembler' code: block types, and
 // heap types.
 const typeWords = new Map<string, ValType>(Object.entries({
-  void: emptyBlock, i32, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
+  void: emptyBlock, i32, i64, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
 }))
 
-const signedOperandOps = new Set(['i32.const', 'ref.test', 'ref.cast', 'ref.null'])
+const signedOperandOps = new Set(['i32.const', 'i64.const', 'ref.test', 'ref.cast', 'ref.null'])
 
-export type Assembler = (text: TemplateStringsArray, ...values: (number | Func | Global | Branch | Resumption | Code)[]) => Code
+export type Assembler = (text: TemplateStringsArray, ...values: (number | bigint | Func | Global | Branch | Resumption | Code)[]) => Code
 
 // Returns a function for template literals that contain code as text, with an
 // instruction or operand in each word. The names given stand for the indices
@@ -405,6 +438,8 @@ export function assembler(locals: string[]): Assembler {
       const value = values[i]
       if (typeof value === 'number') {
         operand(value)
+      } else if (typeof value === 'bigint') {
+        code.push(...signed64(value))
       } else if (value instanceof Array) {
         // There may be too many items to be the arguments of one call.
         for (const item of value) {

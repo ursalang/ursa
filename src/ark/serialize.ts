@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkFloatVal, ArkVoidTraitType,
+  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkFloatVal, ArkNumberVal, ArkVoidTraitType,
 } from './data.js'
 import {
   type ArkExp, ArkSequence,
@@ -20,12 +20,13 @@ import {type TypeRef, TypeWriter} from './type-table.js'
 
 // The version of the format of Ark JSON programs. Change it when a program
 // written by an older version can no longer be read.
-export const arkVersion = 1
+export const arkVersion = 2
 
 // The words that start the expressions, other than calls, that are arrays.
 const keywords = new Set([
   'str',
   'byte-string',
+  'num',
   'float',
   'let',
   'fn',
@@ -68,6 +69,11 @@ function valToJs(val: ArkVal): unknown {
   }
   if (val instanceof ArkBytes) {
     return ['byte-string', ...val.val]
+  }
+  if (val instanceof ArkNumberVal) {
+    // JSON's numbers may not be exact.
+    const n = Number(val.val)
+    return Number.isSafeInteger(n) && typeof val.val === 'bigint' ? n : ['num', val.val.toString()]
   }
   if (val instanceof ArkConcreteVal) {
     const rawVal: unknown = val.val

@@ -14,7 +14,7 @@ import {
 import {ArkNativeError} from '../error.js'
 import programVersion from '../../version.js'
 import {compile} from '../../ursa/compiler.js'
-import {run, testWasmtime} from '../../testutil.js'
+import {run, testWasmtime, toExpected} from '../../testutil.js'
 import {arkToWasm} from './compiler.js'
 import {signed, unsigned} from './encoder.js'
 import {programFromFile} from './file.js'
@@ -28,9 +28,9 @@ const compileToWasm = (source: string, relaxed = false) => (
 function testGroup(title: string, tests: [string, unknown][], relaxed = false) {
   test(title, async (t) => {
     for (const [source, expected] of tests) {
-      const program = compileToWasm(source, relaxed)
-      t.deepEqual(toJs(await runWasm(program)), expected, source)
-      await testWasmtime(t, program, expected)
+      const exp = compile(source, undefined, undefined, {relaxed})
+      t.deepEqual(toExpected(await runWasm(arkToWasm(exp))), expected, source)
+      await testWasmtime(t, exp, expected)
     }
   })
 }
@@ -45,33 +45,15 @@ test('Encoding of numbers', (t) => {
 })
 
 testGroup('Numbers', [
-  // Bitwise operations take their operands modulo 2^32.
-  ['(2 ** 32 + 5) | 0', 5],
-  ['(2 ** 31) | 0', -2147483648],
-  ['(-(2 ** 31) - 1) | 0', 2147483647],
-  ['(2 ** 70 + 2 ** 60) | 0', 0],
-  ['-(3 * 2 ** 63) | 0', 0],
-  ['(2 ** 63 + 2 ** 11) ^ 1', 2049],
-  ['(1 / 0) | 0', 0],
-  ['(0 / 0) | 7', 7],
-  ['-1.9 | 0', -1],
-  ['-1 >>> 0', 4294967295],
-  ['1 << 33', 2],
-  ['~(2 ** 40 + 1)', -2],
   // The remainder has the sign of the dividend.
   ['-7 % 3', -1],
   ['7 % -3', 1],
-  ['7.5 % 2', 1.5],
-  ['-7.5 % 2', -1.5],
-  ['7 % 0', NaN],
-  ['(1 / 0) % 2', NaN],
-  ['7 % (1 / 0)', 7],
+  ['7.5 % 2', '1.5'],
+  ['-7.5 % 2', '-1.5'],
   ['2 ** 70 % 7', 2],
   ['2 ** 53 % 10', 2],
-  ['2 ** 0.5', Math.SQRT2],
   ['1 != 2', true],
   ['3 >= 3', true],
-  ['-(0 / 0) == 0 / 0', false],
   ['infinity', Infinity],
 ])
 
@@ -178,8 +160,8 @@ testGroup('Lists', [
   ['let l = [1, 2, 3, 4]; [l.slice(1, 3), l.slice(-1, 4), l.slice(2, 1), l.slice(0, 99)]', [[2, 3], [4], [], [1, 2, 3, 4]]],
   ['let l = ["a", "b", "c"]; l.slice(1, 3)', ['b', 'c']],
   // Numbers are sorted as numbers, and other values as strings.
-  ['[10, 9, -1, 100, 0.5, -20].sorted()', [-20, -1, 0.5, 9, 10, 100]],
-  ['[1, 0 / 0, 1 / 0, -1 / 0, 0 / 0, 0].sorted()', [-Infinity, 0, 1, Infinity, NaN, NaN]],
+  ['[10, 9, -1, 100, 0.5, -20].sorted()', [-20, -1, '0.5', 9, 10, 100]],
+  ['let zero: Float = 0; [1, 0 / zero, 1 / zero, -1 / zero, 0 / zero, 0].sorted()', [-Infinity, 0, 1, Infinity, NaN, NaN]],
   ['["10", "9", "1"].sorted()', ['1', '10', '9']],
   ['["b", "a", "c"].sorted()', ['a', 'b', 'c']],
   ['let l = [3, 1, 2]; l.sorted(); l', [3, 1, 2]],
@@ -374,7 +356,7 @@ testGroup('Host functions and values', [
   ['use js.JSON; let o = JSON.parse("{\\"a\\": [1, null, true, \\"s\\"], \\"b\\": {}}"); o.a := 3; o.c := [o.a, 2]; o.c', [3, 2]],
   ['use js.Math; let max = Math.max; [Math.max(1, 2, 3), max(4, 5), Math.PI]', [3, 5, Math.PI]],
   ['use js.structuredClone; [structuredClone({1: "a", "b": [void], true: b"xy"}), structuredClone(b"abc")]', [new Map<unknown, unknown>([[1, 'a'], ['b', [undefined]], [true, Uint8Array.of(120, 121)]]), Uint8Array.of(97, 98, 99)]],
-  ['use js.structuredClone; let f: fn(x: Num): Num = structuredClone; f(4)', 4],
+  ['use js.structuredClone; let f: fn(x: Num): Float = structuredClone; f(4)', 4],
   ['let d = fs("test"); [d.has("nonesuch"), d.isDir("fs"), d == d, d.get("nonesuch").isNone()]', [false, false, true, true]],
   ['trait Count { count: fn(self): Num }; impl<T> Count for Dir<T> { count: fn(self): Num { if self.has("nonesuch") { 1 } else { 2 } } }; let d: Any = fs("test"); d.count()', 2],
   ['let f = fn(x: Any): Any { x }; let n = f(toNullable(Option.None)); [n == n, n == 1]', [true, false]],
@@ -422,11 +404,11 @@ test('Errors in tasks', async (t) => {
 })
 
 test('Negative zero', async (t) => {
-  t.is(toJs(await runWasm(compileToWasm('1 / (-4 % 2)'))), -Infinity)
+  t.is(toJs(await runWasm(compileToWasm('1.toFloat() / (-4 % 2)'))), -Infinity)
 })
 
 test('A function as a result', async (t) => {
-  for (const source of ['fn(x: Num): Num { x + 1 }', 'let f = fn(x: Any): Any { x }; f(fn(x: Num): Num { x + 1 })']) {
+  for (const source of ['fn(x: Float): Float { x + 1 }', 'let f = fn(x: Any): Any { x }; f(fn(x: Float): Float { x + 1 })']) {
     const fn = toJs(await runWasm(compileToWasm(source, true))) as (x: number) => Promise<number>
     t.is(await fn(2), 3)
   }

@@ -6,22 +6,26 @@ import {
   ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloatVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
+import {type Exact, Fraction, parseExact} from '../exact.js'
 import {ArkAnyType} from '../type.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
-import {boxedVoid, kinds} from './constants.js'
+import {
+  boxedFalse, boxedTrue, boxedVoid, kinds, maxSmall, minSmall,
+} from './constants.js'
 
 // A value of type Any, whose representation is described under `Rep'.
 export type AnyValue = unknown
 
-// A key of a map: Nums, Bools and `void' are JavaScript values, so that they are
-// compared by value. For Floats, see `floatToKey'. Other keys are the same as for
+// A key of a map: Bools and `void' are JavaScript values, so that they are
+// compared by value. For numbers, see `floatToKey' and `numToKey'. Other keys are the same as for
 // Any.
 export type Key = unknown
 
 // The functions with which to look inside values: see `Runtime.inspectors'.
 export type Inspectors = {
   kind: (val: AnyValue) => number
-  toNum: (val: AnyValue) => number
+  // For the result, see `Numbers'.
+  toNum: (val: AnyValue) => number | Exact
   toFloat: (val: AnyValue) => number
   structId: (val: AnyValue) => number
   length: (val: AnyValue) => number
@@ -34,7 +38,7 @@ type StructConverter = {descriptor: ArkStructDescriptor, members: string[]}
 
 // The functions with which to make values: see `Runtime.makers'.
 export type Makers = {
-  newNum: (val: number) => AnyValue
+  newNum: (val: Exact) => AnyValue
   newFloat: (val: number) => AnyValue
   newList: () => AnyValue
   push: (list: AnyValue, item: AnyValue) => void
@@ -44,9 +48,16 @@ export type Makers = {
   hostFunction?: (closure: AnyValue) => ArkVal | null
 }
 
-// Convert the integer that represents a Bool or `void'.
+// Convert the integer that represents a Bool, `void', or a small Num.
 export function smallToArk(val: number): ArkVal {
-  return val === boxedVoid ? ArkVoid() : ArkBoolean(val === 1)
+  if (val >= minSmall) {
+    return ArkNumber(val)
+  }
+  return val === boxedVoid ? ArkVoid() : ArkBoolean(val === boxedTrue)
+}
+
+function isSmall(n: Exact): boolean {
+  return typeof n === 'bigint' && n >= minSmall && n <= maxSmall
 }
 
 // The key for a Float is a symbol that is the same whenever the value is, but is
@@ -57,6 +68,25 @@ export function floatToKey(n: number): symbol {
 
 export function keyToFloat(key: symbol): number {
   return Number(key.description)
+}
+
+// The key for a Num is a JavaScript number if it is small, and a BigInt if it is
+// another whole number. The key for a Fraction is a symbol whose name, unlike that of
+// a Float's, has a slash.
+export function numToKey(n: number | Exact): Key {
+  return n instanceof Fraction ? Symbol.for(`${n.num}/${n.den}`) : n
+}
+
+export function isFloatKey(key: Key): boolean {
+  return typeof key === 'symbol' && !key.description!.includes('/')
+}
+
+export function isNumKey(key: Key): boolean {
+  return typeof key === 'number' || typeof key === 'bigint' || (typeof key === 'symbol' && !isFloatKey(key))
+}
+
+export function keyToNum(key: Key): Exact {
+  return typeof key === 'symbol' ? parseExact(key.description!) : BigInt(key as number | bigint)
 }
 
 export class Converter {
@@ -101,7 +131,7 @@ export class Converter {
   toArk(val: unknown, rep: JsRep): ArkVal {
     switch (rep) {
       case 'Num':
-        return ArkNumber(val as number)
+        return ArkNumber(val as number | Exact)
       case 'Float':
         return ArkFloat(val as number)
       case 'Bool':
@@ -143,10 +173,10 @@ export class Converter {
     if (val instanceof Map) {
       return new ArkMap(new Map([...val as Map<Key, AnyValue>].map(([k, v]) => [this.keyToArk(k), this.anyToArk(v)])))
     }
-    const {kind, toNum, hostFunction} = this.functions
+    const {kind, hostFunction} = this.functions
     switch (kind(val)) {
       case kinds.Bytes:
-        return new ArkBytes(Uint8Array.from(this.items(val), (item) => toNum(item)))
+        return new ArkBytes(Uint8Array.from(this.items(val), (item) => item as number))
       case kinds.List:
         return new ArkList(this.items(val).map((item) => this.anyToArk(item)))
       case kinds.object: {
@@ -169,8 +199,8 @@ export class Converter {
   }
 
   private keyToArk(key: Key): ArkVal {
-    if (typeof key === 'number') {
-      return ArkNumber(key)
+    if (isNumKey(key)) {
+      return ArkNumber(keyToNum(key))
     }
     if (typeof key === 'boolean') {
       return ArkBoolean(key)
@@ -186,21 +216,21 @@ export class Converter {
     return Array.from({length}, (_, i) => this.functions.item(val, i))
   }
 
-  // The items of a list, as JavaScript values.
-  listToJs(val: AnyValue): unknown[] {
-    return toJs(this.anyToArk(val)) as unknown[]
+  // The items of a list.
+  listToArk(val: AnyValue): ArkVal[] {
+    return this.items(val).map((item) => this.anyToArk(item))
   }
 
   // Convert a value to one of type Any.
   fromArk(val: ArkVal): AnyValue {
     if (val instanceof ArkNumberVal) {
-      return this.functions.newNum(val.val)
+      return isSmall(val.val) ? Number(val.val) : this.functions.newNum(val.val)
     }
     if (val instanceof ArkFloatVal) {
       return this.functions.newFloat(val.val)
     }
     if (val instanceof ArkBooleanVal) {
-      return Number(val.val)
+      return val.val ? boxedTrue : boxedFalse
     }
     if (val instanceof ArkStringVal) {
       return val.val
@@ -237,8 +267,12 @@ export class Converter {
   }
 
   private keyFromArk(key: ArkVal): Key {
-    return key instanceof ArkNumberVal || key instanceof ArkBooleanVal || key === ArkVoid()
-      ? toJs(key)
-      : this.fromArk(key)
+    if (key instanceof ArkNumberVal) {
+      return isSmall(key.val) ? Number(key.val) : numToKey(key.val)
+    }
+    if (key instanceof ArkFloatVal) {
+      return floatToKey(key.val)
+    }
+    return key instanceof ArkBooleanVal || key === ArkVoid() ? toJs(key) : this.fromArk(key)
   }
 }

@@ -14,7 +14,7 @@ let step = numbers()
 
 // The delays are such that these always run in order.
 setTimeout(print, 0, "native function")
-setTimeout(fn(x: Num) { print(x + 1) }, 50, 2)
+setTimeout(fn(x: Float) { print(x + 1) }, 50, 2)
 setTimeout(numbers, 100)
 if step is Yielded {
     setTimeout(step.next, 150)

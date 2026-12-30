@@ -49,6 +49,9 @@ testErrors('Expressions used in the wrong place', [
 testErrors('Malformed expressions', [
   [['str', 1], "Invalid 'str' str,1"],
   [['float', 'a'], "Invalid 'float' float,a"],
+  [['num', '1.'], "Invalid 'num' num,1."],
+  [['num', '1/0'], "Invalid 'num' num,1/0"],
+  [0.5, "Invalid number 0.5: use 'num' or 'float'"],
   [['byte-string', 1, 256], "Invalid 'byte-string' byte-string,1,256"],
   [['byte-string', 'a'], "Invalid 'byte-string' byte-string,a"],
   [['let', 1], "Invalid 'let'"],
@@ -87,7 +90,7 @@ testErrors('Malformed expressions', [
 
 // A program with a struct S and an enum E.
 const program = (code: unknown, expCount = 20) => ({
-  ark: 1,
+  ark: 2,
   types: [
     {struct: 'S', members: [['const', 'a', 'Num']]},
     {enum: 'E', variants: {A: [['const', 'a', 'Num']]}},
@@ -108,7 +111,7 @@ testErrors('Malformed programs', [
   [program(['fn', [], 2, 1]), 'Invalid type {}'],
   [program(['fn', [], 3, 1]), 'Unknown type 3'],
   [program(1, 0), 'An expression has no type'],
-  [{...program(1), ark: 99}, 'This program is in version 99 of Ark JSON, but only version 1 is supported'],
+  [{...program(1), ark: 99}, 'This program is in version 99 of Ark JSON, but only version 2 is supported'],
 ])
 
 testGroup('Functions with less common types', [
@@ -118,6 +121,9 @@ testGroup('Functions with less common types', [
 
 testGroup('Concrete values', [
   ['4', 4, ArkNumberTraitType],
+  ['["num","0.5"]', '0.5', ArkNumberTraitType],
+  ['["num","-2/6"]', '-1/3', ArkNumberTraitType],
+  ['["num","1267650600228229401496703205376"]', '1267650600228229401496703205376', ArkNumberTraitType],
   ['["str","hello é"]', 'hello é', ArkStringTraitType],
 ])
 
@@ -134,7 +140,6 @@ testGroup('Intrinsics', [
   ['["invoke",34,"bitwiseXor",48]', 18, ArkNumberTraitType],
   ['["invoke",34,"shiftLeft",4]', 544, ArkNumberTraitType],
   ['["invoke",-34,"shiftRight",4]', -3, ArkNumberTraitType],
-  ['["invoke",34,"shiftRightArith",4]', 2, ArkNumberTraitType],
 ])
 
 testGroup('Expressions with no static type', [

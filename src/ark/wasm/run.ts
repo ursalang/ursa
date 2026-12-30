@@ -5,16 +5,21 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, getMethod, getProperty, globals, type NativeFn, NativeOperation, notByteError, setProperty, toJs,
+  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, getMethod, getProperty, globals, type NativeFn, NativeOperation, ArkFloatVal, ArkNumberVal, notByteError, setProperty, toDisplay, toJs,
 } from '../data.js'
 import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
 } from '../error.js'
+import {
+  bitwiseNot, compareExact, type Exact, exactFromNumber, exactOps, exactToFixed, exactToNumber, Fraction, parseExact, roundingOps,
+} from '../exact.js'
 import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
-import {boxedVoid, topLevelName} from './constants.js'
 import {
-  type AnyValue, Converter, floatToKey, type Inspectors, type Key, keyToFloat, type Makers, smallToArk,
+  boxedFalse, boxedTrue, boxedVoid, topLevelName,
+} from './constants.js'
+import {
+  type AnyValue, Converter, floatToKey, type Inspectors, isFloatKey, isNumKey, type Key, keyToFloat, keyToNum, type Makers, numToKey, smallToArk,
 } from './convert.js'
 import {getValue, type Outcome, Task} from './task.js'
 
@@ -30,36 +35,61 @@ class WasmRuntimeError extends ArkError {
 
 type KeyMap = Map<Key, AnyValue>
 
-// The functions that programs can import, other than those whose names depend
-// on the program: see `makeImport'.
 // The longest string that `padStart' and `padEnd' will make. JavaScript
 // implementations have different limits, all greater than this.
 const maxWidth = 2 ** 28
 
-function checkWidth(method: string, width: number): number {
-  if (!Number.isSafeInteger(width) || width > maxWidth) {
-    throw new ArkNativeError(`${method}: ${width} is not a possible width`)
-  }
-  return width
+// A Num as it is given to the host: see `Numbers'.
+type NumArg = number | Exact
+
+function toExact(n: NumArg): Exact {
+  return typeof n === 'number' ? BigInt(n) : n
 }
 
+function checkWidth(method: string, width: NumArg): number {
+  if (width instanceof Fraction || width > maxWidth) {
+    throw new ArkNativeError(`${method}: ${width} is not a possible width`)
+  }
+  return Number(width)
+}
+
+function checkDigits(digits: NumArg): number {
+  if (digits instanceof Fraction || digits < 0 || digits > 100) {
+    throw new ArkNativeError(`toFixed: ${digits} is not a whole number from 0 to 100`)
+  }
+  return Number(digits)
+}
+
+// The functions that programs can import, other than those whose names depend
+// on the program: see `makeImport'.
 const hostFunctions: Record<string, Record<string, unknown>> = {
   num: {
+    fromInt: (n: bigint) => n,
+    isInt: (n: Exact) => (typeof n === 'bigint' && BigInt.asIntN(64, n) === n ? 1 : 0),
+    toInt: (n: bigint) => n,
+    toNumber: exactToNumber,
+    fromNumber: exactFromNumber,
+    compare: (x: NumArg, y: NumArg) => compareExact(toExact(x), toExact(y)),
+    ...Object.fromEntries(Object.entries(exactOps).map(([name, op]) => (
+      [name, (x: NumArg, y: NumArg) => op(toExact(x), toExact(y))]
+    ))),
+    ...roundingOps,
+    isWhole: (x: Exact) => (typeof x === 'bigint' ? 1 : 0),
+    bitwiseNot,
+    toString: String,
+    toFixed: (x: NumArg, digits: NumArg) => exactToFixed(toExact(x), checkDigits(digits)),
+  },
+  float: {
     mod: (x: number, y: number) => x % y,
     exp: (x: number, y: number) => x ** y,
-    toString: (x: number) => x.toString(),
-    toFixed: (x: number, digits: number) => {
-      if (!Number.isSafeInteger(digits) || digits < 0 || digits > 100) {
-        throw new ArkNativeError(`toFixed: ${digits} is not a whole number from 0 to 100`)
-      }
-      return x.toFixed(digits)
-    },
+    toString: String,
+    toFixed: (x: number, digits: NumArg) => x.toFixed(checkDigits(digits)),
   },
   math: Math as unknown as Record<string, unknown>,
   str: {
     split: (s: string, sep: string) => s.split(sep),
-    padStart: (s: string, width: number, pad: string) => s.padStart(checkWidth('padStart', width), pad),
-    padEnd: (s: string, width: number, pad: string) => s.padEnd(checkWidth('padEnd', width), pad),
+    padStart: (s: string, width: NumArg, pad: string) => s.padStart(checkWidth('padStart', width), pad),
+    padEnd: (s: string, width: NumArg, pad: string) => s.padEnd(checkWidth('padEnd', width), pad),
     iter: (s: string) => [...s],
     encode: (s: string) => new TextEncoder().encode(s),
     decode: (bytes: number[]) => decodeUtf8(Uint8Array.from(bytes)) ?? null,
@@ -88,15 +118,15 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     keys: (map: KeyMap) => [...map.keys()],
   },
   key: {
-    fromNum: (x: number) => x,
+    fromNum: numToKey,
     fromFloat: floatToKey,
     fromSmall: (x: number) => toJs(smallToArk(x)),
-    isNum: (key: Key) => (typeof key === 'number' ? 1 : 0),
+    isNum: (key: Key) => (isNumKey(key) ? 1 : 0),
     isSmall: (key: Key) => (typeof key === 'boolean' || key === undefined ? 1 : 0),
-    isFloat: (key: Key) => (typeof key === 'symbol' ? 1 : 0),
+    isFloat: (key: Key) => (isFloatKey(key) ? 1 : 0),
     toFloat: keyToFloat,
-    toNum: (key: number) => key,
-    toSmall: (key: boolean | undefined) => (key === undefined ? boxedVoid : Number(key)),
+    toNum: keyToNum,
+    toSmall: (key: boolean | undefined) => (key === undefined ? boxedVoid : (key ? boxedTrue : boxedFalse)),
   },
 }
 
@@ -211,22 +241,24 @@ export class WasmRunner {
         return name
       case 'string (JSON)':
         return JSON.parse(name)
+      case 'number':
+        return () => parseExact(name)
       case 'error':
         return () => {
           throw new ArkNativeError(name)
         }
       case 'index':
-        return (index: number) => {
+        return (index: NumArg) => {
           throw new ArkNativeError(`${name}: no element at index ${index}`)
         }
       case 'byte':
         return (val: AnyValue) => {
-          throw notByteError(toJs(converter.anyToArk(val)))
+          throw notByteError(toDisplay(converter.anyToArk(val)))
         }
       case 'list':
         return name === 'join'
-          ? (list: AnyValue, sep: string) => converter.listToJs(list).join(sep)
-          : (list: AnyValue) => sortedOrder(converter.listToJs(list))
+          ? (list: AnyValue, sep: string) => converter.listToArk(list).map(toDisplay).join(sep)
+          : (list: AnyValue) => sortedOrder(converter.listToArk(list))
       case 'global': {
         const [, globalName, repList] = /^([^(]*)\((.*)\)$/.exec(name)!
         const reps = repList.split(',').filter((rep) => rep !== '') as JsRep[]
@@ -354,14 +386,20 @@ export class WasmRunner {
 // The indices of an array's items in sorted order. If they are all numbers, they
 // are in numerical order, with NaNs last; otherwise, they are in the order in
 // which JavaScript would sort them, that is, as strings.
-function sortedOrder(items: unknown[]): number[] {
-  if (items.every((item) => typeof item === 'number')) {
-    return items.map((_, index) => index).toSorted((i, j) => (
-      Number(Number.isNaN(items[i])) - Number(Number.isNaN(items[j])) || items[i] - items[j]
+function sortedOrder(items: ArkVal[]): number[] {
+  const order = items.map((_, index) => index)
+  if (items.every((item) => item instanceof ArkNumberVal)) {
+    return order.toSorted((i, j) => compareExact(items[i].val, items[j].val))
+  }
+  if (items.every((item) => item instanceof ArkFloatVal)) {
+    const vals = items.map((item) => item.val)
+    return order.toSorted((i, j) => (
+      Number(Number.isNaN(vals[i])) - Number(Number.isNaN(vals[j])) || vals[i] - vals[j]
     ))
   }
-  const sorted = items.map((item, index) => ({index, toString: () => String(item)})).toSorted()
-  const isUndefined = ({index}: {index: number}) => items[index] === undefined
+  const vals = items.map(toDisplay)
+  const sorted = vals.map((val, index) => ({index, toString: () => String(val)})).toSorted()
+  const isUndefined = ({index}: {index: number}) => vals[index] === undefined
   return [...sorted.filter((item) => !isUndefined(item)), ...sorted.filter(isUndefined)].map(({index}) => index)
 }
 

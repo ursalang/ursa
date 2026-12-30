@@ -28,8 +28,8 @@ testGroup('Comments', [
 
 testGroup('Concrete values', [
   ['4', 4, ArkNumberTraitType],
-  ['.5', 0.5, ArkNumberTraitType],
-  ['1.25', 1.25, ArkNumberTraitType],
+  ['.5', '0.5', ArkNumberTraitType],
+  ['1.25', '1.25', ArkNumberTraitType],
   [String.raw`"hello \u00e9"`, 'hello é', ArkStringTraitType],
   [String.raw`"\x41\t\"\\"`, 'A\t"\\', ArkStringTraitType],
   // An escaped character that has no special meaning stands for itself.
@@ -47,13 +47,12 @@ testGroup('Intrinsics', [
   ['2 ** 10', 1024, ArkNumberTraitType],
   ['2 ** 3 ** 2', 512, ArkNumberTraitType],
   ['7 % 3', 1, ArkNumberTraitType],
-  ['7 / 2', 3.5, ArkNumberTraitType],
+  ['7 / 2', '3.5', ArkNumberTraitType],
   ['34 & 48', 32, ArkNumberTraitType],
   ['34 | 48', 50, ArkNumberTraitType],
   ['34 ^ 48', 18, ArkNumberTraitType],
   ['34 << 4', 544, ArkNumberTraitType],
   ['-34 >> 4', -3, ArkNumberTraitType],
-  ['34 >>> 4', 2, ArkNumberTraitType],
 ])
 
 testGroup('Globals', [
@@ -2737,7 +2736,7 @@ Foo is not an enum`)
 test('A step of a generator can be resumed more than once', async (t) => {
   const exp = compile('let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => g(); Yielded { next } => { next(); next() } }')
   const step = await runWasm(arkToWasm(exp)) as ArkStruct
-  t.is((step.get('value') as ArkNumberVal).val, 2)
+  t.is((step.get('value') as ArkNumberVal).val, 2n)
 })
 
 // Cases that nothing above covers.

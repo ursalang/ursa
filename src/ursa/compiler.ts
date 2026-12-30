@@ -32,6 +32,7 @@ import {
   Frame, Environment, Location,
 } from '../ark/compiler-utils.js'
 import {ArkCompilerError, ArkCompilerErrors} from '../ark/error.js'
+import {parseExact} from '../ark/exact.js'
 import {symRef, checkParamList} from '../ark/reader.js'
 import {type Session} from '../ark/session.js'
 import {
@@ -2108,7 +2109,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
   },
 
   number(_) {
-    return new ArkLiteral(ArkNumber(parseFloat(this.sourceString)), this.source)
+    return new ArkLiteral(ArkNumber(parseExact(this.sourceString)), this.source)
   },
 
   string(_open, _str, _close) {

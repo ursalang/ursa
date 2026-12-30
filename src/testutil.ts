@@ -15,8 +15,11 @@ import {
 import {compareSync, type Difference} from 'dir-compare'
 
 import {debug} from './ark/util.js'
-import {ArkStruct, type ArkVal, toJs} from './ark/data.js'
-import {type ArkExp} from './ark/code.js'
+import {
+  ArkFloatTraitType, ArkNumberTraitType, ArkStruct, type ArkVal, convertToJs,
+} from './ark/data.js'
+import {exactOps, roundingOps} from './ark/exact.js'
+import {type ArkExp, ArkInvoke} from './ark/code.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {programToJs} from './ark/serialize.js'
 import {arkToWasm, type WasmProgram} from './ark/wasm/compiler.js'
@@ -44,17 +47,51 @@ function arkCompile(source: string) {
 const hasWasmtime = process.env.GITHUB_ACTIONS !== undefined
   || spawnSync('wasmtime', ['--version']).status === 0
 
+// The functions that programs import for Nums that they can't work on themselves:
+// see `Numbers'. Tests that call them fail.
+const numStub = (() => {
+  const func = (name: string, params: string, result: string) => (
+    `(func $${name} (export "${name}") (param ${params}) (result ${result}) unreachable)`
+  )
+  return `(module $num
+    ${func('fromInt', 'i64', 'externref')} ${func('toInt', 'externref', 'i64')}
+    ${func('toNumber', 'externref', 'f64')} ${func('fromNumber', 'f64', 'externref')}
+    ${['isInt', 'isWhole'].map((name) => func(name, 'externref', 'i32')).join('')}
+    ${func('compare', 'externref externref', 'i32')}
+    ${[...Object.keys(roundingOps), 'bitwiseNot', 'toString'].map((name) => func(name, 'externref', 'externref')).join('')}
+    ${[...Object.keys(exactOps), 'toFixed'].map((name) => func(name, 'externref externref', 'externref')).join('')}
+  )`
+})()
+
 // Check that a program gives the same result in Wasmtime as in Node. Programs
 // that use the host, or whose results Wasmtime cannot print, are not checked.
-export async function testWasmtime(t: ExecutionContext, program: WasmProgram, expected: unknown) {
-  if (!hasWasmtime || !['Num', 'Float', 'Bool'].includes(program.resultRep)
-    || WebAssembly.Module.imports(new WebAssembly.Module(program.bytes)).length > 0) {
+export async function testWasmtime(t: ExecutionContext, exp: ArkExp, expected: unknown) {
+  // Wasmtime can print a Float, but not a Num.
+  let printed = exp
+  if (exp.type === ArkNumberTraitType) {
+    printed = new ArkInvoke(exp, 'toFloat', [])
+    printed.type = ArkFloatTraitType
+  }
+  const program = arkToWasm(printed)
+  if (!hasWasmtime || !['Float', 'Bool'].includes(program.resultRep)
+    || WebAssembly.Module.imports(new WebAssembly.Module(program.bytes)).some(({module}) => module !== 'num')) {
     return
   }
   const tempFile = tmp.fileSync({postfix: '.wasm'})
   t.teardown(() => tempFile.removeCallback())
   fs.writeFileSync(tempFile.name, program.bytes)
-  const {stdout} = await execa('wasmtime', ['run', '--invoke', 'main', tempFile.name])
+  const stubFile = tmp.fileSync({postfix: '.wat'})
+  t.teardown(() => stubFile.removeCallback())
+  fs.writeFileSync(stubFile.name, numStub)
+  const {stdout, stderr, failed} = await execa(
+    'wasmtime',
+    ['run', `--preload=num=${stubFile.name}`, '--invoke', 'main', tempFile.name],
+    {reject: false},
+  )
+  if (failed && /\bnum!/.test(stderr)) {
+    return
+  }
+  t.false(failed, stderr)
   t.is(Number(stdout.replace('inf', 'Infinity')), Number(expected))
 }
 
@@ -63,7 +100,7 @@ export async function testWasmtime(t: ExecutionContext, program: WasmProgram, ex
 async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
   const program = checkSameWasm(t, exp, arkCompile(JSON.stringify(programToJs(exp))))
   checkResult(t, await runWasm(program), expected)
-  await testWasmtime(t, program, expected)
+  await testWasmtime(t, exp, expected)
 }
 
 // Check that a program and its Ark JSON are compiled to the same WebAssembly,
@@ -79,9 +116,15 @@ function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): Wasm
   return program
 }
 
+// Convert a result to a JavaScript value. A Num that is not an integer that
+// JavaScript can represent exactly becomes a string.
+export function toExpected(val: ArkVal): unknown {
+  return convertToJs(val, (n) => (Number.isSafeInteger(Number(n)) && typeof n === 'bigint' ? Number(n) : n.toString()))
+}
+
 function checkResult(t: ExecutionContext, result: ArkVal, expected: unknown) {
   if (!(result instanceof ArkStruct)) {
-    t.deepEqual(toJs(result), expected)
+    t.deepEqual(toExpected(result), expected)
     return
   }
   assert(typeof expected === 'object')
@@ -90,7 +133,7 @@ function checkResult(t: ExecutionContext, result: ArkVal, expected: unknown) {
   if (Object.keys(expected as object).length === 0) {
     t.deepEqual({}, expected)
   } else {
-    t.like(toJs(result), expected as object)
+    t.like(toExpected(result) as object, expected as object)
   }
 }
 

@@ -10,9 +10,10 @@ import {
   ArkProperty, ArkReturn, ArkSequence, ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, desugar,
 } from '../code.js'
 import {
-  ArkBooleanVal, ArkBytes, ArkFloatVal, ArkListTraitType, ArkNumberTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
+  ArkBooleanVal, ArkBytes, ArkFloatTraitType, ArkFloatVal, ArkListTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
   associatedFnName,
 } from '../data.js'
+import {type Exact, exactOps, exactToNumber} from '../exact.js'
 import {
   ArkFnType, ArkInstantiatedType, type ArkStructType, type ArkType, prune, typeName,
 } from '../type.js'
@@ -153,11 +154,24 @@ function newState(info: FnInfo, func: Func, paramCount: number): FnState {
   }
 }
 
-// Whether a type is a List of Nums.
-function isListOfNums(ty_: ArkType): boolean {
+// Whether a type is a List of Floats.
+function isListOfFloats(ty_: ArkType): boolean {
   const ty = prune(ty_)
   return ty instanceof ArkInstantiatedType && ty.baseType === ArkListTraitType
-    && prune([...ty.typeArguments.values()][0]) === ArkNumberTraitType
+    && prune([...ty.typeArguments.values()][0]) === ArkFloatTraitType
+}
+
+// The methods of numbers whose operands must have the same type.
+const operators = new Set(['add', 'sub', 'mul', 'div', 'mod', 'exp', 'lt', 'leq', 'gt', 'geq'])
+
+// The value of a literal number, which may have a sign.
+function literalNumber(exp_: ArkExp): Exact | undefined {
+  const exp = desugar(exp_)
+  if (exp instanceof ArkInvoke && exp.prop === 'neg') {
+    const val = literalNumber(exp.obj)
+    return val && exactOps.sub(0n, val)
+  }
+  return exp instanceof ArkLiteral && exp.val instanceof ArkNumberVal ? exp.val.val : undefined
 }
 
 // Generates code. Methods that return Code return code that leaves a value,
@@ -194,11 +208,11 @@ class Generator {
     runtime.isInspected ||= resultRep === 'Any'
     runtime.usesHost ||= resultRep === 'Any'
     const main: Func = {
-      name: 'main', type: this.module.funcType([], runtime.results(resultRep)), locals: [], code: [],
+      name: 'main', type: this.module.funcType([], runtime.jsResults(resultRep)), locals: [], code: [],
     }
     this.module.addFunction(main)
     this.state = newState(this.info.topLevel, main, 0)
-    const code = this.expAs(this.program, resultRep)
+    const code = asm`${this.expAs(this.program, resultRep)} ${runtime.toJs(resultRep)}`
     const line = this.session && this.exportVariables(this.session)
     const {exported, structs, memberNames, run} = runtime.finish()
     main.code = asm`${runtime.init} ${code}`
@@ -663,9 +677,9 @@ class Generator {
     // function is imported.
     const reps = args.map((arg) => jsRep(this.repOf(arg)))
     runtime.isInspected ||= reps.includes('Any')
-    const func = runtime.imported('global', `${fn.name}(${reps.join(',')})`, reps.flatMap((r) => runtime.results(r)), [])
+    const func = runtime.imported('global', `${fn.name}(${reps.join(',')})`, reps.flatMap((r) => runtime.jsResults(r)), [])
     return asm`
-      ${args.flatMap((arg, i) => this.expAs(arg, reps[i]))}
+      ${args.flatMap((arg, i) => asm`${this.expAs(arg, reps[i])} ${runtime.toJs(reps[i])}`)}
       ${locate(asm`call ${func}`, loc)}
       ${runtime.convert('Void', rep)}`
   }
@@ -680,7 +694,7 @@ class Generator {
     const resultRep = this.repOf(exp)
     const definitions = this.info.methods(baseType(typeOf(obj)), prop)
     const callee = this.info.calleeOfCall(exp)
-    if (prop === 'equals' && !((rep === 'Num' || rep === 'Float') && definitions.length === 0)) {
+    if (prop === 'equals' && !((rep === 'Num' || rep === 'Float') && this.repOf(args[0]) === rep && definitions.length === 0)) {
       return asm`${this.equals(exp, rep, callee, definitions)} ${runtime.convert('Bool', resultRep)}`
     }
     if (callee !== undefined) {
@@ -697,14 +711,15 @@ class Generator {
         local.get ${self} ${runtime.convert('Any', selfRep, sourceLoc)}
         ${pushArgs} ${this.callFn(callee, resultRep, sourceLoc, exp)}`
     }
-    const method = definitions.length === 0 ? runtime.builtinMethod(rep, prop, isListOfNums(typeOf(obj))) : undefined
+    const isLiteralWithAny = literalNumber(obj) !== undefined && operators.has(prop) && this.repOf(args[0]) === 'Any'
+    const method = definitions.length === 0 && !isLiteralWithAny ? runtime.builtinMethod(rep, prop, isListOfFloats(typeOf(obj))) : undefined
     if (method !== undefined) {
-      const {params, result, code, operandCode = []} = method
+      const {params, result, code} = method
       return asm`
-        ${this.expAs(obj, rep)} ${operandCode}
+        ${this.expAs(obj, rep)}
         ${params.flatMap((p, i) => (
           // An argument that is left out is of type Any.
-          i < args.length ? asm`${this.expAs(args[i], p)} ${operandCode}` : runtime.convert('Void', p)
+          i < args.length ? this.expAs(args[i], p) : runtime.convert('Void', p)
         ))}
         ${locate(code, sourceLoc)} ${runtime.convert(result, resultRep, sourceLoc)}`
     }
@@ -713,11 +728,32 @@ class Generator {
     const argLocals = args.map(() => this.newLocal(anyref))
     const closure = this.newLocal(runtime.closureRef)
     return asm`
-      ${this.expAs(obj, 'Any')} local.set ${self}
-      ${args.flatMap((arg, i) => asm`${this.expAs(arg, 'Any')} local.set ${argLocals[i]}`)}
+      ${this.withLiteral(obj, args[0], self, argLocals[0])}
+      ${args.slice(1).flatMap((arg, i) => asm`${this.expAs(arg, 'Any')} local.set ${argLocals[i + 1]}`)}
       local.get ${self} ${locate(asm`call ${runtime.findMethod(prop)}`, sourceLoc)} local.set ${closure}
       ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), sourceLoc)}
       ${runtime.convert('Any', resultRep, sourceLoc)}`
+  }
+
+  // Set two locals to the boxed operands of an operator. If one of them is a literal
+  // number, and the other turns out to be a Float, so is the literal.
+  private withLiteral(left: ArkExp, right: ArkExp | undefined, leftLocal: number, rightLocal: number): Code {
+    const operand = (exp: ArkExp, local: number, other: ArkExp | undefined, otherLocal: number) => {
+      const number = literalNumber(exp)
+      return number === undefined || other === undefined || this.repOf(other) !== 'Any'
+        ? asm`${this.expAs(exp, 'Any')} local.set ${local}`
+        : asm`
+          local.get ${otherLocal} ref.test ${this.runtime.boxedFloatType}
+          if anyref f64.const ${exactToNumber(number)} ${this.runtime.convert('Float', 'Any')}
+          else ${this.runtime.numbers.literal(number)} end
+          local.set ${local}`
+    }
+    if (right === undefined) {
+      return operand(left, leftLocal, undefined, rightLocal)
+    }
+    const code = [operand(left, leftLocal, right, rightLocal), operand(right, rightLocal, left, leftLocal)]
+    // Evaluate a literal last.
+    return (literalNumber(left) === undefined ? code : code.reverse()).flat()
   }
 
   private equals(exp: ArkInvoke, rep: Rep, callee: FnInfo | undefined, definitions: ArkExp[]): Code {
@@ -739,8 +775,9 @@ class Generator {
         }
       }
     }
+    const [left, right] = [this.newLocal(anyref), this.newLocal(anyref)]
     return asm`
-      ${this.expAs(obj, 'Any')} ${this.expAs(args[0], 'Any')}
+      ${this.withLiteral(obj, args[0], left, right)} local.get ${left} local.get ${right}
       ${locate(asm`call ${this.runtime.equals()}`, sourceLoc)}`
   }
 
@@ -949,7 +986,10 @@ class Generator {
   }
 
   private literal(val: ArkVal): Code {
-    if (val instanceof ArkNumberVal || val instanceof ArkFloatVal) {
+    if (val instanceof ArkNumberVal) {
+      return this.runtime.numbers.literal(val.val)
+    }
+    if (val instanceof ArkFloatVal) {
       return asm`f64.const ${val.val}`
     }
     if (val instanceof ArkBooleanVal) {
@@ -979,7 +1019,7 @@ class Generator {
     if (mathFn !== undefined) {
       return asm`${mathFn} ${this.runtime.convert('Fn', rep)}`
     }
-    return val instanceof ArkNumberVal || val instanceof ArkFloatVal || val instanceof ArkStringVal
+    return val instanceof ArkFloatVal || val instanceof ArkStringVal
       ? asm`${this.literal(val)} ${this.runtime.convert(this.runtime.repOf(val.type), rep)}`
       : asm`${this.runtime.hostValue(name)} ${this.runtime.convert('Any', rep)}`
   }
@@ -1004,13 +1044,13 @@ class Generator {
   }
 
   private list(exp: ArkListLiteral): Code {
-    const {numsType, itemsType, listType} = this.runtime
-    const [type, rep]: [number, Rep] = isListOfNums(exp.type) ? [numsType, 'Num'] : [itemsType, 'Any']
+    const {floatsType, itemsType, listType} = this.runtime
+    const [type, rep]: [number, Rep] = isListOfFloats(exp.type) ? [floatsType, 'Float'] : [itemsType, 'Any']
     const items = exp.list.map((item) => this.expAs(item, rep))
     // An instruction can only make a list of limited length; add any more items
     // to it.
     const first = items.splice(0, maxFixedLength)
-    const push = this.runtime.builtinMethod('List', 'push', rep === 'Num')!.code
+    const push = this.runtime.builtinMethod('List', 'push', rep === 'Float')!.code
     return asm`
       ${first.flat()} array.new_fixed ${type} ${first.length} i32.const ${first.length} struct.new ${listType}
       ${items.flatMap((item) => asm`${item} ${push}`)}`

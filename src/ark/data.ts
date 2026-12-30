@@ -8,6 +8,7 @@ import {
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkTypeAlias,
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
+import {type Exact, exactToNumber, Fraction} from './exact.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import {makeTempDir} from './tempdir.js'
 import programVersion from '../version.js'
@@ -190,7 +191,7 @@ ArkNumberTraitType.methods = new Map([
   ['toFloat', method([], ArkFloatTraitType)],
   ['isWhole', method([], ArkBooleanTraitType)],
   ['bitwiseNot', method([], ArkNumberTraitType)],
-  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight', 'shiftRightArith'].map(
+  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight'].map(
     (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], ArkNumberTraitType)],
   ),
 ])
@@ -204,7 +205,7 @@ for (const ty of [ArkNumberTraitType, ArkFloatTraitType]) {
   ty.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
 }
 
-export class ArkNumberVal extends ArkConcreteVal<number> {
+export class ArkNumberVal extends ArkConcreteVal<Exact> {
   type = ArkNumberTraitType
 }
 
@@ -250,8 +251,9 @@ function ArkJsNull() {
 export function ArkBoolean(b: boolean) {
   return intern<ArkBooleanVal, boolean>(ArkBooleanVal, b)
 }
-export function ArkNumber(n: number) {
-  return intern<ArkNumberVal, number>(ArkNumberVal, n)
+// A JavaScript number must be whole. Fractions are not interned.
+export function ArkNumber(n: number | Exact) {
+  return n instanceof Fraction ? new ArkNumberVal(n) : intern<ArkNumberVal, Exact>(ArkNumberVal, BigInt(n))
 }
 // Floats are not interned, as Num has the same JavaScript values.
 export function ArkFloat(n: number) {
@@ -618,9 +620,9 @@ export function notByteError(val: unknown): ArkNativeError {
 // Make Bytes from a list of numbers.
 function listToBytes(list: ArkList): ArkBytes {
   return new ArkBytes(Uint8Array.from(list.list, (elem) => {
-    const byte = toJs(elem)
+    const byte = elem instanceof ArkNumberVal ? Number(elem.val) : undefined
     if (!isByte(byte)) {
-      throw notByteError(byte)
+      throw notByteError(toDisplay(elem))
     }
     return byte
   }))
@@ -812,7 +814,7 @@ export const globals = new Map<string, ArkVal>([
     return ArkVoid()
   })],
   ['print', new NativeFn(undefined, ArkVoidTraitType, (...args: ArkVal[]) => {
-    console.log(...args.map((arg) => (arg === ArkVoid() ? 'void' : toJs(arg))))
+    console.log(...args.map((arg) => (arg === ArkVoid() ? 'void' : toDisplay(arg))))
     return ArkVoid()
   })],
   ['write', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkVoidTraitType, (str: ArkStringVal) => {
@@ -839,7 +841,7 @@ export const globals = new Map<string, ArkVal>([
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', stop)
       resolve(ArkVoid())
-    }, (ms as ArkNumberVal).val)
+    }, exactToNumber((ms as ArkNumberVal).val))
     signal.addEventListener('abort', stop)
     return promise
   })],
@@ -900,6 +902,9 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
     return ArkBoolean(x)
   }
   if (typeof x === 'number') {
+    return ArkFloat(x)
+  }
+  if (typeof x === 'bigint') {
     return ArkNumber(x)
   }
   if (typeof x === 'string') {
@@ -933,8 +938,46 @@ function fromJs(x: unknown, thisObj?: object, asMethod: boolean = false): ArkVal
   throw new ArkFromJsError(`Cannot convert JavaScript value ${String(x)}`)
 }
 
+// Convert a Num to a JavaScript number, if there is one with its value.
+function numToJs(n: Exact): unknown {
+  const res = Number(n)
+  if (n instanceof Fraction || !Number.isFinite(res) || BigInt(res) !== n) {
+    throw new ArkNativeError(`JavaScript cannot represent ${n} exactly: use \`toFloat' or \`toString'`)
+  }
+  return res
+}
+
+// A Num that can't be a JavaScript number, as shown to the user.
+class DisplayedNum {
+  constructor(private readonly text: string) {}
+
+  toString(): string {
+    return this.text
+  }
+
+  // Used by Node to show the value inside another.
+  [Symbol.for('nodejs.util.inspect.custom')](_depth: number, {stylize}: {stylize: (text: string, style: string) => string}): string {
+    return stylize(this.text, 'number')
+  }
+}
+
+// Convert a value to a JavaScript value that shows it to the user.
+export function toDisplay(val: ArkVal): unknown {
+  return convertToJs(val, (n) => (
+    typeof n === 'bigint' && Number.isSafeInteger(Number(n)) ? Number(n) : new DisplayedNum(n.toString())
+  ))
+}
+
 export function toJs(val: ArkVal): unknown {
-  if (val instanceof ArkBytes) {
+  return convertToJs(val, numToJs)
+}
+
+// Convert a value to a JavaScript value, given how to convert Nums.
+export function convertToJs(val: ArkVal, convertNum: (n: Exact) => unknown): unknown {
+  const convert = (val: ArkVal) => convertToJs(val, convertNum)
+  if (val instanceof ArkNumberVal) {
+    return convertNum(val.val)
+  } else if (val instanceof ArkBytes) {
     // JavaScript could change the array, so give it a copy.
     return val.val.slice()
   } else if (val instanceof ArkConcreteVal) {
@@ -942,20 +985,20 @@ export function toJs(val: ArkVal): unknown {
   } else if (val instanceof ArkStruct) {
     const obj: {[key: string]: unknown} = {}
     for (const [k, v] of (val.constructor as typeof ArkStructBase).methods) {
-      obj[k] = toJs(v)
+      obj[k] = convert(v)
     }
     for (const [k, v] of val.members) {
-      obj[k] = toJs(v)
+      obj[k] = convert(v)
     }
     return obj
   } else if (val instanceof ArkMap) {
     const jsMap = new Map<unknown, unknown>()
     for (const [k, v] of val.map) {
-      jsMap.set(toJs(k), toJs(v))
+      jsMap.set(convert(k), convert(v))
     }
     return jsMap
   } else if (val instanceof ArkList) {
-    return val.list.map(toJs)
+    return val.list.map(convert)
   } else if (val instanceof NativeFn) {
     return async (...args: unknown[]) => toJs(await val.body(...args.map((arg) => fromJs(arg))))
   }

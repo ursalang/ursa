@@ -240,8 +240,11 @@ Ursa {
   bool (a boolean) = ("false" | "true") ~identifierPart
 
   number (a number)
-    = digit* "." digit+  -- fract
-    | digit+             -- whole
+    = "0x" hexDigit+               -- hex
+    | "0b" ("0" | "1")+            -- binary
+    | digit* "." digit+ exponent?  -- fract
+    | digit+ exponent?             -- whole
+  exponent = "e" ("+" | "-")? digit+
 
   string (a string) = "\"" stringCharacter* "\""
   stringCharacter
