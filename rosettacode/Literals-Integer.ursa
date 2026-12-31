@@ -1,0 +1,16 @@
+// The same number in each base that Ursa allows.
+print(1957) // decimal
+print(0x7a5) // hexadecimal
+print(0x7A5)
+print(0b11110100101) // binary
+
+// Exponents can be used too, and integers can be of any size.
+print(195700e-2)
+print(12e20)
+print(0xffffffffffffffffffffffff)
+
+// A literal is a Num, which is exact, unless a Float is needed.
+let num: Num = 0x7
+let float: Float = 0x7
+print(num / 3)
+print(float / 3)
