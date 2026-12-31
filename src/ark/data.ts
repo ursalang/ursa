@@ -270,9 +270,22 @@ for (const ty of Object.values(intTypes)) {
     ),
   ])
 }
+
+// The trait of types that have arithmetic. Not all of them have an order, or a
+// remainder: complex numbers do not.
+export const ArkArithTraitType = new ArkTraitType('Arith', new Map([
+  ['neg', method([], ArkSelfType)],
+  ...['add', 'sub', 'mul', 'div'].map((name): [string, ArkMethodType] => (
+    [name, method([['right', ArkSelfType]], ArkSelfType)]
+  )),
+]), new Set([ArkEqTraitType]))
 for (const ty of [ArkNumberTraitType, ArkFloatTraitType, ArkFloat32TraitType, ...Object.values(intTypes)]) {
-  ty.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
+  ty.superTraits = new Set([ArkStructTraitType, ArkEqTraitType, ArkArithTraitType])
 }
+
+// The built-in traits that user-defined types can implement. They are not the
+// types of values.
+export const implementableTraits = new Set<ArkType>([ArkEqTraitType, ArkArithTraitType])
 
 export class ArkNumberVal extends ArkConcreteVal<Exact> {
   type = ArkNumberTraitType
@@ -1022,6 +1035,13 @@ export const globals = new Map<string, ArkVal>([
   // Associated functions of the built-in types.
   ['Str.char', new NativeFn([new ArkTypedId('code', ArkNumberTraitType)], ArkStringTraitType, (code: ArkNumberVal) => ArkString(char(code.val)))],
 
+  // Used by the source of Complex: see complex.ts.
+  ['complexToString', new NativeFn(
+    [new ArkTypedId('re', ArkAnyType), new ArkTypedId('im', ArkAnyType)],
+    ArkStringTraitType,
+    (re: ArkVal, im: ArkVal) => ArkString(complexToString(re, im)),
+  )],
+
   // FIXME: type
   ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, async ({signal}, ms) => {
     const {promise, resolve} = Promise.withResolvers<ArkVal>()
@@ -1164,9 +1184,29 @@ class DisplayedNum {
 
 // Convert a value to a JavaScript value that shows it to the user.
 export function toDisplay(val: ArkVal): unknown {
-  return convertToJs(val, (n) => (
-    typeof n === 'bigint' && Number.isSafeInteger(Number(n)) ? Number(n) : new DisplayedNum(n.toString())
-  ), shortFloat32)
+  return convertToJs(
+    val,
+    (n) => (
+      typeof n === 'bigint' && Number.isSafeInteger(Number(n)) ? Number(n) : new DisplayedNum(n.toString())
+    ),
+    shortFloat32,
+    ({descriptor, members}) => {
+      const [re, im] = [members.get('re'), members.get('im')]
+      return descriptor.name === 'Complex' && members.size === 2 && re instanceof ArkConcreteVal && im instanceof ArkConcreteVal
+        ? new DisplayedNum(complexToString(re, im))
+        : undefined
+    },
+  )
+}
+
+// Show a complex number as an expression that has its value, given its parts.
+function complexToString(re: ArkVal, im: ArkVal): string {
+  const [realPart, imagPart] = [re, im].map((part) => String(toDisplay(part)))
+  const isNegative = imagPart.startsWith('-')
+  const size = isNegative ? imagPart.slice(1) : imagPart
+  // Only a decimal can be part of a literal.
+  const imaginary = /^[\d.]+(?:e.*)?$/.test(size) ? `${size}i` : `${size}*1i`
+  return `${realPart} ${isNegative ? '-' : '+'} ${imaginary}`
 }
 
 export function toJs(val: ArkVal): unknown {
@@ -1174,13 +1214,14 @@ export function toJs(val: ArkVal): unknown {
 }
 
 // Convert a value to a JavaScript value, given how to convert Nums and sized whole
-// numbers, and Float32s.
+// numbers, Float32s, and those structs that are not converted to objects.
 export function convertToJs(
   val: ArkVal,
   convertNum: (n: Exact) => unknown,
   convertFloat32 = (x: number): number => x,
+  convertStruct?: (struct: ArkStruct) => unknown,
 ): unknown {
-  const convert = (val: ArkVal) => convertToJs(val, convertNum, convertFloat32)
+  const convert = (val: ArkVal) => convertToJs(val, convertNum, convertFloat32, convertStruct)
   if (val instanceof ArkNumberVal || val instanceof ArkIntVal) {
     return convertNum(val.val)
   } else if (val instanceof ArkFloat32Val) {
@@ -1191,6 +1232,10 @@ export function convertToJs(
   } else if (val instanceof ArkConcreteVal) {
     return val.val
   } else if (val instanceof ArkStruct) {
+    const converted = convertStruct?.(val)
+    if (converted !== undefined) {
+      return converted
+    }
     const obj: {[key: string]: unknown} = {}
     for (const [k, v] of (val.constructor as typeof ArkStructBase).methods) {
       obj[k] = convert(v)
@@ -1226,6 +1271,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Bytes', ArkBytesTraitType],
 
   ['Eq', ArkEqTraitType],
+  ['Arith', ArkArithTraitType],
   ['List', ArkListTraitType],
   ['Map', ArkMapTraitType],
   ['Dir', ArkDirTraitType],

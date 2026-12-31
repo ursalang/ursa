@@ -12,7 +12,7 @@ import {
 } from '../ark/util.js'
 import {
   type ArkVal, ArkVoid, ArkBoolean, ArkNumber, ArkString, ArkBytes,
-  builtinDescriptors, ArkStructTraitType, ArkEqTraitType, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, globalTypeNames, stepType,
+  builtinDescriptors, ArkStructTraitType, implementableTraits, ArkVoidTraitType, associatedFnName, ArkStepType, ArkTypedId, globalTypes, globalTypeNames, stepType,
 } from '../ark/data.js'
 import {
   type ArkType, ArkFnType, ArkUnknownType, ArkAnyType, ArkTypeVar,
@@ -38,6 +38,7 @@ import {type Session} from '../ark/session.js'
 import {
   expandAlias, mentionsSelf, substitute, typecheck,
 } from '../ark/type-check.js'
+import {complexSource} from './complex.js'
 
 type FailedMatchResult = MatchResult & {getRightmostFailurePosition(): number}
 
@@ -468,7 +469,7 @@ function isUserTrait(ty: ArkType): ty is ArkTraitType {
 
 // Whether a type is a trait that may be implemented by an impl.
 function isImplementable(ty: ArkType): ty is ArkTraitType {
-  return ty === ArkEqTraitType || isUserTrait(ty)
+  return implementableTraits.has(ty) || isUserTrait(ty)
 }
 
 // Report a method that would override `==' or `!=' without implementing Eq.
@@ -728,6 +729,7 @@ function declareImpl(
     const impls = implsFor(structType, a.builtinImpls)
     if (impls.has(trait) || (structType instanceof ArkTraitType && structType.superTraits.has(trait))) {
       a.errors.push(new ArkCompilerError(`${structKind(structType)} ${structType.name} already implements ${trait.name}`, target.source))
+      return
     }
     for (const name of [...trait.methods.keys(), ...trait.functions.keys()]) {
       checkMethodClash(a, structType, name, target.source, trait)
@@ -2272,6 +2274,47 @@ export function isIncomplete(source: string): boolean {
   })
 }
 
+// Whether a program may use complex numbers. If it does not, all that is lost by
+// thinking that it does is time.
+function mayUseComplex(source: string): boolean {
+  return /\bComplex\b/.test(source)
+}
+
+// Compile the declaration of Complex, giving the scope of what follows it, and a
+// function to add that.
+function compileComplex(a: ParserArgs, isSession: boolean): {scope: TopScope, addBody: (body: ArkExp) => ArkLet} {
+  const scope: TopScope = {env: a.env, types: a.types}
+  const letExp = semantics(grammar.match(complexSource)).toExp({...a, topScope: scope}) as ArkLet
+  letExp.keepVars = isSession
+  removeLocations(letExp)
+  return {
+    scope,
+    addBody(body) {
+      (letExp.body as ArkSequence).exps.push(body)
+      return letExp
+    },
+  }
+}
+
+// Remove the source locations from code that is not in the user's program, so
+// that an error in it is reported where the program calls it.
+function removeLocations(part: unknown, done = new Set<unknown>()) {
+  if (done.has(part)) {
+    return
+  }
+  done.add(part)
+  if (part instanceof Array) {
+    part.forEach((p) => removeLocations(p, done))
+  } else if (part instanceof Map) {
+    removeLocations([...part.values()], done)
+  } else if (part instanceof ArkExp || part instanceof ArkBoundVar) {
+    if (part instanceof ArkExp) {
+      part.sourceLoc = undefined
+    }
+    removeLocations(Object.values(part), done)
+  }
+}
+
 export function compile(
   expr: string,
   env: Environment = new Environment(),
@@ -2284,13 +2327,11 @@ export function compile(
   }
   const ast = semantics(matchResult)
   const {session} = options
-  const topScope: TopScope | undefined = session && {env: session.env, types: session.types}
-  const args = {
+  const args: ParserArgs = {
     env: session?.env ?? env,
     outerLoop: undefined,
     outerFn: undefined,
     atTop: true,
-    topScope,
     types: session?.types,
     traitUses: [] as [ArkTraitType, Interval][],
     typeUses: [] as [Map<ArkTypeVar, ArkType>, Interval][],
@@ -2299,7 +2340,17 @@ export function compile(
     relaxed: options.relaxed,
     errors: [] as ArkCompilerError[],
   }
-  const exp = ast.toExp(args)
+  // A program may hide Complex with a type of its own.
+  const complex = mayUseComplex(expr) && !args.types?.has('Complex')
+    ? compileComplex(args, session !== undefined)
+    : undefined
+  if (complex !== undefined) {
+    Object.assign(args, complex.scope)
+    args.sessionStructs = [...args.sessionStructs ?? [], args.types!.get('Complex') as ArkStructType]
+  }
+  const topScope: TopScope | undefined = session && {env: args.env, types: args.types}
+  const program = ast.toExp({...args, topScope})
+  const exp = complex?.addBody(program) ?? program
   checkTraitUses(args)
   if (args.errors.length > 0) {
     throw new ArkCompilerErrors(args.errors.map((e) => e.message))

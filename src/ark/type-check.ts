@@ -73,7 +73,7 @@ import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkFloat, ArkFloat32TraitType, ArkFloat32Val, ArkFloatTraitType, ArkIntVal, ArkListTraitType, ArkMapTraitType,
   ArkNumberTraitType, ArkNumberVal, type ArkVal, ArkVoidTraitType, sizedTypes,
-  ArkOperationTraitType, ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
+  ArkOperationTraitType, ArkStructTraitType, implementableTraits, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
   typeName, prune, isGeneric, type ArkTypeAlias, type SavedTypeVar, undoTypeVars,
@@ -464,7 +464,7 @@ function onlyInstance(ty: ArkType): ArkType {
   if (isRigid(ty)) {
     for (const bound of ty.bounds) {
       const trait = boundTrait(bound)!
-      if (globalTypeSet.has(trait) && trait !== ArkStructTraitType && trait !== ArkEqTraitType) {
+      if (globalTypeSet.has(trait) && trait !== ArkStructTraitType && !implementableTraits.has(trait)) {
         return prune(bound)
       }
     }
@@ -472,12 +472,12 @@ function onlyInstance(ty: ArkType): ArkType {
   return ty
 }
 
-// All the traits we know about, other than Struct and Eq, whose methods
-// every type has.
+// All the traits we know about, other than Struct, whose methods every type has,
+// and those that user-defined types can implement.
 function knownTraits(): Set<ArkTraitType> {
   const traits = new Set<ArkTraitType>()
   function addTrait(t: ArkTraitType) {
-    if (t !== ArkStructTraitType && t !== ArkEqTraitType && !traits.has(t)) {
+    if (t !== ArkStructTraitType && !implementableTraits.has(t) && !traits.has(t)) {
       traits.add(t)
       t.superTraits.forEach(addTrait)
     }

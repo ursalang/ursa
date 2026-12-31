@@ -6,7 +6,7 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkFloat32TraitType, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType,
+  ArkArithTraitType, ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkFloat32TraitType, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType,
   ArkNumberTraitType, ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes, intTypes,
 } from '../data.js'
 import {ArkCompilerError} from '../error.js'
@@ -193,6 +193,7 @@ const builtinReps = new Map<ArkType, Rep>([
   // The type of descriptors.
   [ArkStructTraitType, 'Any'],
   [ArkEqTraitType, 'Any'],
+  [ArkArithTraitType, 'Any'],
 ])
 
 const sizedReps = new Set<Rep>(['Float32', ...intNames])

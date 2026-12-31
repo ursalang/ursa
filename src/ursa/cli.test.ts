@@ -151,6 +151,15 @@ test('REPL: Bounds of written types', replTest, [
   ['typealias A<T: Show> = Box<T>'],
   ['let g = fn(a: A<Num>): Num {1}', {error: 'Num does not implement Show, the bound of T'}],
 ])
+test('REPL: Complex numbers', replTest, [
+  ['Complex {re = 1}', {error: "Missing member of struct Complex: `im'"}],
+  ['let z = Complex {re = 1; im = 2}'],
+  ['z * z', '-3 + 4i'],
+  ['impl<T: Arith> Complex<T> { twice: fn(self): Complex<T> { self + self } }'],
+  ['Complex {re = 0; im = 1}.twice() + z', '1 + 4i'],
+  ['struct Complex { x: Num }'],
+  ['Complex {x = 1}.x', '1'],
+])
 test('REPL: Impls for built-in types', replTest, [
   ['trait Show { show: fn(self): Str; name: fn(): Str }'],
   ['impl Show for Num { show: fn(self): Str {"n"}; name: fn(): Str {"Num"} }'],
