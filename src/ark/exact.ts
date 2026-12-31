@@ -69,16 +69,14 @@ function bitLength(n: bigint): number {
   return (hex.length * 4) - Math.clz32(Number.parseInt(hex[0], 16)) + 28
 }
 
-// The nearest floating-point number. Halfway between two, it is the one whose last
-// bit is 0.
-export function exactToNumber(x: Exact): number {
-  if (typeof x === 'bigint') {
-    return Number(x)
-  }
-  const num = abs(x.num)
-  const {den} = x
-  // Find the 53 bits of the result, or fewer if it is too small to have that many.
-  let exponent = Math.max(bitLength(num) - bitLength(den) - 53, -1074)
+// The nearest floating-point number, in a format whose numbers have the given
+// number of significant bits, and whose least number is 2 ** minExponent. Halfway
+// between two, it is the one whose last bit is 0.
+function nearestFloat(x: Exact, precision: number, minExponent: number): number {
+  const num = abs(numerator(x))
+  const den = denominator(x)
+  // Find the bits of the result, or fewer if it is too small to have that many.
+  let exponent = Math.max(bitLength(num) - bitLength(den) - precision, minExponent)
   for (;;) {
     const n = exponent < 0 ? num << BigInt(-exponent) : num
     const d = exponent < 0 ? den : den << BigInt(exponent)
@@ -87,12 +85,22 @@ export function exactToNumber(x: Exact): number {
     if (rest > d || (rest === d && bits % 2n === 1n)) {
       bits += 1n
     }
-    if (bits <= 2n ** 53n) {
+    if (bits <= 2n ** BigInt(precision)) {
       const res = exponent > 971 ? Infinity : Number(bits) * (2 ** exponent)
-      return x.num < 0n ? -res : res
+      return numerator(x) < 0n ? -res : res
     }
     exponent += 1
   }
+}
+
+export function exactToNumber(x: Exact): number {
+  return typeof x === 'bigint' ? Number(x) : nearestFloat(x, 53, -1074)
+}
+
+// The nearest 32-bit floating-point number. Rounding to 64 bits first could give
+// a different one.
+export function exactToFloat32(x: Exact): number {
+  return Math.fround(nearestFloat(x, 24, -149))
 }
 
 // The exact value of a finite floating-point number.

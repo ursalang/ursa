@@ -3,21 +3,22 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloatVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
+  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloat32Val, ArkFloatVal, ArkIntVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
 import {type Exact, Fraction, parseExact} from '../exact.js'
+import {type IntName, intNames, intRanges} from '../sized.js'
 import {ArkAnyType} from '../type.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
 import {
-  boxedFalse, boxedTrue, boxedVoid, kinds, maxSmall, minSmall,
+  boxedFalse, boxedTrue, boxedVoid, firstIntKind, kinds, maxSmall, minSmall,
 } from './constants.js'
 
 // A value of type Any, whose representation is described under `Rep'.
 export type AnyValue = unknown
 
 // A key of a map: Bools and `void' are JavaScript values, so that they are
-// compared by value. For numbers, see `floatToKey' and `numToKey'. Other keys are the same as for
+// compared by value. For numbers, see `floatToKey', `numToKey' and `intToKey'. Other keys are the same as for
 // Any.
 export type Key = unknown
 
@@ -27,6 +28,9 @@ export type Inspectors = {
   // For the result, see `Numbers'.
   toNum: (val: AnyValue) => number | Exact
   toFloat: (val: AnyValue) => number
+  toFloat32: (val: AnyValue) => number
+  // As a signed number, even for a UInt64.
+  toInt: (val: AnyValue) => bigint
   structId: (val: AnyValue) => number
   length: (val: AnyValue) => number
   item: (val: AnyValue, index: number) => AnyValue
@@ -40,6 +44,8 @@ type StructConverter = {descriptor: ArkStructDescriptor, members: string[]}
 export type Makers = {
   newNum: (val: Exact) => AnyValue
   newFloat: (val: number) => AnyValue
+  newFloat32: (val: number) => AnyValue
+  newInt: (kind: number, val: bigint) => AnyValue
   newList: () => AnyValue
   push: (list: AnyValue, item: AnyValue) => void
   newBytes: (list: AnyValue) => AnyValue
@@ -70,23 +76,66 @@ export function keyToFloat(key: symbol): number {
   return Number(key.description)
 }
 
+// The name of a type of sized whole numbers, given its kind.
+function intName(kind: number): IntName | undefined {
+  return intNames[kind - firstIntKind]
+}
+
+// The key for a sized number is a symbol whose name is the kind of the number and its
+// value, separated by a colon.
+export function intToKey(kind: number, n: bigint): symbol {
+  return Symbol.for(`${kind}:${n}`)
+}
+
+export function float32ToKey(n: number): symbol {
+  return Symbol.for(`${kinds.Float32}:${n}`)
+}
+
+// The kind of a sized number, or 0 if the key is not that of one.
+export function sizedKeyKind(key: Key): number {
+  return typeof key === 'symbol' && key.description!.includes(':') ? Number.parseInt(key.description!, 10) : 0
+}
+
+function sizedKeyValue(key: symbol): string {
+  return key.description!.split(':', 2)[1]
+}
+
+export function keyToFloat32(key: symbol): number {
+  return Number(sizedKeyValue(key))
+}
+
+export function keyToInt(key: symbol): bigint {
+  return BigInt(sizedKeyValue(key))
+}
+
 // The key for a Num is a JavaScript number if it is small, and a BigInt if it is
-// another whole number. The key for a Fraction is a symbol whose name, unlike that of
-// a Float's, has a slash.
+// another whole number. The key for a Fraction is a symbol whose name, unlike those of
+// other numbers' keys, has a slash.
 export function numToKey(n: number | Exact): Key {
   return n instanceof Fraction ? Symbol.for(`${n.num}/${n.den}`) : n
 }
 
 export function isFloatKey(key: Key): boolean {
-  return typeof key === 'symbol' && !key.description!.includes('/')
+  return typeof key === 'symbol' && !/[/:]/.test(key.description!)
 }
 
 export function isNumKey(key: Key): boolean {
-  return typeof key === 'number' || typeof key === 'bigint' || (typeof key === 'symbol' && !isFloatKey(key))
+  return typeof key === 'number' || typeof key === 'bigint' || (typeof key === 'symbol' && key.description!.includes('/'))
 }
 
 export function keyToNum(key: Key): Exact {
   return typeof key === 'symbol' ? parseExact(key.description!) : BigInt(key as number | bigint)
+}
+
+// The kind and value of a sized whole number, as a program holds them.
+function intArgs({typeName, val}: ArkIntVal): [number, bigint] {
+  return [firstIntKind + intNames.indexOf(typeName), BigInt.asIntN(64, val)]
+}
+
+// Convert a sized whole number, given as for `Inspectors.toInt'.
+function intToArk(kind: number, n: bigint): ArkIntVal {
+  const name = intName(kind)!
+  return new ArkIntVal(name, intRanges[name].isSigned ? n : BigInt.asUintN(64, n))
 }
 
 export class Converter {
@@ -164,6 +213,12 @@ export class Converter {
     if (kind === kinds.Float) {
       return ArkFloat(this.functions.toFloat(val))
     }
+    if (kind === kinds.Float32) {
+      return new ArkFloat32Val(this.functions.toFloat32(val))
+    }
+    if (kind !== undefined && intName(kind) !== undefined) {
+      return intToArk(kind, this.functions.toInt(val))
+    }
     const res = this.objectToArk(val)
     this.originals.set(res, val)
     return res
@@ -206,6 +261,10 @@ export class Converter {
       return ArkBoolean(key)
     }
     if (typeof key === 'symbol') {
+      const kind = sizedKeyKind(key)
+      if (kind !== 0) {
+        return kind === kinds.Float32 ? new ArkFloat32Val(keyToFloat32(key)) : intToArk(kind, keyToInt(key))
+      }
       return ArkFloat(keyToFloat(key))
     }
     return key === undefined ? ArkVoid() : this.anyToArk(key)
@@ -228,6 +287,12 @@ export class Converter {
     }
     if (val instanceof ArkFloatVal) {
       return this.functions.newFloat(val.val)
+    }
+    if (val instanceof ArkFloat32Val) {
+      return this.functions.newFloat32(val.val)
+    }
+    if (val instanceof ArkIntVal) {
+      return this.functions.newInt(...intArgs(val))
     }
     if (val instanceof ArkBooleanVal) {
       return val.val ? boxedTrue : boxedFalse
@@ -272,6 +337,12 @@ export class Converter {
     }
     if (key instanceof ArkFloatVal) {
       return floatToKey(key.val)
+    }
+    if (key instanceof ArkFloat32Val) {
+      return float32ToKey(key.val)
+    }
+    if (key instanceof ArkIntVal) {
+      return intToKey(...intArgs(key))
     }
     return key instanceof ArkBooleanVal || key === ArkVoid() ? toJs(key) : this.fromArk(key)
   }

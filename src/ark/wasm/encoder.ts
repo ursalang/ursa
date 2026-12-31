@@ -45,6 +45,12 @@ function signed64(n: bigint): Bytes {
   }
 }
 
+function float32(x: number): Bytes {
+  const view = new DataView(new ArrayBuffer(4))
+  view.setFloat32(0, x, true)
+  return Array.from({length: 4}, (_, i) => view.getUint8(i))
+}
+
 function float64(x: number): Bytes {
   const view = new DataView(new ArrayBuffer(8))
   view.setFloat64(0, x, true)
@@ -71,6 +77,7 @@ function section(id: number, items: Bytes[]): Bytes {
 export type ValType = Bytes
 export const i32: ValType = [0x7F]
 export const i64: ValType = [0x7E]
+export const f32: ValType = [0x7D]
 export const f64: ValType = [0x7C]
 export const anyref: ValType = [0x6E]
 export const funcref: ValType = [0x70]
@@ -112,6 +119,7 @@ const op = {
   globalSet: [0x24],
   i32Const: [0x41],
   i64Const: [0x42],
+  f32Const: [0x43],
   f64Const: [0x44],
   i32Eqz: [0x45],
   i32Eq: [0x46],
@@ -123,13 +131,17 @@ const op = {
   i32LeS: [0x4C],
   i32GeS: [0x4E],
   i32GeU: [0x4F],
+  i64Eqz: [0x50],
   i64Eq: [0x51],
   i64Ne: [0x52],
   i64LtS: [0x53],
   i64LtU: [0x54],
   i64GtS: [0x55],
+  i64GtU: [0x56],
   i64LeS: [0x57],
+  i64LeU: [0x58],
   i64GeS: [0x59],
+  i64GeU: [0x5A],
   f64Eq: [0x61],
   f64Ne: [0x62],
   f64Lt: [0x63],
@@ -149,12 +161,20 @@ const op = {
   i64Sub: [0x7D],
   i64Mul: [0x7E],
   i64DivS: [0x7F],
+  i64DivU: [0x80],
   i64RemS: [0x81],
+  i64RemU: [0x82],
   i64And: [0x83],
   i64Or: [0x84],
   i64Xor: [0x85],
   i64Shl: [0x86],
   i64ShrS: [0x87],
+  i64ShrU: [0x88],
+  f32Neg: [0x8C],
+  f32Add: [0x92],
+  f32Sub: [0x93],
+  f32Mul: [0x94],
+  f32Div: [0x95],
   f64Abs: [0x99],
   f64Neg: [0x9A],
   f64Ceil: [0x9B],
@@ -170,8 +190,13 @@ const op = {
   f64Copysign: [0xA6],
   i32WrapI64: [0xA7],
   i64ExtendI32S: [0xAC],
+  f32ConvertI64S: [0xB4],
+  f32ConvertI64U: [0xB5],
+  f32DemoteF64: [0xB6],
   f64ConvertI32S: [0xB7],
   f64ConvertI64S: [0xB9],
+  f64ConvertI64U: [0xBA],
+  f64PromoteF32: [0xBB],
   refNull: [0xD0],
   refIsNull: [0xD1],
   refFunc: [0xD2],
@@ -401,7 +426,7 @@ export class ModuleBuilder {
 // The words that can follow instructions in `assembler' code: block types, and
 // heap types.
 const typeWords = new Map<string, ValType>(Object.entries({
-  void: emptyBlock, i32, i64, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
+  void: emptyBlock, i32, i64, f32, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
 }))
 
 const signedOperandOps = new Set(['i32.const', 'i64.const', 'ref.test', 'ref.cast', 'ref.null'])
@@ -418,6 +443,8 @@ export function assembler(locals: string[]): Assembler {
     const operand = (n: number) => {
       if (lastOp === 'f64.const') {
         code.push(...float64(n))
+      } else if (lastOp === 'f32.const') {
+        code.push(...float32(n))
       } else {
         code.push(...(signedOperandOps.has(lastOp) ? signed : unsigned)(n))
       }

@@ -5,17 +5,18 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, getMethod, getProperty, globals, type NativeFn, NativeOperation, ArkFloatVal, ArkNumberVal, notByteError, setProperty, toDisplay, toJs,
+  ArkCallable, ArkDir, ArkOperation, ArkVal, type ArkBooleanVal, getMethod, getProperty, globals, type NativeFn, NativeOperation, ArkFloat32Val, ArkFloatVal, ArkIntVal, ArkNumberVal, notByteError, setProperty, toDisplay, toJs,
 } from '../data.js'
 import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
 } from '../error.js'
 import {
-  bitwiseNot, compareExact, type Exact, exactFromNumber, exactOps, exactToBase, exactToFixed, exactToNumber, Fraction, parseExact, roundingOps, stringToExact,
+  bitwiseNot, compareExact, type Exact, exactFromNumber, exactOps, exactToBase, exactToFixed, exactToFloat32, exactToNumber, Fraction, parseExact, roundingOps, stringToExact,
 } from '../exact.js'
 import {
   random, randomInt, randomOrder, randomSeed,
 } from '../random.js'
+import {checkInt, intNames, shortFloat32} from '../sized.js'
 import * as strings from '../strings.js'
 import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
@@ -23,7 +24,8 @@ import {
   boxedFalse, boxedTrue, boxedVoid, topLevelName,
 } from './constants.js'
 import {
-  type AnyValue, Converter, floatToKey, type Inspectors, isFloatKey, isNumKey, type Key, keyToFloat, keyToNum, type Makers, numToKey, smallToArk,
+  type AnyValue, Converter, float32ToKey, floatToKey, type Inspectors, intToKey, isFloatKey, isNumKey, type Key, keyToFloat, keyToFloat32, keyToInt,
+  keyToNum, type Makers, numToKey, sizedKeyKind, smallToArk,
 } from './convert.js'
 import {getValue, type Outcome, Task} from './task.js'
 
@@ -71,6 +73,9 @@ function checkDigits(digits: NumArg): number {
   return Number(digits)
 }
 
+// Conversions to each type of sized whole number.
+const toInts = Object.fromEntries(intNames.map((name) => [`to${name}`, (x: NumArg) => checkInt(x, name)]))
+
 // The functions that programs can import, other than those whose names depend
 // on the program: see `makeImport'.
 const hostFunctions: Record<string, Record<string, unknown>> = {
@@ -78,7 +83,10 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     fromInt: (n: bigint) => n,
     isInt: (n: Exact) => (typeof n === 'bigint' && BigInt.asIntN(64, n) === n ? 1 : 0),
     toInt: (n: bigint) => n,
+    fromUnsigned: (n: bigint) => BigInt.asUintN(64, n),
     toNumber: exactToNumber,
+    toFloat32: exactToFloat32,
+    ...toInts,
     fromNumber: exactFromNumber,
     compare: (x: NumArg, y: NumArg) => compareExact(toExact(x), toExact(y)),
     ...Object.fromEntries(Object.entries(exactOps).map(([name, op]) => (
@@ -95,6 +103,10 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     exp: (x: number, y: number) => x ** y,
     toString: String,
     toFixed: (x: number, digits: NumArg) => x.toFixed(checkDigits(digits)),
+    ...toInts,
+  },
+  float32: {
+    toString: (x: number) => String(shortFloat32(x)),
   },
   math: Math as unknown as Record<string, unknown>,
   str: {
@@ -142,6 +154,11 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     isSmall: (key: Key) => (typeof key === 'boolean' || key === undefined ? 1 : 0),
     isFloat: (key: Key) => (isFloatKey(key) ? 1 : 0),
     toFloat: keyToFloat,
+    fromFloat32: float32ToKey,
+    fromInt: intToKey,
+    sizedKind: sizedKeyKind,
+    toFloat32: keyToFloat32,
+    toInt: keyToInt,
     toNum: keyToNum,
     toSmall: (key: boolean | undefined) => (key === undefined ? boxedVoid : (key ? boxedTrue : boxedFalse)),
   },
@@ -408,7 +425,11 @@ function sortedOrder(items: ArkVal[]): number[] {
   if (items.every((item) => item instanceof ArkNumberVal)) {
     return order.toSorted((i, j) => compareExact(items[i].val, items[j].val))
   }
-  if (items.every((item) => item instanceof ArkFloatVal)) {
+  const [first] = items
+  if (first instanceof ArkIntVal && items.every((item) => item instanceof ArkIntVal && item.type === first.type)) {
+    return order.toSorted((i, j) => compareExact((items[i] as ArkIntVal).val, (items[j] as ArkIntVal).val))
+  }
+  if (items.every((item) => item instanceof ArkFloatVal) || items.every((item) => item instanceof ArkFloat32Val)) {
     const vals = items.map((item) => item.val)
     return order.toSorted((i, j) => (
       Number(Number.isNaN(vals[i])) - Number(Number.isNaN(vals[j])) || vals[i] - vals[j]

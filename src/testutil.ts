@@ -22,6 +22,7 @@ import {exactOps, roundingOps} from './ark/exact.js'
 import {type ArkExp, ArkInvoke} from './ark/code.js'
 import {compile as doArkCompile} from './ark/reader.js'
 import {programToJs} from './ark/serialize.js'
+import {intNames} from './ark/sized.js'
 import {arkToWasm, type WasmProgram} from './ark/wasm/compiler.js'
 import {runWasm} from './ark/wasm/run.js'
 import {type ArkType} from './ark/type.js'
@@ -56,6 +57,8 @@ const numStub = (() => {
   return `(module $num
     ${func('fromInt', 'i64', 'externref')} ${func('toInt', 'externref', 'i64')}
     ${func('toNumber', 'externref', 'f64')} ${func('fromNumber', 'f64', 'externref')}
+    ${func('fromUnsigned', 'i64', 'externref')} ${func('toFloat32', 'externref', 'f32')}
+    ${intNames.map((name) => func(`to${name}`, 'externref', 'i64')).join('')}
     ${['isInt', 'isWhole'].map((name) => func(name, 'externref', 'i32')).join('')}
     ${func('compare', 'externref externref', 'i32')}
     ${[...Object.keys(roundingOps), 'bitwiseNot'].map((name) => func(name, 'externref', 'externref')).join('')}

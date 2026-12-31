@@ -20,8 +20,9 @@
 //   belongs to exactly one trait, or to exactly one whose method fits the
 //   types of the arguments and result, the receiver is given that trait's
 //   type; otherwise the result of the invocation is `Any`.
-// * A number literal is a `Num`, unless it is used where a `Float` is wanted,
-//   such as an operand of an operator whose other operand is a `Float`. The
+// * A number literal is a `Num`, unless it is used where a `Float`, or a number
+//   of a fixed size such as an `Int32`, is wanted, such as an operand of an
+//   operator whose other operand is one. It is an error if it does not fit. The
 //   same goes for arithmetic on literals, such as `-1` or `1 / 3`. No other
 //   value is converted from one type of number to another.
 // * `return`, `break` and `continue` have type `Nonterminating`, which
@@ -70,7 +71,8 @@ import {
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
-  ArkBooleanTraitType, ArkFloat, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType, ArkNumberVal, ArkVoidTraitType,
+  ArkBooleanTraitType, ArkFloat, ArkFloat32TraitType, ArkFloat32Val, ArkFloatTraitType, ArkIntVal, ArkListTraitType, ArkMapTraitType,
+  ArkNumberTraitType, ArkNumberVal, type ArkVal, ArkVoidTraitType, sizedTypes,
   ArkOperationTraitType, ArkStructTraitType, ArkEqTraitType, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
@@ -79,9 +81,12 @@ import {
   ArkSelfType, ArkStructType, type BuiltinImpls, hasTraitFunction, implsFor, boundTrait, isReified, type Impl, ArkTraitType, ArkTypeVar, type ArkMethodType,
   ArkInstantiatedType, ArkMemberType, ArkEnumType,
 } from './type.js'
-import {ArkCompilerError} from './error.js'
-import {exactToNumber} from './exact.js'
+import {ArkCompilerError, ArkNativeError} from './error.js'
+import {
+  type Exact, exactOps, exactToFloat32, exactToNumber,
+} from './exact.js'
 import {type Session} from './session.js'
+import {checkInt, type IntName, isIntName} from './sized.js'
 
 // Whether a function type is that of a generator's step, fn(T): Step<T, R>.
 function isGenType(ty: ArkFnType): boolean {
@@ -371,18 +376,25 @@ function mentionsTrait(ty_: ArkType): boolean {
   return isTraitValueType(ty) || args.some(mentionsTrait)
 }
 
-// Whether a type is Float, or a type parameter that can only stand for it.
-function isFloat(ty_: ArkType): boolean {
+// If a type is a type of number other than Num, or a type parameter that can only
+// stand for one, that type. It is the type of literals used where it is wanted.
+function literalType(ty_: ArkType): ArkType | undefined {
   const ty = prune(ty_)
-  return ty === ArkFloatTraitType || (ty instanceof ArkTypeVar && ty.bounds.some(isFloat))
+  if (ty === ArkFloatTraitType || sizedTypes.has(ty)) {
+    return ty
+  }
+  return ty instanceof ArkTypeVar ? firstLiteralType(ty.bounds) : undefined
 }
 
-// Whether a type is or contains Float, which is the type of literals used where
-// it is wanted.
-function mentionsFloat(ty_: ArkType): boolean {
+function firstLiteralType(types: ArkType[]): ArkType | undefined {
+  return types.map(literalType).find((ty) => ty !== undefined)
+}
+
+// Whether a type is or contains such a type.
+function mentionsLiteralType(ty_: ArkType): boolean {
   const ty = prune(ty_)
   const args = ty instanceof ArkInstantiatedType ? [...ty.typeArguments.values()] : []
-  return isFloat(ty) || args.some(mentionsFloat)
+  return literalType(ty) !== undefined || args.some(mentionsLiteralType)
 }
 
 const arithmeticMethods = new Set(['pos', 'neg', 'add', 'sub', 'mul', 'div', 'mod', 'exp'])
@@ -395,8 +407,8 @@ function resultPart(exp: ArkExp): ArkExp {
   return exp instanceof ArkSequence ? exp.exps.at(-1) ?? exp : exp
 }
 
-// Whether an expression is a number literal, or arithmetic on them, so may be a
-// Float instead of a Num.
+// Whether an expression is a number literal, or arithmetic on them, so may be of
+// another type of number instead of a Num.
 function isLiteralNumber(exp: ArkExp): boolean {
   const part = resultPart(exp)
   if (part !== exp) {
@@ -408,18 +420,41 @@ function isLiteralNumber(exp: ArkExp): boolean {
   return exp instanceof ArkLiteral && exp.val instanceof ArkNumberVal
 }
 
-// Make such an expression a Float.
-function literalToFloat(exp: ArkExp) {
-  const part = resultPart(exp)
-  if (part !== exp) {
-    literalToFloat(part)
-  } else if (exp instanceof ArkInvoke) {
-    [exp.obj, ...exp.args].forEach(literalToFloat)
-  } else {
-    const literal = exp as ArkLiteral
-    literal.val = ArkFloat(exactToNumber((literal.val as ArkNumberVal).val))
+// The exact value of an expression for which `isLiteralNumber' is true, or undefined
+// if it does something else first.
+function literalValue(exp: ArkExp): Exact | undefined {
+  if (exp instanceof ArkInvoke) {
+    const operands = [exp.obj, ...exp.args].map(literalValue)
+    if (operands.includes(undefined)) {
+      return undefined
+    }
+    const [x, y] = operands as Exact[]
+    switch (exp.prop) {
+      case 'pos':
+        return x
+      case 'neg':
+        return exactOps.sub(0n, x)
+      default:
+        return exactOps[exp.prop](x, y)
+    }
   }
-  exp.type = ArkFloatTraitType
+  return exp instanceof ArkLiteral ? (exp.val as ArkNumberVal).val : undefined
+}
+
+// Convert the value of a literal to a type given by `literalType'.
+function convertNumber(val: Exact, type: ArkType): ArkVal {
+  if (type === ArkFloatTraitType) {
+    return ArkFloat(exactToNumber(val))
+  }
+  if (type === ArkFloat32TraitType) {
+    const res = exactToFloat32(val)
+    if (!Number.isFinite(res)) {
+      throw new ArkNativeError(`${val} does not fit in Float32`)
+    }
+    return new ArkFloat32Val(res)
+  }
+  const name = (type as ArkTraitType).name as IntName
+  return new ArkIntVal(name, checkInt(val, name))
 }
 
 // If a type is a type parameter bounded by a built-in type, such as `Num`,
@@ -958,21 +993,52 @@ class TypeChecker {
   }
 
   // The type of an expression of type `ty' where a value of type `wanted' is
-  // wanted: a literal number becomes a Float if that is wanted.
+  // wanted: a literal number becomes a Float, or a sized number, if that is wanted.
   adaptLiteral(exp: ArkExp, ty: ArkType, wanted: ArkType): ArkType {
-    if (!isFloat(wanted) || prune(ty) !== ArkNumberTraitType || !isLiteralNumber(exp)) {
+    const type = literalType(wanted)
+    if (type === undefined || prune(ty) !== ArkNumberTraitType || !isLiteralNumber(exp)) {
       return ty
     }
-    literalToFloat(exp)
-    return ArkFloatTraitType
+    this.convertLiteral(exp, type)
+    return type
+  }
+
+  // Convert an expression for which `isLiteralNumber' is true to a type given by
+  // `literalType'.
+  convertLiteral(exp: ArkExp, type: ArkType) {
+    const part = resultPart(exp)
+    exp.type = type
+    try {
+      if (part !== exp) {
+        this.convertLiteral(part, type)
+      } else if (exp instanceof ArkInvoke) {
+        // For a whole number, only the result must fit, as in `2 ** 63 - 1'.
+        const value = isIntName((type as ArkTraitType).name) ? literalValue(exp) : undefined
+        if (value !== undefined) {
+          exp.obj = new ArkLiteral(convertNumber(value, type), exp.sourceLoc)
+          exp.prop = 'pos'
+          exp.args = []
+          return
+        }
+        for (const operand of [exp.obj, ...exp.args]) {
+          this.convertLiteral(operand, type)
+        }
+      } else {
+        const literal = exp as ArkLiteral
+        literal.val = convertNumber((literal.val as ArkNumberVal).val, type)
+      }
+    } catch (error) {
+      this.error((error as ArkNativeError).message, exp.sourceLoc)
+    }
   }
 
   // The types of expressions that should have the same type, given the type of
-  // each: if any is a Float, literal numbers are too.
+  // each: if any is a Float or a sized number, literal numbers are too.
   adaptElements(exps: ArkExp[], types: ArkType[]): ArkType[] {
-    return types.some(isFloat)
-      ? types.map((ty, i) => this.adaptLiteral(exps[i], ty, ArkFloatTraitType))
-      : types
+    const type = firstLiteralType(types)
+    return type === undefined
+      ? types
+      : types.map((ty, i) => this.adaptLiteral(exps[i], ty, type))
   }
 
   // The types of the elements of a list literal, or of the keys or values of a map
@@ -1228,8 +1294,8 @@ class TypeChecker {
   // by a deferred invocation, given what is known about the types of its
   // arguments and result.
   fitsInvocation(d: Deferred, candidate: ArkStructType | ArkTraitType): boolean {
-    // A literal number may be a Float.
-    const fitsLiteral = (exp: ArkExp, type: ArkType) => type === ArkFloatTraitType && isLiteralNumber(exp)
+    // A literal number may be of any type of number.
+    const fitsLiteral = (exp: ArkExp, type: ArkType) => literalType(type) !== undefined && isLiteralNumber(exp)
     if (d.exp.obj.type === ArkNumberTraitType && candidate !== ArkNumberTraitType && !fitsLiteral(d.exp.obj, candidate)) {
       return false
     }
@@ -1252,7 +1318,8 @@ class TypeChecker {
 
   // Infer the type of an eligible deferred invocation's receiver from a
   // method name belonging to only one trait or struct, or to only one whose
-  // method fits the types of the arguments and result. If `assumeNum' is true, and
+  // method fits the types of the arguments and result. A type of number of a fixed
+  // size is only considered if no other type fits. If `assumeNum' is true, and
   // it could be a Num, or else a Float or Bool, assume that it is a Num. Return true if
   // successful.
   inferReceiverFromMethodName(eligible: (d: Deferred) => boolean, assumeNum: boolean): boolean {
@@ -1261,9 +1328,18 @@ class TypeChecker {
         const prop = d.exp.prop
         const traits = [...this.traits, ...d.exp.scope.traits].filter((t) => t.methods.has(prop))
         const structs = d.exp.scope.structs.filter((s) => s.methods.has(prop))
-        let candidates = [...structs, ...traits]
-        if (candidates.length > 1) {
-          candidates = candidates.filter((c) => this.fitsInvocation(d, c))
+        const all = [...structs, ...traits]
+        const unsized = all.filter((c) => !sizedTypes.has(c))
+        let candidates = unsized
+        if (all.length > 1) {
+          candidates = unsized.filter((c) => this.fitsInvocation(d, c))
+          if (candidates.length === 0) {
+            candidates = all.filter((c) => sizedTypes.has(c) && this.fitsInvocation(d, c))
+          }
+          if (candidates.length === 0 && unsized.length === 1) {
+            // Report why it does not fit.
+            candidates = unsized
+          }
         }
         if (assumeNum && candidates.includes(ArkNumberTraitType)) {
           candidates = candidates.filter((c) => c !== ArkFloatTraitType && c !== ArkBooleanTraitType)
@@ -1846,13 +1922,13 @@ class TypeChecker {
   // Infer the type of `exp`. `used` is false when the value of `exp` is
   // discarded, as for a statement in the middle of a sequence. `expected_`
   // is the type wanted where `exp` is used, if known; if it involves a
-  // user-defined trait, to which values may be converted, or Float, which literal
-  // numbers may be, it is passed on to the parts of `exp` that make its value.
+  // user-defined trait, to which values may be converted, or a type that literal
+  // numbers may have, it is passed on to the parts of `exp` that make its value.
   infer(exp: ArkExp, used = true, expected_?: ArkType): ArkType {
     if (!used) {
       this.unused.add(exp)
     }
-    const expected = expected_ !== undefined && (mentionsTrait(expected_) || mentionsFloat(expected_))
+    const expected = expected_ !== undefined && (mentionsTrait(expected_) || mentionsLiteralType(expected_))
       ? prune(expected_)
       : undefined
     let ty = this.doInfer(exp, used, expected)
@@ -2017,8 +2093,8 @@ class TypeChecker {
       // If the object is a literal number, it has the type of the other operand.
       const [otherType] = argTypes.map(prune)
       const hasOtherType = argTypes.length === 1 && isLiteralNumber(exp.obj) && !ArkStructTraitType.methods.has(exp.prop)
-        ? isFloat(otherType) || isUnknown(otherType) || (otherType === ArkAnyType && arithmeticMethods.has(exp.prop))
-        : exp.prop === 'equals' && isFloat(otherType) && isLiteralNumber(exp.obj)
+        ? literalType(otherType) !== undefined || isUnknown(otherType) || (otherType === ArkAnyType && arithmeticMethods.has(exp.prop))
+        : exp.prop === 'equals' && literalType(otherType) !== undefined && isLiteralNumber(exp.obj)
       return this.invoke(exp, hasOtherType ? otherType : objType, argTypes)
     } else if (exp instanceof ArkAssociatedFn) {
       this.infer(exp.obj)
@@ -2322,7 +2398,7 @@ class TypeChecker {
   // Check a closure that computes the default of a member of a struct or
   // variant.
   checkDefault(name: string, memberType: ArkType, fn: ArkFn) {
-    if (mentionsTrait(memberType) || mentionsFloat(memberType)) {
+    if (mentionsTrait(memberType) || mentionsLiteralType(memberType)) {
       // Let the default be converted to the member's type.
       this.unify(fn.returnType, memberType)
     }

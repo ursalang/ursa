@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
-  globals, ArkVoid, ArkBoolean, ArkNumber, ArkFloat, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
+  globals, ArkVoid, ArkBoolean, ArkNumber, ArkFloat, ArkFloat32Val, ArkIntVal, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {parseExact} from './exact.js'
@@ -26,6 +26,7 @@ import {
 import {IntervalClass} from './interval.js'
 import {type Session, keepTopLevelVars} from './session.js'
 import {type ArkProgram, arkVersion} from './serialize.js'
+import {intRanges, isIntName} from './sized.js'
 import {typecheck} from './type-check.js'
 import {TypeReader, type TypeRef} from './type-table.js'
 
@@ -218,6 +219,22 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
             throw new ArkCompilerError(`Invalid 'float' ${value}`)
           }
           return new ArkLiteral(ArkFloat(value[1]))
+        case 'float32':
+          if (value.length !== 2 || typeof value[1] !== 'number' || !Number.isFinite(Math.fround(value[1]))) {
+            throw new ArkCompilerError(`Invalid 'float32' ${value}`)
+          }
+          return new ArkLiteral(new ArkFloat32Val(Math.fround(value[1])))
+        case 'int': {
+          const [, name, digits] = value as unknown[]
+          if (value.length !== 3 || !isIntName(name) || typeof digits !== 'string' || !/^-?\d+$/.test(digits)) {
+            throw new ArkCompilerError(`Invalid 'int' ${value}`)
+          }
+          const val = BigInt(digits)
+          if (val < intRanges[name].min || val > intRanges[name].max) {
+            throw new ArkCompilerError(`Invalid 'int' ${value}`)
+          }
+          return new ArkLiteral(new ArkIntVal(name, val))
+        }
         case 'byte-string': {
           const bytes = value.slice(1)
           if (bytes.some((b) => !isByte(b))) {
