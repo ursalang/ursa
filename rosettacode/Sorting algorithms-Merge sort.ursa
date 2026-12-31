@@ -1,0 +1,26 @@
+let merge = fn(left: List<Num>, right: List<Num>): List<Num> {
+    let out: List<Num> = []
+    var i = 0
+    var j = 0
+    loop {
+        if i == left.len() or j == right.len() { break }
+        if left.get(i) <= right.get(j) {
+            out.push(left.get(i))
+            i := i + 1
+        } else {
+            out.push(right.get(j))
+            j := j + 1
+        }
+    }
+    for x in left.slice(i).iter() { out.push(x) }
+    for x in right.slice(j).iter() { out.push(x) }
+    out
+}
+
+let mergeSort = fn(l: List<Num>): List<Num> {
+    if l.len() <= 1 { return l }
+    let middle = l.len() >> 1
+    merge(mergeSort(l.slice(0, middle)), mergeSort(l.slice(middle)))
+}
+
+print(mergeSort([4, 65, 2, -31, 0, 99, 2, 83, 782, 1]).join(" "))

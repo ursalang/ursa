@@ -1,0 +1,31 @@
+struct Complex {
+    re: Num
+    im: Num
+}
+
+// Defining these methods makes the operators work.
+impl Complex {
+    add: fn(self, z: Complex): Complex { Complex { re = self.re + z.re; im = self.im + z.im } }
+    mul: fn(self, z: Complex): Complex {
+        Complex { re = self.re * z.re - self.im * z.im; im = self.re * z.im + self.im * z.re }
+    }
+    neg: fn(self): Complex { Complex { re = -self.re; im = -self.im } }
+    inverse: fn(self): Complex {
+        let square = self.re * self.re + self.im * self.im
+        Complex { re = self.re / square; im = -self.im / square }
+    }
+    conjugate: fn(self): Complex { Complex { re = self.re; im = -self.im } }
+    show: fn(self): Str {
+        self.re.toString() + (if self.im < 0 { " - " + (-self.im).toString() } else { " + " + self.im.toString() }) + "i"
+    }
+}
+
+let a = Complex { re = 1; im = 2 }
+let b = Complex { re = 3; im = -1 }
+print("a = " + a.show())
+print("b = " + b.show())
+print("a + b = " + (a + b).show())
+print("a * b = " + (a * b).show())
+print("-a = " + (-a).show())
+print("1 / a = " + a.inverse().show())
+print("conjugate of a = " + a.conjugate().show())

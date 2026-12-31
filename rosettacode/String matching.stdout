@@ -1,0 +1,16 @@
+abra:
+  starts abracadabra: true
+  is in abracadabra: true at [ 0, 7 ]
+  ends abracadabra: true
+bra:
+  starts abracadabra: false
+  is in abracadabra: true at [ 1, 8 ]
+  ends abracadabra: true
+cad:
+  starts abracadabra: false
+  is in abracadabra: true at [ 4 ]
+  ends abracadabra: false
+xyz:
+  starts abracadabra: false
+  is in abracadabra: false at []
+  ends abracadabra: false

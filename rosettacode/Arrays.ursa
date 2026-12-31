@@ -1,0 +1,23 @@
+// Ursa's arrays are called lists, and can grow and shrink. Their items must all
+// have the same type.
+let numbers = [1, 2, 3]
+
+// The first item has index 0.
+print(numbers.get(0))
+numbers.set(0, 10)
+print(numbers.get(0))
+
+// Add an item to the end, and remove it again.
+numbers.push(4)
+print(numbers.len())
+print(numbers.pop().unwrapOr(0))
+
+// An empty list needs a type.
+let words: List<Str> = []
+words.push("hello").push("world")
+print(words.join(" "))
+
+// Copy part of a list.
+print(numbers.slice(1, 3).join(" "))
+
+for n in numbers.iter() { print(n) }

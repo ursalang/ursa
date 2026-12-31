@@ -1,0 +1,7 @@
+// Dividing a floating-point number by zero gives an infinity or NaN. Dividing an
+// exact number, of type Num, by zero ends the program with an error.
+let dividesByZero = fn(a: Float, b: Float): Bool { not (a / b).isFinite() }
+
+print(dividesByZero(1, 2))
+print(dividesByZero(1, 0))
+print(dividesByZero(0, 0))

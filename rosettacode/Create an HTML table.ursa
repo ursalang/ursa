@@ -1,0 +1,14 @@
+let row = fn(cells: List<Str>, tag: Str): Str {
+    var out = "  <tr>"
+    for cell in cells.iter() { out := out + "<" + tag + ">" + cell + "</" + tag + ">" }
+    out + "</tr>"
+}
+
+print("<table style=\"text-align: right\">")
+print(row(["", "X", "Y", "Z"], "th"))
+for i in range(4) {
+    let cells = [(i + 1).toString()]
+    for j in range(3) { cells.push((i * 3 + j + 1).toString()) }
+    print(row(cells, "td"))
+}
+print("</table>")

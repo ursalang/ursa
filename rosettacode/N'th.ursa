@@ -1,0 +1,15 @@
+let ordinal = fn(n: Num): Str {
+    let suffixes = ["th", "st", "nd", "rd"]
+    let last = n % 10
+    let isTeen = n % 100 - last == 10
+    n.toString() + (if last < 4 and not isTeen { suffixes.get(last) } else { "th" })
+}
+
+let show = fn(first: Num, last: Num): Void {
+    for i in range(last - first + 1) { write(ordinal(first + i) + " ") }
+    print("")
+}
+
+show(0, 25)
+show(250, 265)
+show(1000, 1025)

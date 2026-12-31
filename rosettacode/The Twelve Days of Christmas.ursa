@@ -1,0 +1,25 @@
+let days = [
+    "first", "second", "third", "fourth", "fifth", "sixth",
+    "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"
+]
+let gifts = [
+    "A partridge in a pear tree.",
+    "Two turtle doves, and",
+    "Three French hens,",
+    "Four calling birds,",
+    "Five gold rings,",
+    "Six geese a-laying,",
+    "Seven swans a-swimming,",
+    "Eight maids a-milking,",
+    "Nine ladies dancing,",
+    "Ten lords a-leaping,",
+    "Eleven pipers piping,",
+    "Twelve drummers drumming,"
+]
+
+for day in range(12) {
+    print("On the " + days.get(day) + " day of Christmas")
+    print("My true love gave to me:")
+    for i in range(day + 1) { print(gifts.get(day - i)) }
+    print("")
+}

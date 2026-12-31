@@ -1,0 +1,37 @@
+// Items are pushed on to one list, and popped from another. When that is empty,
+// all the pushed items are moved to it, which reverses their order.
+struct Queue<T> {
+    pushed: List<T>
+    toPop: List<T>
+}
+
+impl<T> Queue<T> {
+    push: fn(self, x: T): Void {
+        self.pushed.push(x)
+        void
+    }
+    // Remove the first item, and return it. If the queue is empty, return None.
+    pop: fn(self): Option<T> {
+        if self.toPop.len() == 0 {
+            for i in range(self.pushed.len()) {
+                match self.pushed.pop() {
+                    Some { value } => { self.toPop.push(value); void }
+                    None => void
+                }
+            }
+        }
+        self.toPop.pop()
+    }
+    isEmpty: fn(self): Bool { self.pushed.len() + self.toPop.len() == 0 }
+}
+
+let queue: Queue<Str> = Queue { pushed = []; toPop = [] }
+queue.push("first")
+queue.push("second")
+print(queue.pop().unwrapOr("nothing"))
+queue.push("third")
+print(queue.isEmpty())
+print(queue.pop().unwrapOr("nothing"))
+print(queue.pop().unwrapOr("nothing"))
+print(queue.isEmpty())
+print(queue.pop().unwrapOr("nothing"))

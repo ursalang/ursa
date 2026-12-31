@@ -1,0 +1,28 @@
+// The parts of the first string are what is left when the second is removed.
+let startsWith = fn(s: Str, t: Str): Bool { s.split(t).get(0) == "" }
+let contains = fn(s: Str, t: Str): Bool { s.split(t).len() > 1 }
+let endsWith = fn(s: Str, t: Str): Bool {
+    let parts = s.split(t)
+    parts.len() > 1 and parts.get(parts.len() - 1) == ""
+}
+
+// The indices at which the second string starts.
+let find = fn(s: Str, t: Str): List<Num> {
+    let out: List<Num> = []
+    let parts = s.split(t)
+    var index = 0
+    for i in range(parts.len() - 1) {
+        index := index + parts.get(i).len()
+        out.push(index)
+        index := index + t.len()
+    }
+    out
+}
+
+let s = "abracadabra"
+for t in ["abra", "bra", "cad", "xyz"].iter() {
+    print(t + ":")
+    print("  starts " + s + ":", startsWith(s, t))
+    print("  is in " + s + ":", contains(s, t), "at", find(s, t))
+    print("  ends " + s + ":", endsWith(s, t))
+}

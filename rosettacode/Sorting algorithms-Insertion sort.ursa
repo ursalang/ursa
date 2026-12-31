@@ -1,0 +1,17 @@
+let insertionSort = fn(l: List<Num>): Void {
+    for i in range(l.len()) {
+        let value = l.get(i)
+        var j = i
+        loop {
+            if j == 0 { break }
+            if l.get(j - 1) <= value { break }
+            l.set(j, l.get(j - 1))
+            j := j - 1
+        }
+        l.set(j, value)
+    }
+}
+
+let numbers = [4, 65, 2, -31, 0, 99, 2, 83, 782, 1]
+insertionSort(numbers)
+print(numbers.join(" "))

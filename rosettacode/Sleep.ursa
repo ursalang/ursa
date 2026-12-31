@@ -1,0 +1,11 @@
+// The time to sleep, in milliseconds, is given on the command line.
+let parse = fn(s: Str): Num {
+    var n = 0
+    for b in s.toBytes().iter() { n := n * 10 + b - 48 }
+    n
+}
+
+let time = parse(argv.get(1))
+print("Sleeping...")
+sleep(time)
+print("Awake!")

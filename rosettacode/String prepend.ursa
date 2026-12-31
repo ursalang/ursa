@@ -1,0 +1,4 @@
+// There is no way to prepend without naming the variable twice.
+var s = "world!"
+s := "Hello, " + s
+print(s)

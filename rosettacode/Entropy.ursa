@@ -1,0 +1,16 @@
+let entropy = fn(s: Str): Float {
+    let counts: Map<Str, Num> = {}
+    var length = 0
+    for c in s.iter() {
+        counts.set(c, counts.get(c).unwrapOr(0) + 1)
+        length := length + 1
+    }
+    var sum: Float = 0
+    for count in counts.values() {
+        let frequency = (count / length).toFloat()
+        sum := sum - frequency * log(frequency) / log(2)
+    }
+    sum
+}
+
+print(entropy("1223334444").toFixed(10))

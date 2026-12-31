@@ -1,0 +1,11 @@
+let sierpinski = fn(order: Num): List<Str> {
+    if order == 0 { return ["*"] }
+    let smaller = sierpinski(order - 1)
+    let margin = "".padEnd(smaller.len())
+    let out: List<Str> = []
+    for line in smaller.iter() { out.push(margin + line + margin) }
+    for line in smaller.iter() { out.push(line + " " + line) }
+    out
+}
+
+for line in sierpinski(4).iter() { print(line) }

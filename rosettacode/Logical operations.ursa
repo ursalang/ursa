@@ -1,0 +1,12 @@
+let show = fn(a: Bool, b: Bool): Void {
+    print("a =", a, "b =", b)
+    print("  a and b:", a and b)
+    print("  a or b:", a or b)
+    print("  not a:", not a)
+    // There is no operator for exclusive or, but != does the same.
+    print("  a xor b:", a != b)
+}
+
+for a in [false, true].iter() {
+    for b in [false, true].iter() { show(a, b) }
+}

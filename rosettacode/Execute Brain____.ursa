@@ -1,0 +1,46 @@
+let run = fn(program: Str, input: Str): Str {
+    // Find the bracket that matches each one.
+    let matching: Map<Num, Num> = {}
+    let open: List<Num> = []
+    for i in range(program.len()) {
+        if program.get(i) == "[" { open.push(i) }
+        if program.get(i) == "]" {
+            let start = open.pop().unwrapOr(0)
+            matching.set(start, i)
+            matching.set(i, start)
+        }
+    }
+
+    let output: List<Num> = []
+    let cells = [0]
+    var pointer = 0
+    var next = 0
+    var read = 0
+    loop {
+        if next == program.len() { break }
+        let command = program.get(next)
+        let cell = cells.get(pointer)
+        if command == ">" {
+            pointer := pointer + 1
+            if pointer == cells.len() { cells.push(0) }
+        }
+        if command == "<" { pointer := pointer - 1 }
+        if command == "+" { cells.set(pointer, (cell + 1) % 256) }
+        if command == "-" { cells.set(pointer, (cell + 255) % 256) }
+        if command == "." { output.push(cell) }
+        if command == "," {
+            // At the end of the input, the cell is set to 0.
+            cells.set(pointer, if read < input.toBytes().len() { input.toBytes().get(read) } else { 0 })
+            read := read + 1
+        }
+        if (command == "[" and cell == 0) or (command == "]" and cell != 0) {
+            next := matching.get(next).unwrapOr(0)
+        }
+        next := next + 1
+    }
+    bytes(output).toStr().unwrapOr("")
+}
+
+write(run("++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.", ""))
+// Reverse the input.
+print(run(">,[>,]<[.<]", "Hello, Ursa!"))

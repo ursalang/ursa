@@ -1,0 +1,7 @@
+// This comment ends at the end of the line.
+print("Hello") // It can follow some code.
+
+/* This comment can be inside a line, or go on for several lines.
+   /* It can contain other comments. */
+   This is still a comment. */
+print("wor" + /* Here is one inside an expression. */ "ld")

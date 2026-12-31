@@ -1,4 +1,4 @@
-let median = fn(l: List<Num>): Num {
+let median = fn(l: List<Float>): Float {
     let s = l.sorted()
     let m = s.len() >> 1
     if s.len() % 2 == 1 { s.get(m) } else { (s.get(m) + s.get(m - 1)) / 2 }

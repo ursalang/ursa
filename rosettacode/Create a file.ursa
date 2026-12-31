@@ -1,0 +1,5 @@
+for directory in [".", "/"].iter() {
+    let dir = fs(directory)
+    dir.set("output.txt", File { contents = "" })
+    dir.mkdir("docs")
+}

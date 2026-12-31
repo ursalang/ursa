@@ -1,0 +1,9 @@
+let octal = fn(n: Num): Str {
+    if n < 8 { n.toString() } else { octal(n >> 3) + (n % 8).toString() }
+}
+
+var n = 0
+loop {
+    print(octal(n))
+    n := n + 1
+}

@@ -1,0 +1,7 @@
+let strip = fn(s: Str, unwanted: Str): Str {
+    var out = s
+    for c in unwanted.iter() { out := out.split(c).join("") }
+    out
+}
+
+print(strip("She was a soul stripper. She took my heart!", "aei"))

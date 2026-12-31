@@ -1,0 +1,4 @@
+let repeat = fn(s: Str, n: Num): Str { "".padEnd(s.len() * n, s) }
+
+print(repeat("ha", 5))
+print(repeat("*", 5))

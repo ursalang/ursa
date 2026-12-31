@@ -1,0 +1,20 @@
+a = 255, b = 2
+  a and b: 2
+  a or b: 255
+  a xor b: 253
+  not a: -256
+  a shifted left: 1020
+  a shifted right (arithmetic): 63
+  a shifted right (logical): 63
+  a rotated left: 1020
+  a rotated right: 3221225535
+a = -8, b = 2
+  a and b: 0
+  a or b: -6
+  a xor b: -6
+  not a: 7
+  a shifted left: -32
+  a shifted right (arithmetic): -2
+  a shifted right (logical): 1073741822
+  a rotated left: 4294967267
+  a rotated right: 1073741822

@@ -1,0 +1,22 @@
+struct Root {
+    digit: Num
+    persistence: Num
+}
+
+let digitalRoot = fn(start: Num): Root {
+    var n = start
+    var persistence = 0
+    loop {
+        if n < 10 { break }
+        var sum = 0
+        for b in n.toString().toBytes().iter() { sum := sum + b - 48 }
+        n := sum
+        persistence := persistence + 1
+    }
+    Root { digit = n; persistence = persistence }
+}
+
+for n in [627615, 39390, 588225, 393900588225].iter() {
+    let root = digitalRoot(n)
+    print(n.toString() + " has additive persistence " + root.persistence.toString() + " and digital root " + root.digit.toString())
+}

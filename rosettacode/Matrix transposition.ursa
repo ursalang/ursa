@@ -1,0 +1,11 @@
+let transpose = fn<T>(matrix: List<List<T>>): List<List<T>> {
+    let out: List<List<T>> = []
+    for col in range(matrix.get(0).len()) {
+        let row: List<T> = []
+        for r in matrix.iter() { row.push(r.get(col)) }
+        out.push(row)
+    }
+    out
+}
+
+for row in transpose([[1, 2, 3], [4, 5, 6]]).iter() { print(row.join(" ")) }

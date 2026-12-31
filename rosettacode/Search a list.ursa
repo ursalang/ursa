@@ -1,0 +1,28 @@
+// There are no exceptions. A function that may fail returns a Result.
+let search = fn(haystack: List<Str>, needle: Str): Result<Num, Str> {
+    for i in range(haystack.len()) {
+        if haystack.get(i) == needle { return Ok { value = i } }
+    }
+    Err { error = needle + " is not in the haystack" }
+}
+
+let searchLast = fn(haystack: List<Str>, needle: Str): Result<Num, Str> {
+    for i in range(haystack.len()) {
+        let index = haystack.len() - 1 - i
+        if haystack.get(index) == needle { return Ok { value = index } }
+    }
+    Err { error = needle + " is not in the haystack" }
+}
+
+let show = fn(needle: Str, result: Result<Num, Str>): Void {
+    match result {
+        Ok { value } => print(needle + " is at index " + value.toString())
+        Err { error } => print(error)
+    }
+}
+
+let haystack = ["Zig", "Zag", "Wally", "Ronald", "Bush", "Krusty", "Charlie", "Bush", "Boz", "Zag"]
+for needle in ["Bush", "Washington"].iter() {
+    show(needle, search(haystack, needle))
+    show(needle, searchLast(haystack, needle))
+}

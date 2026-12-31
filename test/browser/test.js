@@ -23,10 +23,10 @@ const driverPort = 4567
 const dir = fileURLToPath(new URL('.', import.meta.url))
 
 // Leave out programs that use Node's facilities, are for interactive mode,
-// never end, or whose output is random.
+// never end (or only by running out of stack), or whose output is random.
 const nodeOnly = /\bjslib\b|\b(?:fs|tempDir)\(|\bargv\b|\bprocess\b/
 const programFiles = [path.join(dir, '..'), path.join(dir, '../../rosettacode')].flatMap((d) => (
-  fs.readdirSync(d).filter((file) => /^(?!repl-|Integer sequence|Loops-Break).*\.ursa$/.test(file)).map((file) => path.join(d, file))
+  fs.readdirSync(d).filter((file) => /^(?!repl-|Integer sequence|Loops-(?:Break|Infinite)|Count in octal|Find limit of recursion).*\.ursa$/.test(file)).map((file) => path.join(d, file))
 ))
 
 const tests = [

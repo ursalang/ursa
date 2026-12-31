@@ -1,0 +1,20 @@
+let bubbleSort = fn<T>(l: List<T>, isLess: fn(a: T, b: T): Bool): Void {
+    var count = l.len()
+    loop {
+        var hasChanged = false
+        count := count - 1
+        for i in range(count) {
+            if isLess(l.get(i + 1), l.get(i)) {
+                let item = l.get(i)
+                l.set(i, l.get(i + 1))
+                l.set(i + 1, item)
+                hasChanged := true
+            }
+        }
+        if not hasChanged { break }
+    }
+}
+
+let numbers = [4, 65, 2, -31, 0, 99, 2, 83, 782, 1]
+bubbleSort(numbers, fn(a: Num, b: Num): Bool { a < b })
+print(numbers.join(" "))

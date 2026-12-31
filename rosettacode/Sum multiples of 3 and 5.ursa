@@ -1,0 +1,12 @@
+// The sum of the multiples of a number that are below a limit. This takes the
+// same time for any limit.
+let sumMultiples = fn(of: Num, limit: Num): Num {
+    let count = ((limit - 1) / of).floor()
+    of * count * (count + 1) / 2
+}
+
+// The multiples of 15 would be counted twice.
+let sum = fn(limit: Num): Num { sumMultiples(3, limit) + sumMultiples(5, limit) - sumMultiples(15, limit) }
+
+print(sum(1000))
+print(sum(10 ** 20))

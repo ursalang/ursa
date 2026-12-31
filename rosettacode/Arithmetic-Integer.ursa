@@ -1,0 +1,20 @@
+// The two integers are given on the command line.
+let parse = fn(s: Str): Num {
+    var n = 0
+    for b in s.toBytes().iter() {
+        if b >= 48 and b <= 57 { n := n * 10 + b - 48 }
+    }
+    if s.get(0) == "-" { -n } else { n }
+}
+
+let a = parse(argv.get(1))
+let b = parse(argv.get(2))
+
+print("Sum: " + (a + b).toString())
+print("Difference: " + (a - b).toString())
+print("Product: " + (a * b).toString())
+// The quotient is an exact fraction, so round it towards zero. The sign of the
+// remainder matches the first operand.
+print("Quotient: " + (a / b).trunc().toString())
+print("Remainder: " + (a % b).toString())
+print("Power: " + (a ** b).toString())

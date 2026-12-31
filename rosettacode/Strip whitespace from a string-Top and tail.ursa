@@ -1,0 +1,29 @@
+let isSpace = fn(c: Str): Bool { c <= " " or c == "\u007f" or c == "\u00a0" }
+
+let stripStart = fn(s: Str): Str {
+    var out = ""
+    for c in s.iter() {
+        if out != "" or not isSpace(c) { out := out + c }
+    }
+    out
+}
+
+let stripEnd = fn(s: Str): Str {
+    var out = ""
+    // Keep white space only when something else comes after it.
+    var spaces = ""
+    for c in s.iter() {
+        if isSpace(c) {
+            spaces := spaces + c
+        } else {
+            out := out + spaces + c
+            spaces := ""
+        }
+    }
+    out
+}
+
+let s = " \t Hello,  world! \n "
+print("[" + stripStart(s) + "]")
+print("[" + stripEnd(s) + "]")
+print("[" + stripStart(stripEnd(s)) + "]")

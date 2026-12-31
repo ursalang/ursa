@@ -1,0 +1,25 @@
+struct Stack<T> { items: List<T> }
+
+impl<T> Stack<T> {
+    push: fn(self, x: T): Void {
+        self.items.push(x)
+        void
+    }
+    // Remove the top item, and return it, if there is one.
+    pop: fn(self): Option<T> { self.items.pop() }
+    // Return the top item, if there is one.
+    top: fn(self): Option<T> {
+        if self.isEmpty() { None } else { Some { value = self.items.get(self.items.len() - 1) } }
+    }
+    isEmpty: fn(self): Bool { self.items.len() == 0 }
+}
+
+let stack = Stack { items = [1] }
+stack.push(2)
+stack.push(3)
+print("Top: " + stack.top().unwrapOr(0).toString())
+loop {
+    if stack.isEmpty() { break }
+    print("Popped " + stack.pop().unwrapOr(0).toString())
+}
+print("Can pop:", stack.pop().isSome())

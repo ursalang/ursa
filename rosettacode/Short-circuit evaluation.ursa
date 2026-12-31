@@ -1,0 +1,20 @@
+let a = fn(x: Bool): Bool {
+    print("a")
+    x
+}
+
+let b = fn(x: Bool): Bool {
+    print("b")
+    x
+}
+
+for i in [false, true].iter() {
+    for j in [false, true].iter() {
+        print("Calculate x = a(i) and b(j), where i is", i, "and j is", j)
+        let x = a(i) and b(j)
+        print("x =", x)
+        print("Calculate y = a(i) or b(j), where i is", i, "and j is", j)
+        let y = a(i) or b(j)
+        print("y =", y)
+    }
+}

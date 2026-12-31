@@ -1,0 +1,27 @@
+let arithmetic = fn(l: List<Num>): Num {
+    var sum = 0
+    for x in l.iter() { sum := sum + x }
+    sum / l.len()
+}
+
+// A root is not exact, so this is a floating-point number.
+let geometric = fn(l: List<Num>): Float {
+    var product = 1
+    for x in l.iter() { product := product * x }
+    product.toFloat() ** (1 / l.len()).toFloat()
+}
+
+let harmonic = fn(l: List<Num>): Num {
+    var sum = 0
+    for x in l.iter() { sum := sum + 1 / x }
+    l.len() / sum
+}
+
+let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+let a = arithmetic(numbers)
+let g = geometric(numbers)
+let h = harmonic(numbers)
+print("Arithmetic: " + a.toString())
+print("Geometric: " + g.toFixed(10))
+print("Harmonic: " + h.toFixed(10) + ", or exactly " + h.toString())
+print("A >= G >= H:", a.toFloat() >= g and g >= h.toFloat())

@@ -1,0 +1,28 @@
+let sumOfSquares = fn(n: Num): Num {
+    var sum = 0
+    for b in n.toString().toBytes().iter() { sum := sum + (b - 48) ** 2 }
+    sum
+}
+
+let isHappy = fn(start: Num): Bool {
+    let seen: Map<Num, Bool> = {}
+    var n = start
+    loop {
+        if n == 1 { return true }
+        if seen.has(n) { return false }
+        seen.set(n, true)
+        n := sumOfSquares(n)
+    }
+    false
+}
+
+var found = 0
+var n = 1
+loop {
+    if found == 8 { break }
+    if isHappy(n) {
+        print(n)
+        found := found + 1
+    }
+    n := n + 1
+}

@@ -1,0 +1,6 @@
+let map = {"hello": 1, "world": 2, "!": 3}
+
+// Each key-value pair is a list.
+for pair in map.iter() { print(pair) }
+for key in map.keys() { print(key) }
+for value in map.values() { print(value) }

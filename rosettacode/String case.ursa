@@ -1,0 +1,13 @@
+// Move the letters whose codes start at the given one by an offset.
+let shift = fn(s: Str, first: Num, offset: Num): Str {
+    let out: List<Num> = []
+    for b in s.toBytes().iter() { out.push(if b >= first and b < first + 26 { b + offset } else { b }) }
+    bytes(out).toStr().unwrapOr("")
+}
+
+let toUpper = fn(s: Str): Str { shift(s, 97, -32) }
+let toLower = fn(s: Str): Str { shift(s, 65, 32) }
+
+let s = "alphaBETA"
+print(toUpper(s))
+print(toLower(s))

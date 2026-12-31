@@ -16,7 +16,14 @@ const dir = 'rosettacode'
 const relaxed = new Set(['Anagrams', 'Averages-Mode', 'Loops-Break'])
 
 // The arguments of programs that need them.
-const programArgs = new Map([['Anagrams', [`${dir}/unixdict.txt`]]])
+const programArgs = new Map([
+  ['Anagrams', [`${dir}/unixdict.txt`]],
+  ['Arithmetic-Integer', ['17', '-5']],
+  ['Command-line arguments', ['one', 'two three']],
+  ['Letter frequency', [dir]],
+  ['Ordered words', [dir]],
+  ['Sleep', ['50']],
+])
 
 // Programs that cannot be compiled, because they have an unbound variable.
 const incomplete = new Set(['Conditional structures'])

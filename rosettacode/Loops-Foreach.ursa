@@ -1,0 +1,1 @@
+for animal in ["cat", "dog", "bear"].iter() { print(animal) }

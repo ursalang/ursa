@@ -1,0 +1,6 @@
+let s = ""
+let t = "not empty"
+
+print(s == "")
+print(t != "")
+print(s.len() == 0)

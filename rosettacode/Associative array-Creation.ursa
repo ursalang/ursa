@@ -1,0 +1,10 @@
+let ages = {"Alice": 31, "Bob": 27}
+
+// An empty map needs a type.
+let colours: Map<Str, Str> = {}
+colours.set("sky", "blue")
+colours.set("grass", "green")
+
+print(ages.get("Alice").unwrapOr(0))
+print(colours.get("grass").unwrapOr("unknown"))
+print(colours.has("sea"))

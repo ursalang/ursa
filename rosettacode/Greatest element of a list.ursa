@@ -1,0 +1,13 @@
+let max = fn(l: List<Num>): Option<Num> {
+    if l.len() == 0 { return None }
+    var greatest = l.get(0)
+    for x in l.iter() {
+        if x > greatest { greatest := x }
+    }
+    Some { value = greatest }
+}
+
+match max([3, -7, 24, 5.5, 11]) {
+    Some { value } => print(value)
+    None => print("The list is empty")
+}

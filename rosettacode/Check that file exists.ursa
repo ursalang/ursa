@@ -1,0 +1,10 @@
+let check = fn(directory: Str): Void {
+    let dir = fs(directory)
+    for name in ["input.txt", "Abdu'l-Bahá.txt"].iter() {
+        print(name + (if dir.has(name) and not dir.isDir(name) { " exists" } else { " does not exist" }) + " in " + directory)
+    }
+    print("docs" + (if dir.isDir("docs") { " exists" } else { " does not exist" }) + " in " + directory)
+}
+
+check(".")
+check("/")

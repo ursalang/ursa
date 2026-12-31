@@ -1,0 +1,22 @@
+// Numbers can be of any size. Each divisor that is found must be prime, because
+// the smaller ones have already been divided out.
+let factors = fn(n: Num): List<Num> {
+    let out: List<Num> = []
+    var rest = n
+    var divisor = 2
+    loop {
+        if divisor * divisor > rest { break }
+        if rest % divisor == 0 {
+            out.push(divisor)
+            rest := rest / divisor
+        } else {
+            divisor := divisor + (if divisor == 2 { 1 } else { 2 })
+        }
+    }
+    if rest > 1 { out.push(rest) }
+    out
+}
+
+for n in [12, 97, 1023 * 1024, 2 ** 80 * 3 ** 5, 600851475143].iter() {
+    print(n.toString() + " = " + factors(n).join(" * "))
+}

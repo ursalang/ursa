@@ -1,0 +1,8 @@
+let sum = fn(n: Num): Float {
+    var total: Float = 0
+    for i in range(n) { total := total + 1 / (i + 1).toFloat() ** 2 }
+    total
+}
+
+print(sum(1000))
+print("The limit is " + (pi ** 2 / 6).toString())

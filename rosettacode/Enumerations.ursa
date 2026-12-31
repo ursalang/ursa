@@ -1,0 +1,24 @@
+enum Fruit {
+    Apple
+    Banana
+    Cherry
+}
+
+// The variants of an enum have no numbers, but a method can give them values.
+impl Fruit {
+    value: fn(self): Num {
+        match self {
+            Apple => 1
+            Banana => 2
+            Cherry => 4
+        }
+    }
+}
+
+let fruit = Fruit.Banana
+print(match fruit {
+    Apple => "an apple"
+    Banana => "a banana"
+    Cherry => "a cherry"
+})
+print(fruit.value())

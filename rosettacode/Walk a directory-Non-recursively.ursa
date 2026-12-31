@@ -1,0 +1,10 @@
+// The pattern is just the end of the name.
+let walk = fn(directory: Str, ending: Str): Void {
+    let dir = fs(directory)
+    for name in dir.keys() {
+        let parts = name.split(ending)
+        if parts.len() > 1 and parts.get(parts.len() - 1) == "" and not dir.isDir(name) { print(name) }
+    }
+}
+
+walk(".", ".txt")

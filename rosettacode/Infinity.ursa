@@ -1,0 +1,7 @@
+// The type Float follows IEEE 754, so infinity is always supported. The type Num
+// is for exact numbers, so it has no infinity.
+let getInfinity = fn(): Float { infinity }
+
+print(getInfinity())
+print(-getInfinity())
+print(1.toFloat() / 0 == getInfinity())

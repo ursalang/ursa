@@ -1,0 +1,29 @@
+// A constant is declared with `let', and a variable with `var'. Both must be
+// given an initial value.
+let constant = 3
+var variable = 4
+
+// Only a variable can be assigned a new value.
+variable := variable + constant
+print(variable)
+
+// The type is worked out from the initial value, or can be given. The variable
+// can then only hold values of that type.
+var name: Str = "Ursa"
+name := name + " major"
+print(name)
+
+// The scope of a variable is the rest of the block in which it is declared.
+// There it can hide another with the same name.
+{
+    let constant = "inner"
+    print(constant)
+}
+print(constant)
+
+// A function can use, and change, variables declared outside it.
+var count = 0
+let increment = fn(): Void { count := count + 1; void }
+increment()
+increment()
+print(count)

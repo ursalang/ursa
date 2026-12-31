@@ -1,0 +1,9 @@
+// Strings can't be changed, so there is no difference between a copy of a
+// string and another reference to it.
+let original = "Hello"
+var copy = original
+
+// This changes which string the variable refers to, not the string itself.
+copy := copy + ", world!"
+print(original)
+print(copy)

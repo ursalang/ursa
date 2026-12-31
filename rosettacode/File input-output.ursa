@@ -1,0 +1,3 @@
+let dir = fs(".")
+let contents = dir.get("input.txt").unwrapOr("")
+dir.set("output.txt", File { contents = contents })

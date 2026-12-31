@@ -1,0 +1,8 @@
+let sumOfSquares = fn(l: List<Num>): Num {
+    var sum = 0
+    for x in l.iter() { sum := sum + x * x }
+    sum
+}
+
+print(sumOfSquares([1, 2, 3, 4, 5]))
+print(sumOfSquares([]))

@@ -1,0 +1,17 @@
+// Newton's method, starting from above the root, so that each guess is less than
+// the one before, until the limit of precision is reached.
+let root = fn(n: Num, a: Float): Float {
+    let degree = n.toFloat()
+    var guess = if a > 1 { a } else { 1 }
+    loop {
+        let next = ((degree - 1) * guess + a / guess ** (degree - 1)) / degree
+        if next >= guess { return guess }
+        guess := next
+    }
+    guess
+}
+
+print(root(10, 1024).toFixed(10))
+print(root(3, 27).toFixed(10))
+print(root(2, 2).toFixed(10))
+print(root(5, 0.5).toFixed(10))

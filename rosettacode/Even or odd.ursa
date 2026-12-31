@@ -1,0 +1,4 @@
+let isEven = fn(n: Num): Bool { n % 2 == 0 }
+let isOdd = fn(n: Num): Bool { (n & 1) == 1 }
+
+for n in [-3, 0, 7, 12].iter() { print(n, "even:", isEven(n), "odd:", isOdd(n)) }

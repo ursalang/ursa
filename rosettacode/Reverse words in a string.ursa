@@ -1,0 +1,20 @@
+let reverseWords = fn(line: Str): Str {
+    var out = ""
+    for word in line.split(" ").iter() {
+        // There are empty strings between spaces that are next to each other.
+        if word != "" { out := if out == "" { word } else { word + " " + out } }
+    }
+    out
+}
+
+let text = r"---------- Ice and Fire ------------
+
+fire, in end will world the say Some
+ice. in say Some
+desire of tasted I've what From
+fire. favor who those with hold I
+
+... elided paragraph last ...
+
+Frost Robert -----------------------"
+for line in text.split("\n").iter() { print(reverseWords(line)) }

@@ -1,0 +1,16 @@
+// A struct can hold values of different types.
+struct Division {
+    quotient: Num
+    remainder: Num
+}
+
+let divide = fn(a: Num, b: Num): Division {
+    Division { quotient = (a / b).floor(); remainder = a % b }
+}
+
+let result = divide(17, 5)
+print(result.quotient, result.remainder)
+
+// Values of the same type can also be returned in a list.
+let sumAndDifference = fn(a: Num, b: Num): List<Num> { [a + b, a - b] }
+print(sumAndDifference(17, 5).join(" "))

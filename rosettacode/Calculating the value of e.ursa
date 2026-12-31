@@ -1,0 +1,9 @@
+// Add up the reciprocals of the factorials. The sum is an exact fraction, so any
+// number of digits can be found.
+var e = 1
+var factorial = 1
+for i in range(50) {
+    factorial := factorial * (i + 1)
+    e := e + 1 / factorial
+}
+print(e.toFixed(50))

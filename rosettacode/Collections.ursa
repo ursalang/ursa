@@ -1,0 +1,19 @@
+// A list holds values in order.
+let list = [1, 2, 3]
+list.push(4)
+list.push(5)
+print(list.join(" "))
+
+// A map holds values that are found by their keys.
+let map = {"one": 1, "two": 2}
+map.set("three", 3)
+print(map.get("three").unwrapOr(0))
+
+// A struct holds a fixed number of values, which can have different types.
+struct Person {
+    name: Str
+    var age: Num
+}
+let person = Person { name = "Alice"; age = 31 }
+person.age := 32
+print(person.name + " " + person.age.toString())

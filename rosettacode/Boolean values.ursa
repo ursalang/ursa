@@ -1,0 +1,9 @@
+// The type Bool has two values, true and false. A condition must be a Bool: no
+// other values count as true or false.
+let yes = true
+let no: Bool = false
+
+if yes { print("yes is true") }
+if not no { print("no is false") }
+print(1 < 2)
+print(1 == 2)

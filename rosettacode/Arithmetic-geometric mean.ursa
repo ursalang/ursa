@@ -1,0 +1,14 @@
+let agm = fn(x: Float, y: Float): Float {
+    var a = x
+    var g = y
+    loop {
+        let next = (a + g) / 2
+        g := sqrt(a * g)
+        // Stop when the mean no longer changes, apart from rounding.
+        if (a - next) * (a - next) < 1 / 10 ** 30 { return next }
+        a := next
+    }
+    a
+}
+
+print(agm(1, 1 / sqrt(2)).toFixed(14))

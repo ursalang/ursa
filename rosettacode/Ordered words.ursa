@@ -1,0 +1,21 @@
+// The directory that contains the file is given on the command line.
+let words = fs(argv.get(1)).get("unixdict.txt").unwrapOr("").split("\n")
+
+let isOrdered = fn(word: Str): Bool {
+    var last = 0
+    for b in word.toBytes().iter() {
+        if b < last { return false }
+        last := b
+    }
+    true
+}
+
+var longest: List<Str> = [""]
+for word in words.iter() {
+    let length = longest.get(0).len()
+    if word.len() >= length and isOrdered(word) {
+        if word.len() > length { longest := [] }
+        longest.push(word)
+    }
+}
+for word in longest.iter() { print(word) }

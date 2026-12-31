@@ -1,0 +1,3 @@
+let multiply = fn(a: Num, b: Num): Num { a * b }
+
+print(multiply(6, 7))

@@ -1,0 +1,8 @@
+let zip = fn<K, V>(keys: List<K>, values: List<V>): Map<K, V> {
+    let out: Map<K, V> = {}
+    for i in range(keys.len()) { out.set(keys.get(i), values.get(i)) }
+    out
+}
+
+let map = zip(["a", "b", "c"], [1, 2, 3])
+for key in map.keys() { print(key + ": " + map.get(key).unwrapOr(0).toString()) }

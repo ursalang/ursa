@@ -1,0 +1,28 @@
+let hello = fn(): Str { "Hello" }
+let add = fn(a: Num, b: Num): Num { a + b }
+
+// A function with no arguments, and one with two. The number of arguments is
+// fixed, except that some built-in functions and methods take optional ones, and
+// `print' takes any number. Arguments can't be named.
+print(hello())
+print(add(1, 2), "[" + "x".padStart(3) + "]")
+
+// A call can be a statement by itself. The value is then ignored.
+add(1, 2)
+
+// A function is a value, so it can be an argument, or be called where it is
+// written.
+let twice = fn(f: fn(x: Num): Num, x: Num): Num { f(f(x)) }
+print(twice(fn(x: Num): Num { x * 3 }, 5))
+print(fn(x: Num): Num { x + 1 }(5))
+
+// Numbers and strings can't be changed, but a list or struct that is passed to a
+// function is not copied, so the function can change it.
+let addItem = fn(l: List<Num>): Void { l.push(4); void }
+let l = [1, 2, 3]
+addItem(l)
+print(l.join(" "))
+
+// Partial application is done with another function.
+let addTen = fn(x: Num): Num { add(10, x) }
+print(addTen(5))

@@ -1,0 +1,4 @@
+// There is no way to append without naming the variable twice.
+var s = "Hello"
+s := s + ", world!"
+print(s)

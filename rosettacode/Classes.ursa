@@ -1,0 +1,16 @@
+// A struct has members, and its methods are defined in an impl.
+struct Counter { var count: Num }
+
+impl Counter {
+    // A function without `self' belongs to the type, so it can be a constructor.
+    new: fn(): Counter { Counter { count = 0 } }
+    increment: fn(self): Void {
+        self.count := self.count + 1
+        void
+    }
+}
+
+let counter = Counter.new()
+counter.increment()
+counter.increment()
+print(counter.count)

@@ -1,0 +1,21 @@
+let characters = fn(s: Str): Num {
+    var count = 0
+    for c in s.iter() { count := count + 1 }
+    count
+}
+
+let show = fn(s: Str): Void {
+    print(s)
+    print("  Code points: " + characters(s).toString())
+    print("  UTF-8 bytes: " + s.toBytes().len().toString())
+    print("  UTF-16 code units: " + s.len().toString())
+    print("  UTF-16 bytes: " + (s.len() * 2).toString())
+}
+
+show("")
+show("Unicode")
+show("møøse")
+show("𝔘𝔫𝔦𝔠𝔬𝔡𝔢")
+show("\u00e9")
+show("e\u0301")
+show("J\u0332o\u0332s\u0332e\u0301\u0332")

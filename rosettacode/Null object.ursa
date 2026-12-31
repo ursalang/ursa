@@ -1,0 +1,9 @@
+// There is no null. A value that may be missing has the type Option: it is
+// either Some, with a value, or None.
+let show = fn(x: Option<Num>): Void {
+    if x is None { print("There is no value") } else { print("The value is " + x.unwrapOr(0).toString()) }
+}
+
+show(None)
+show(Some { value = 3 })
+show({"a": 1}.get("b"))

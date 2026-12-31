@@ -1,0 +1,7 @@
+// A character is a string of length 1. The code of an ASCII character is its
+// only byte in UTF-8.
+let code = fn(c: Str): Num { c.toBytes().get(0) }
+let character = fn(code: Num): Str { bytes([code]).toStr().unwrapOr("") }
+
+print(code("a"))
+print(character(97))

@@ -1,0 +1,22 @@
+// The characters of a string are Unicode code points, so first put them in a
+// list.
+let characters = fn(s: Str): List<Str> {
+    let out: List<Str> = []
+    for c in s.iter() { out.push(c) }
+    out
+}
+
+let substring = fn(s: Str, start: Num, length: Num): Str { characters(s).slice(start, start + length).join("") }
+
+// Find where a string starts in another. The first part of the split string is
+// what comes before it.
+let find = fn(s: Str, part: Str): Num { characters(s.split(part).get(0)).len() }
+
+let s = "Hello, 🌍 world!"
+let n = 3
+let m = 6
+print(substring(s, n, m))
+print(characters(s).slice(n).join(""))
+print(characters(s).slice(0, characters(s).len() - 1).join(""))
+print(substring(s, find(s, "🌍"), m))
+print(substring(s, find(s, "lo,"), m))

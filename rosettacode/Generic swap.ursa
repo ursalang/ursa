@@ -1,0 +1,21 @@
+// Arguments are passed by value, so a function can't change the variables of its
+// caller. It can change a struct, and this one can hold a value of any type. The
+// type parameter T means that both must hold values of the same type.
+struct Box<T> { var value: T }
+
+let swap = fn<T>(a: Box<T>, b: Box<T>): Void {
+    let old = a.value
+    a.value := b.value
+    b.value := old
+    void
+}
+
+let a = Box { value = 1 }
+let b = Box { value = 2 }
+swap(a, b)
+print(a.value, b.value)
+
+let c = Box { value = "hello" }
+let d = Box { value = "world" }
+swap(c, d)
+print(c.value, d.value)

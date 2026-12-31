@@ -1,0 +1,1 @@
+{ let s = "{ let s = @; let q = bytes([34]).toStr().unwrapOr(s); print(s.split(bytes([64]).toStr().unwrapOr(s)).join(q + s + q)) }"; let q = bytes([34]).toStr().unwrapOr(s); print(s.split(bytes([64]).toStr().unwrapOr(s)).join(q + s + q)) }

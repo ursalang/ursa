@@ -1,0 +1,18 @@
+// A string is written between double quotes. A character is a string of length 1.
+print("a")
+print("Hello, world!")
+
+// These are some of the escape sequences.
+print("A quote \", a backslash \\, a tab\tand a new\nline")
+print("A Unicode character: \u263a")
+
+// In a raw string, escape sequences are not special, and it can have several
+// lines. More # signs allow it to contain quotes.
+print(r"C:\new\table")
+print(r#"She said "hello"
+on two lines"#)
+
+// A string of bytes.
+print(b"\x00\xff".len())
+
+// Variables are not expanded in any kind of string.

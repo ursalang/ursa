@@ -1,0 +1,7 @@
+let concat = fn<T>(a: List<T>, b: List<T>): List<T> {
+    let out = a.slice()
+    for x in b.iter() { out.push(x) }
+    out
+}
+
+print(concat([1, 2, 3], [4, 5, 6]).join(" "))

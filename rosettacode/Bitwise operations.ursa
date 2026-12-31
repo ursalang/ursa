@@ -1,0 +1,24 @@
+// Integers can be of any size, and a negative one acts as if it had an endless
+// row of 1 bits on the left. So a logical shift to the right, and rotation, make
+// sense only for a given number of bits, here 32.
+let word = 2 ** 32
+let unsigned = fn(a: Num): Num { a & word - 1 }
+let shiftRight = fn(a: Num, n: Num): Num { unsigned(a) >> n }
+let rotateLeft = fn(a: Num, n: Num): Num { unsigned(a << n) | shiftRight(a, 32 - n) }
+let rotateRight = fn(a: Num, n: Num): Num { rotateLeft(a, 32 - n) }
+
+let show = fn(a: Num, b: Num): Void {
+    print("a = " + a.toString() + ", b = " + b.toString())
+    print("  a and b: " + (a & b).toString())
+    print("  a or b: " + (a | b).toString())
+    print("  a xor b: " + (a ^ b).toString())
+    print("  not a: " + (~a).toString())
+    print("  a shifted left: " + (a << b).toString())
+    print("  a shifted right (arithmetic): " + (a >> b).toString())
+    print("  a shifted right (logical): " + shiftRight(a, b).toString())
+    print("  a rotated left: " + rotateLeft(a, b).toString())
+    print("  a rotated right: " + rotateRight(a, b).toString())
+}
+
+show(255, 2)
+show(-8, 2)

@@ -1,0 +1,9 @@
+// The limit depends on the space that each call needs, and on the computer. When
+// it is reached, the program ends with an error. The addition is needed because
+// otherwise it would be a tail call, which needs no space.
+let recurse = fn(depth: Num): Num {
+    if depth % 1000 == 0 { print(depth) }
+    recurse(depth + 1) + 1
+}
+
+recurse(1)

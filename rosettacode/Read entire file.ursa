@@ -1,0 +1,7 @@
+// The file is read as UTF-8. For other files, use fs(".").bytes(), which gives
+// the contents as a string of bytes.
+let text = fs(".").get("input.txt")
+match text {
+    Some { value } => print(value)
+    None => print("There is no such file")
+}

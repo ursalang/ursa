@@ -1,0 +1,23 @@
+// Whether a point seems to be in the set, that is, whether repeating
+// z = z * z + c keeps z small.
+let isInSet = fn(cx: Float, cy: Float): Bool {
+    var x: Float = 0
+    var y: Float = 0
+    for i in range(100) {
+        let next = x * x - y * y + cx
+        y := 2 * x * y + cy
+        x := next
+        if x * x + y * y > 4 { return false }
+    }
+    true
+}
+
+for row in range(25) {
+    var line = ""
+    for col in range(64) {
+        let x = col.toFloat() / 24 - 2.1
+        let y = row.toFloat() / 10 - 1.2
+        line := line + (if isInSet(x, y) { "*" } else { " " })
+    }
+    print(line)
+}

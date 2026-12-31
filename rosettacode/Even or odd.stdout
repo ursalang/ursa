@@ -1,0 +1,4 @@
+-3 even: false odd: true
+0 even: true odd: false
+7 even: false odd: true
+12 even: true odd: false

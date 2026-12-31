@@ -1,0 +1,11 @@
+let identity = fn(size: Num): List<List<Num>> {
+    let matrix: List<List<Num>> = []
+    for i in range(size) {
+        let row: List<Num> = []
+        for j in range(size) { row.push(if i == j { 1 } else { 0 }) }
+        matrix.push(row)
+    }
+    matrix
+}
+
+for row in identity(5).iter() { print(row.join(" ")) }

@@ -1,0 +1,7 @@
+for directory in [".", "/"].iter() {
+    // Read the contents as bytes, not characters.
+    match fs(directory).bytes().get("input.txt") {
+        Some { value } => print(value.len())
+        None => print("There is no such file")
+    }
+}

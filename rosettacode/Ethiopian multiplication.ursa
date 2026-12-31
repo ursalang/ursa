@@ -1,0 +1,18 @@
+let halve = fn(n: Num): Num { n >> 1 }
+let double = fn(n: Num): Num { n << 1 }
+let isEven = fn(n: Num): Bool { (n & 1) == 0 }
+
+let multiply = fn(a: Num, b: Num): Num {
+    var left = a
+    var right = b
+    var total = 0
+    loop {
+        if left < 1 { break }
+        if not isEven(left) { total := total + right }
+        left := halve(left)
+        right := double(right)
+    }
+    total
+}
+
+print(multiply(17, 34))

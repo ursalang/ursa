@@ -1,0 +1,15 @@
+let nonSquare = fn(n: Num): Num { n + (0.5 + sqrt(n.toFloat())).floor().toNum() }
+
+for i in range(22) { write(nonSquare(i + 1).toString() + " ") }
+print("")
+
+let isSquare = fn(n: Num): Bool {
+    let root = sqrt(n.toFloat()).round().toNum()
+    root * root == n
+}
+
+var squares = 0
+for i in range(999999) {
+    if isSquare(nonSquare(i + 1)) { squares := squares + 1 }
+}
+print("Squares for n below one million: " + squares.toString())

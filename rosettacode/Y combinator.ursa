@@ -1,0 +1,28 @@
+// A function that takes itself as an argument. This has to be a struct, because
+// its type refers to itself.
+struct Self { call: fn(x: Self): fn(n: Num): Num }
+
+let y = fn(f: fn(g: fn(n: Num): Num): fn(n: Num): Num): fn(n: Num): Num {
+    let apply = Self {
+        call = fn(x: Self): fn(n: Num): Num {
+            f(fn(n: Num): Num {
+                let call = x.call
+                call(x)(n)
+            })
+        }
+    }
+    let call = apply.call
+    call(apply)
+}
+
+let factorial = y(fn(f: fn(n: Num): Num): fn(n: Num): Num {
+    fn(n: Num): Num { if n == 0 { 1 } else { n * f(n - 1) } }
+})
+let fibonacci = y(fn(f: fn(n: Num): Num): fn(n: Num): Num {
+    fn(n: Num): Num { if n < 2 { n } else { f(n - 1) + f(n - 2) } }
+})
+
+for i in range(10) { write(factorial(i).toString() + " ") }
+print("")
+for i in range(10) { write(fibonacci(i).toString() + " ") }
+print("")

@@ -1,0 +1,17 @@
+let rot13 = fn(s: Str): Str {
+    let out: List<Num> = []
+    for b in s.toBytes().iter() {
+        out.push(if b >= 65 and b <= 90 {
+            (b - 65 + 13) % 26 + 65
+        } else if b >= 97 and b <= 122 {
+            (b - 97 + 13) % 26 + 97
+        } else {
+            b
+        })
+    }
+    bytes(out).toStr().unwrapOr("")
+}
+
+let secret = rot13("The Quick Brown Fox Jumps Over The Lazy Dog!")
+print(secret)
+print(rot13(secret))

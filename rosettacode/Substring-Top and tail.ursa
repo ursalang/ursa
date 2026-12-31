@@ -1,0 +1,8 @@
+// The characters are Unicode code points, not units of UTF-16.
+let characters: List<Str> = []
+for c in "🐻 knights 🐻".iter() { characters.push(c) }
+let last = characters.len() - 1
+
+print(characters.slice(1).join(""))
+print(characters.slice(0, last).join(""))
+print(characters.slice(1, last).join(""))

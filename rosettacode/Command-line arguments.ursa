@@ -1,0 +1,2 @@
+// The first item of argv is the name of the program, so leave it out.
+for argument in argv.slice(1).iter() { print(argument) }

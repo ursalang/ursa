@@ -1,0 +1,11 @@
+let parse = fn(s: Str): Num {
+    var n = 0
+    for b in s.toBytes().iter() {
+        if b != 45 { n := n * 10 + b - 48 }
+    }
+    if s.get(0) == "-" { -n } else { n }
+}
+
+let increment = fn(s: Str): Str { (parse(s) + 1).toString() }
+
+for s in ["12345", "999", "-1", "-10"].iter() { print(s + " -> " + increment(s)) }

@@ -1,0 +1,9 @@
+let numbers = [1, 2, 3, 4, 5]
+var sum = 0
+var product = 1
+for n in numbers.iter() {
+    sum := sum + n
+    product := product * n
+}
+print("Sum: " + sum.toString())
+print("Product: " + product.toString())

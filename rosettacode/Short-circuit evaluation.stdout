@@ -1,0 +1,28 @@
+Calculate x = a(i) and b(j), where i is false and j is false
+a
+x = false
+Calculate y = a(i) or b(j), where i is false and j is false
+a
+b
+y = false
+Calculate x = a(i) and b(j), where i is false and j is true
+a
+x = false
+Calculate y = a(i) or b(j), where i is false and j is true
+a
+b
+y = true
+Calculate x = a(i) and b(j), where i is true and j is false
+a
+b
+x = false
+Calculate y = a(i) or b(j), where i is true and j is false
+a
+y = true
+Calculate x = a(i) and b(j), where i is true and j is true
+a
+b
+x = true
+Calculate y = a(i) or b(j), where i is true and j is true
+a
+y = true

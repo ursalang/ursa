@@ -1,0 +1,15 @@
+let selectionSort = fn<T>(l: List<T>, isLess: fn(a: T, b: T): Bool): Void {
+    for i in range(l.len()) {
+        var smallest = i
+        for j in range(l.len() - i) {
+            if isLess(l.get(i + j), l.get(smallest)) { smallest := i + j }
+        }
+        let item = l.get(i)
+        l.set(i, l.get(smallest))
+        l.set(smallest, item)
+    }
+}
+
+let words = ["pear", "fig", "banana", "apple", "cherry"]
+selectionSort(words, fn(a: Str, b: Str): Bool { a < b })
+print(words.join(" "))
