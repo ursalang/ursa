@@ -155,10 +155,16 @@ test('REPL: Complex numbers', replTest, [
   ['Complex {re = 1}', {error: "Missing member of struct Complex: `im'"}],
   ['let z = Complex {re = 1; im = 2}'],
   ['z * z', '-3 + 4i'],
+  ['z + 1i', '1 + 3i'],
   ['impl<T: Arith> Complex<T> { twice: fn(self): Complex<T> { self + self } }'],
   ['Complex {re = 0; im = 1}.twice() + z', '1 + 4i'],
   ['struct Complex { x: Num }'],
   ['Complex {x = 1}.x', '1'],
+])
+test('REPL: Imaginary literals', replTest, [
+  ['1i * 1i', '-1 + 0i'],
+  ['let z = 2i'],
+  ['z + 1', '1 + 2i'],
 ])
 test('REPL: Impls for built-in types', replTest, [
   ['trait Show { show: fn(self): Str; name: fn(): Str }'],

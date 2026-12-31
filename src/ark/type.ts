@@ -165,6 +165,9 @@ export class ArkStructType {
   // not have a `self` parameter.
   public functions = new Map<string, {type: ArkFnType, impl: Impl}>()
 
+  // Whether the struct is Complex, whose values can be written as literals.
+  public isComplex = false
+
   // For a variant of an enum, the enum.
   public enumType: ArkEnumType | undefined = undefined
 }

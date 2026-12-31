@@ -33,6 +33,10 @@ export class ArkExp {
   // except for expressions whose type is known when they are constructed.
   type: ArkType = ArkUnknownType
 
+  // For a literal number that the type checker finds to be a complex number,
+  // the expression that makes it one.
+  replacement?: ArkExp
+
   constructor(public sourceLoc?: Interval) {
     Object.defineProperty(this, 'debug', {enumerable: ArkExp.debugEnumerable})
     Object.defineProperty(this, 'sourceLoc', {enumerable: ArkExp.debugEnumerable})
@@ -63,10 +67,17 @@ export function desugar(exp: ArkExp): ArkExp {
   if (exp instanceof ArkSugar || exp instanceof ArkAssociatedFn) {
     return desugar(exp.desugar())
   }
-  return exp instanceof ArkTyped ? desugar(exp.exp) : exp
+  if (exp instanceof ArkTyped) {
+    return desugar(exp.exp)
+  }
+  return exp.replacement === undefined ? exp : desugar(exp.replacement)
 }
 
 export class ArkLiteral extends ArkExp {
+  // In a program that uses complex numbers, the descriptor of Complex, for a
+  // number that turns out to be one.
+  public complexDescriptor?: ArkExp
+
   constructor(public val: ArkVal = ArkVoid(), sourceLoc?: Interval) {
     super(sourceLoc)
     this.type = val.type
@@ -467,6 +478,9 @@ export class ArkStructLiteral extends ArkExp {
     }
   }
 }
+
+// A literal such as `4i'. Its members are literal numbers.
+export class ArkImaginary extends ArkStructLiteral {}
 
 export class ArkProperty extends ArkLvalue {
   constructor(

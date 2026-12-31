@@ -21,7 +21,7 @@ import {
 } from '../ark/type.js'
 import {
   ArkBoundVar, ArkExp, ArkLvalue, ArkLiteral, ArkSequence, ArkIf, ArkLoop, ArkAnd, ArkOr,
-  ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
+  ArkStructLiteral, ArkImaginary, ArkStructDecl, ArkStructDefault, ArkImpl, ArkListLiteral, ArkMapLiteral,
   ArkEnumDecl, ArkVariantRef, ArkMatch, ArkMatchArm, ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant,
   ArkAssociatedFn, ArkTypeArgs, ArkTypeFn, ArkInstantiate, innerFn,
   type ArkTypeScope, emptyTypeScope,
@@ -1675,6 +1675,21 @@ function makeSequence(a: ParserArgs, seq: ParserNode, exps: ParserNode[], topSco
   return new ArkSequence(res, seq.source)
 }
 
+// The type Complex, if it is in scope.
+function libraryComplex(a: ParserArgs): ArkStructType | undefined {
+  const ty = a.types?.get('Complex')
+  return ty instanceof ArkStructType && ty.isComplex ? ty : undefined
+}
+
+function numberLiteral(a: ParserArgs, node: ParserNode): ArkLiteral {
+  const literal = new ArkLiteral(ArkNumber(parseExact(node.sourceString)), node.source)
+  const complexType = libraryComplex(a)
+  if (complexType !== undefined) {
+    literal.complexDescriptor = descriptorRef(a, complexType, node.source)
+  }
+  return literal
+}
+
 function makeArguments(a: ParserArgs, args: ParserNode): Arguments {
   return new Arguments(
     args.asIteration().children.map((x) => x.toExp(a)),
@@ -2113,8 +2128,27 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkLiteral(ArkBoolean(flag.sourceString === 'true'), this.source)
   },
 
-  number(_) {
-    return new ArkLiteral(ArkNumber(parseExact(this.sourceString)), this.source)
+  imaginary(decimal, _i) {
+    const {a} = this.args
+    const complexType = libraryComplex(a)
+    if (complexType === undefined) {
+      a.errors.push(new ArkCompilerError('An imaginary number cannot be used here: Complex is hidden by another type of that name', this.source))
+      return new ArkLiteral(ArkVoid())
+    }
+    return new ArkImaginary(
+      complexType,
+      new Map([['re', new ArkLiteral(ArkNumber(0n), this.source)], ['im', decimal.toExp(a)]]),
+      descriptorRef(a, complexType, this.source),
+      this.source,
+    )
+  },
+
+  number(number) {
+    return number.ctorName === 'imaginary' ? number.toExp(this.args.a) : numberLiteral(this.args.a, this)
+  },
+
+  decimal(_) {
+    return numberLiteral(this.args.a, this)
   },
 
   string(_open, _str, _close) {
@@ -2277,7 +2311,7 @@ export function isIncomplete(source: string): boolean {
 // Whether a program may use complex numbers. If it does not, all that is lost by
 // thinking that it does is time.
 function mayUseComplex(source: string): boolean {
-  return /\bComplex\b/.test(source)
+  return /\bComplex\b|\di\b/.test(source)
 }
 
 // Compile the declaration of Complex, giving the scope of what follows it, and a
@@ -2286,7 +2320,8 @@ function compileComplex(a: ParserArgs, isSession: boolean): {scope: TopScope, ad
   const scope: TopScope = {env: a.env, types: a.types}
   const letExp = semantics(grammar.match(complexSource)).toExp({...a, topScope: scope}) as ArkLet
   letExp.keepVars = isSession
-  removeLocations(letExp)
+  removeLocations(letExp);
+  (scope.types!.get('Complex') as ArkStructType).isComplex = true
   return {
     scope,
     addBody(body) {

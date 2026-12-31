@@ -1,0 +1,40 @@
+// Arithmetic on the parts is exact, unless they are Floats.
+let z = 3 + 4i
+print(z * z, 1 / z, z.conj(), z.norm())
+
+let root: Complex<Float> = 3 + 4i
+print(root.abs(), root == 3 + 4i)
+
+// A function for any type that has arithmetic
+let sumSquares = fn<T: Arith>(l: List<T>, zero: T): T {
+    var sum = zero
+    for x in l.iter() {
+        sum := sum + x * x
+    }
+    sum
+}
+print(sumSquares([1, 2, 3], 0))
+print(sumSquares([1, 2i, 3 + 1i], 0))
+
+// The Mandelbrot set
+let escapes = fn(c: Complex<Float>): Bool {
+    var z: Complex<Float> = 0
+    for _i in range(50) {
+        if z.norm() > 4 {
+            return true
+        }
+        z := z * z + c
+    }
+    false
+}
+for y in range(9) {
+    var line = ""
+    for x in range(30) {
+        let c = Complex {
+            re = x.toFloat() / 12 - 2
+            im = y.toFloat() / 4 - 1
+        }
+        line := line + (if escapes(c) { "." } else { "*" })
+    }
+    print(line)
+}

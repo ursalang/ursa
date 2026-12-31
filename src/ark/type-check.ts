@@ -65,14 +65,14 @@ import {type Interval} from 'ohm-js'
 import {
   ArkAnd, ArkAwait, type ArkBoundVar, ArkBreak, ArkCall, ArkContinue, type ArkExp, ArkFn, ArkGenerator,
   ArkGlobal, ArkIf, ArkInvoke, ArkLaunch, ArkLet, ArkListLiteral, ArkLiteral, ArkLoop,
-  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
+  ArkMapLiteral, ArkNamedLoc, ArkStructLiteral, ArkImaginary, ArkStructDecl, ArkStructDefault, ArkImpl, ArkOr,
   ArkEnumDecl, ArkVariantRef, ArkIsVariant, ArkError, ArkMatch, type ArkMatchArm, type ArkPattern, ArkIs, ArkVariantMember, ArkBareVariant, ArkAssociatedFn, type ArkTypeArgs, ArkTypeFn, ArkInstantiate, ArkTyped, innerFn,
   ArkReturn, ArkSequence, ArkSet, ArkYield, ArkProperty,
 } from './code.js'
 import {type Location} from './compiler-utils.js'
 import {
   ArkBooleanTraitType, ArkFloat, ArkFloat32TraitType, ArkFloat32Val, ArkFloatTraitType, ArkIntVal, ArkListTraitType, ArkMapTraitType,
-  ArkNumberTraitType, ArkNumberVal, type ArkVal, ArkVoidTraitType, sizedTypes,
+  ArkNumber, ArkNumberTraitType, ArkNumberVal, type ArkVal, ArkVoidTraitType, sizedTypes,
   ArkOperationTraitType, ArkStructTraitType, implementableTraits, ArkTypedId, ArkStepType, globalTypes, associatedFnName,
 } from './data.js'
 import {
@@ -455,6 +455,48 @@ function convertNumber(val: Exact, type: ArkType): ArkVal {
   }
   const name = (type as ArkTraitType).name as IntName
   return new ArkIntVal(name, checkInt(val, name))
+}
+
+// The type of the parts of a complex number, given its type, or undefined if it
+// is another type.
+function complexPart(ty_: ArkType): ArkType | undefined {
+  const ty = prune(ty_)
+  return ty instanceof ArkInstantiatedType && ty.baseType instanceof ArkStructType && ty.baseType.isComplex
+    ? prune([...ty.typeArguments.values()][0])
+    : undefined
+}
+
+// Whether a type is or contains that of complex numbers, which is the type of
+// literals used where it is wanted.
+function mentionsComplex(ty_: ArkType): boolean {
+  const ty = prune(ty_)
+  const args = ty instanceof ArkInstantiatedType ? [...ty.typeArguments.values()] : []
+  return complexPart(ty) !== undefined || args.some(mentionsComplex)
+}
+
+const complexMethods = new Set(['pos', 'neg', 'add', 'sub', 'mul', 'div'])
+
+// Whether an expression is a literal number or an imaginary one, or arithmetic on
+// them, so may be a complex number whose parts are not of type Num.
+function isLiteralComplex(exp: ArkExp): boolean {
+  const part = resultPart(exp)
+  if (part !== exp) {
+    return isLiteralComplex(part)
+  }
+  if (exp instanceof ArkInvoke && complexMethods.has(exp.prop)) {
+    return [exp.obj, ...exp.args].every(isLiteralComplex)
+  }
+  return exp instanceof ArkImaginary || isLiteralNumber(exp)
+}
+
+// The descriptor of Complex, given an expression for which isLiteralNumber is
+// true.
+function complexDescriptor(exp: ArkExp): ArkExp {
+  const part = resultPart(exp)
+  if (part !== exp) {
+    return complexDescriptor(part)
+  }
+  return exp instanceof ArkInvoke ? complexDescriptor(exp.obj) : (exp as ArkLiteral).complexDescriptor!
 }
 
 // If a type is a type parameter bounded by a built-in type, such as `Num`,
@@ -993,8 +1035,17 @@ class TypeChecker {
   }
 
   // The type of an expression of type `ty' where a value of type `wanted' is
-  // wanted: a literal number becomes a Float, or a sized number, if that is wanted.
+  // wanted: a literal number becomes a Float, a sized number or a complex
+  // number, if that is wanted.
   adaptLiteral(exp: ArkExp, ty: ArkType, wanted: ArkType): ArkType {
+    const partType = complexPart(wanted)
+    if (partType !== undefined) {
+      if ((isRigid(partType) && literalType(partType) === undefined) || partType instanceof ArkStructType || !isLiteralComplex(exp) || (prune(ty) !== ArkNumberTraitType && complexPart(ty) !== ArkNumberTraitType)) {
+        return ty
+      }
+      this.literalToComplex(exp, prune(wanted) as ArkInstantiatedType)
+      return exp.type
+    }
     const type = literalType(wanted)
     if (type === undefined || prune(ty) !== ArkNumberTraitType || !isLiteralNumber(exp)) {
       return ty
@@ -1032,9 +1083,49 @@ class TypeChecker {
     }
   }
 
+  // Give an expression, for which isLiteralComplex is true, a type of complex
+  // numbers.
+  literalToComplex(exp: ArkExp, wanted: ArkInstantiatedType) {
+    const part = resultPart(exp)
+    if (part !== exp) {
+      this.literalToComplex(part, wanted)
+      exp.type = part.type
+      return
+    }
+    const complex = exp.replacement ?? exp
+    if (complex instanceof ArkStructLiteral) {
+      const partType = complexPart(wanted)!
+      const types = [...complex.members.values()].map((v) => this.adaptLiteral(v, v.type, partType))
+      complex.type = new ArkInstantiatedType(wanted.baseType, [types[0]])
+      exp.type = complex.type
+    } else if (prune(exp.type) === ArkNumberTraitType) {
+      // The real part is a copy of the expression.
+      const real = Object.create(Object.getPrototypeOf(exp) as object, Object.getOwnPropertyDescriptors(exp)) as ArkExp
+      exp.replacement = new ArkStructLiteral(
+        wanted.baseType as ArkStructType,
+        new Map([['re', real], ['im', new ArkLiteral(ArkNumber(0n), exp.sourceLoc)]]),
+        complexDescriptor(exp),
+        exp.sourceLoc,
+      )
+      exp.type = this.infer(exp.replacement, true, wanted)
+    } else {
+      const {obj, args} = exp as ArkInvoke
+      for (const operand of [obj, ...args]) {
+        this.literalToComplex(operand, wanted)
+      }
+      exp.type = obj.type
+    }
+  }
+
   // The types of expressions that should have the same type, given the type of
-  // each: if any is a Float or a sized number, literal numbers are too.
+  // each: if any is a Float, a sized number or a complex number, literal numbers are too.
   adaptElements(exps: ArkExp[], types: ArkType[]): ArkType[] {
+    const complexTypes = types.filter((ty) => complexPart(ty) !== undefined)
+    if (complexTypes.length > 0) {
+      // Imaginary literals may have parts of another type than Num.
+      const wanted = complexTypes.find((ty) => complexPart(ty) !== ArkNumberTraitType) ?? complexTypes[0]
+      return types.map((ty, i) => this.adaptLiteral(exps[i], ty, wanted))
+    }
     const type = firstLiteralType(types)
     return type === undefined
       ? types
@@ -1928,7 +2019,7 @@ class TypeChecker {
     if (!used) {
       this.unused.add(exp)
     }
-    const expected = expected_ !== undefined && (mentionsTrait(expected_) || mentionsLiteralType(expected_))
+    const expected = expected_ !== undefined && (mentionsTrait(expected_) || mentionsLiteralType(expected_) || mentionsComplex(expected_))
       ? prune(expected_)
       : undefined
     let ty = this.doInfer(exp, used, expected)
@@ -2088,14 +2179,16 @@ class TypeChecker {
       return ArkAnyType
     } else if (exp instanceof ArkInvoke) {
       const objType = this.infer(exp.obj)
-      const paramTypes = this.paramTypes(exp, objType)
+      // A literal complex number may yet have the type of the argument.
+      const paramTypes = complexPart(objType) !== undefined && isLiteralComplex(exp.obj) ? [] : this.paramTypes(exp, objType)
       const argTypes = exp.args.map((a, i) => this.infer(a, true, paramTypes[i]))
       // If the object is a literal number, it has the type of the other operand.
       const [otherType] = argTypes.map(prune)
+      const isOtherComplex = argTypes.length === 1 && complexPart(otherType) !== undefined && isLiteralComplex(exp.obj)
       const hasOtherType = argTypes.length === 1 && isLiteralNumber(exp.obj) && !ArkStructTraitType.methods.has(exp.prop)
         ? literalType(otherType) !== undefined || isUnknown(otherType) || (otherType === ArkAnyType && arithmeticMethods.has(exp.prop))
         : exp.prop === 'equals' && literalType(otherType) !== undefined && isLiteralNumber(exp.obj)
-      return this.invoke(exp, hasOtherType ? otherType : objType, argTypes)
+      return this.invoke(exp, isOtherComplex || hasOtherType ? otherType : objType, argTypes)
     } else if (exp instanceof ArkAssociatedFn) {
       this.infer(exp.obj)
       return this.inferAssociatedFn(exp)
@@ -2398,7 +2491,7 @@ class TypeChecker {
   // Check a closure that computes the default of a member of a struct or
   // variant.
   checkDefault(name: string, memberType: ArkType, fn: ArkFn) {
-    if (mentionsTrait(memberType) || mentionsLiteralType(memberType)) {
+    if (mentionsTrait(memberType) || mentionsLiteralType(memberType) || mentionsComplex(memberType)) {
       // Let the default be converted to the member's type.
       this.unify(fn.returnType, memberType)
     }

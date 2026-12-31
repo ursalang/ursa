@@ -242,9 +242,13 @@ Ursa {
   number (a number)
     = "0x" hexDigit+               -- hex
     | "0b" ("0" | "1")+            -- binary
-    | digit* "." digit+ exponent?  -- fract
+    | imaginary
+    | decimal
+  decimal
+    = digit* "." digit+ exponent?  -- fract
     | digit+ exponent?             -- whole
   exponent = "e" ("+" | "-")? digit+
+  imaginary = decimal "i" ~identifierPart
 
   string (a string) = "\"" stringCharacter* "\""
   stringCharacter

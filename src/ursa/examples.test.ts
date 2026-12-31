@@ -43,6 +43,7 @@ import {
   ['Structs and methods', 'test/structs'],
   ['Traits', 'test/traits'],
   ['Enums and match', 'test/enums'],
+  ['Complex numbers', 'test/complex'],
   ['Byte strings', 'test/bytes'],
   ['Type annotations', 'test/type-annotations'],
   ['Type aliases', 'test/type-aliases'],
