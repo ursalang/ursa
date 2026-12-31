@@ -2,17 +2,24 @@
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
+import os from 'os'
 import {
   ArkFnType, type ArkType, ArkTraitType,
   ArkMethodType, ArkAnyType, ArkSelfType, ArkUnknownType,
   ArkTypeVar, ArkInstantiatedType, ArkEnumType, ArkMemberType, ArkTypeAlias,
+  ArkNonterminatingType,
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {type Exact, exactToNumber, Fraction} from './exact.js'
 import {random, randomInt, randomSeed} from './random.js'
 import {readAll, readLine} from './stdin.js'
 import {char} from './strings.js'
-import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
+import {
+  FsMap, FsMapError, type LineReader, type ValueTree,
+} from './fsmap.js'
+import {
+  env, exit, isTerminal, terminalSize,
+} from './system.js'
 import {makeTempDir} from './tempdir.js'
 import programVersion from '../version.js'
 import {debug, decodeUtf8} from './util.js'
@@ -707,6 +714,15 @@ ArkDirTraitType.methods = new Map([
   ['toMap', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], DirMapType))],
   ['keys', iterMethodType(ArkStringTraitType)],
   ['iter', iterMethodType(ArkStringTraitType)],
+  ['lines', new ArkMethodType(new ArkFnType(
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)],
+    stepType(ArkVoidTraitType, DirContentsType),
+  ))],
+  ['modified', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], optionType(ArkNumberTraitType)))],
+  ['rename', new ArkMethodType(new ArkFnType(
+    [new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkStringTraitType), new ArkTypedId('to', ArkStringTraitType)],
+    ArkVoidTraitType,
+  ))],
 ])
 
 // Convert a DirValue to a ValueTree that can be stored in the file system.
@@ -731,6 +747,20 @@ function valueTreeFromArk(val: ArkVal): ValueTree {
 // Convert the contents of a file to a value.
 function contentsToArk(contents: string | Uint8Array): ArkVal {
   return typeof contents === 'string' ? ArkString(contents) : new ArkBytes(contents)
+}
+
+// The steps of an iterator over the lines of a file, from the line that starts at
+// `position'.
+function lineSteps(nextLine: LineReader, position = 0): ArkVal {
+  const line = nextLine(position)
+  if (line === undefined) {
+    return ArkStepDescriptor.members.get('Done')!
+  }
+  const next = new NativeFn([new ArkTypedId('x', ArkVoidTraitType)], ArkAnyType, () => lineSteps(nextLine, line.end))
+  return new ArkStruct(
+    ArkStepDescriptor.variantDescriptors.get('Yielded')!,
+    new Map([['value', contentsToArk(line.contents)], ['next', next]]),
+  )
 }
 
 // Convert a ValueTree read from the file system to a DirValue.
@@ -782,6 +812,19 @@ export class ArkDir extends ArkStructBase {
       ['isDir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType, (thisVal: ArkDir, name: ArkStringVal) => ArkBoolean(thisVal.dir.isDir(name.val)))],
       ['keys', keys],
       ['iter', keys],
+      ['lines', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkAnyType, (thisVal: ArkDir, name: ArkStringVal) => lineSteps(thisVal.dir.lineReader(name.val)))],
+      ['modified', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkNumberTraitType), (thisVal: ArkDir, name: ArkStringVal) => {
+        const time = thisVal.dir.modified(name.val)
+        return toOption(time === undefined ? undefined : ArkNumber(time))
+      })],
+      ['rename', new NativeFn(
+        [new ArkTypedId('from', ArkStringTraitType), new ArkTypedId('to', ArkStringTraitType)],
+        ArkVoidTraitType,
+        (thisVal: ArkDir, from: ArkStringVal, to: ArkStringVal) => {
+          thisVal.dir.rename(from.val, to.val)
+          return ArkVoid()
+        },
+      )],
       ['bytes', new NativeFn([], ArkDirTraitType, (thisVal: ArkDir) => new ArkDir(new FsMap(thisVal.dir.directory, true)))],
       ['path', new NativeFn([], ArkStringTraitType, (thisVal: ArkDir) => ArkString(thisVal.dir.directory))],
       ['toMap', new NativeFn([], DirMapType, (thisVal: ArkDir) => dirMapToArk(thisVal.dir.toStruct()))],
@@ -794,22 +837,28 @@ export class ArkDir extends ArkStructBase {
   }
 }
 
-// Write a string to standard output without a trailing newline. Where
-// there is no process.stdout (e.g. in a web browser), buffer output and
-// send complete lines to console.log.
-let pendingOutput = ''
-function writeString(str: string) {
-  const stdout = globalThis.process?.stdout
-  if (stdout !== undefined) {
-    stdout.write(str)
+// Write a string to standard output or standard error without a trailing
+// newline. Where there is no such stream (e.g. in a web browser), buffer output
+// and send complete lines to the console.
+const pendingOutput = {stdout: '', stderr: ''}
+function writeString(str: string, name: 'stdout' | 'stderr' = 'stdout') {
+  const stream = globalThis.process?.[name]
+  if (stream !== undefined) {
+    stream.write(str)
     return
   }
-  pendingOutput += str
-  const lastNewline = pendingOutput.lastIndexOf('\n')
+  const output = pendingOutput[name] + str
+  const lastNewline = output.lastIndexOf('\n')
   if (lastNewline !== -1) {
-    console.log(pendingOutput.slice(0, lastNewline))
-    pendingOutput = pendingOutput.slice(lastNewline + 1)
+    console[name === 'stdout' ? 'log' : 'error'](output.slice(0, lastNewline))
   }
+  pendingOutput[name] = output.slice(lastNewline + 1)
+}
+
+function numberList(numbers: number[]): ArkList {
+  const list = new ArkList(numbers.map((n) => ArkNumber(BigInt(n))))
+  list.type = new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])
+  return list
 }
 
 // Make the list of command-line arguments.
@@ -869,6 +918,10 @@ export const globals = new Map<string, ArkVal>([
     writeString(str.val)
     return ArkVoid()
   })],
+  ['writeError', new NativeFn([new ArkTypedId('str', ArkStringTraitType)], ArkVoidTraitType, (str: ArkStringVal) => {
+    writeString(str.val, 'stderr')
+    return ArkVoid()
+  })],
   ['bytes', new NativeFn([new ArkTypedId('list', new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType]))], ArkBytesTraitType, listToBytes)],
   ['fs', new NativeFn(
     [new ArkTypedId('path', ArkStringTraitType)],
@@ -886,6 +939,23 @@ export const globals = new Map<string, ArkVal>([
     return toOption(line === undefined ? undefined : ArkString(line))
   })],
   ['readAll', new NativeOperation([], ArkBytesTraitType, async ({signal}) => new ArkBytes(await readAll(signal)))],
+
+  // The system.
+  ['exit', new NativeFn([new ArkTypedId('status', ArkNumberTraitType)], ArkNonterminatingType, (status: ArkNumberVal) => exit(status.val))],
+  ['env', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], optionType(ArkStringTraitType), (name: ArkStringVal) => {
+    const value = env(name.val)
+    return toOption(value === undefined ? undefined : ArkString(value))
+  })],
+  ['hostname', new NativeFn([], ArkStringTraitType, () => ArkString(os.hostname()))],
+  ['isTerminal', new NativeFn([new ArkTypedId('descriptor', ArkNumberTraitType)], ArkBooleanTraitType, (descriptor: ArkNumberVal) => ArkBoolean(isTerminal(descriptor.val)))],
+  ['terminalSize', new NativeFn([], optionType(new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])), () => {
+    const size = terminalSize()
+    return toOption(size === undefined ? undefined : numberList(size))
+  })],
+
+  // The clock.
+  ['now', new NativeFn([], ArkNumberTraitType, () => ArkNumber(BigInt(Date.now())))],
+  ['clock', new NativeFn([], ArkFloatTraitType, () => ArkFloat(performance.now()))],
 
   // Random numbers.
   ['random', new NativeFn([], ArkFloatTraitType, () => ArkFloat(random()))],
@@ -930,6 +1000,17 @@ export const globals = new Map<string, ArkVal>([
   mathFn('sin', Math.sin),
   mathFn('cos', Math.cos),
   mathFn('tan', Math.tan),
+  mathFn('asin', Math.asin),
+  mathFn('acos', Math.acos),
+  mathFn('atan', Math.atan),
+  ['atan2', new NativeFn(
+    [new ArkTypedId('y', ArkFloatTraitType), new ArkTypedId('x', ArkFloatTraitType)],
+    ArkFloatTraitType,
+    (y: ArkFloatVal, x: ArkFloatVal) => ArkFloat(Math.atan2(y.val, x.val)),
+  )],
+  mathFn('sinh', Math.sinh),
+  mathFn('cosh', Math.cosh),
+  mathFn('tanh', Math.tanh),
 
   // Various JavaScript facilities.
   ...['JSON', 'RegExp', 'process', 'document', 'setTimeout'].map((name): [string, ArkVal] => [name, jsGlobal(name)]),

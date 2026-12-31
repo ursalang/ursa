@@ -240,27 +240,29 @@ test('Equality of generic, unknown and Self types', (t) => {
   )
 })
 
-// Where there is no process.stdout, as in a web browser, `write' sends
-// complete lines to console.log.
-test.serial('write without standard output', async (t) => {
-  const stdout = Object.getOwnPropertyDescriptor(process, 'stdout')!
-  const log = console.log
-  const lines: unknown[] = []
-  const write = async (s: string) => runWasm(arkToWasm(compile(['write', ['str', s]])))
-  Object.defineProperty(process, 'stdout', {value: undefined, configurable: true})
-  console.log = (line) => {
-    lines.push(line)
-  }
-  try {
-    await write('a')
-    await write('b\nc\nd')
-    await write('\n')
-  } finally {
-    Object.defineProperty(process, 'stdout', stdout)
-    console.log = log
-  }
-  t.deepEqual(lines, ['ab\nc', 'd'])
-})
+// Where there is no process.stdout or process.stderr, as in a web browser, `write'
+// and `writeError' send complete lines to the console.
+for (const [fn, stream, method] of [['write', 'stdout', 'log'], ['writeError', 'stderr', 'error']] as const) {
+  test.serial(`${fn} without ${stream}`, async (t) => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, stream)!
+    const log = console[method]
+    const lines: unknown[] = []
+    const write = async (s: string) => runWasm(arkToWasm(compile([fn, ['str', s]])))
+    Object.defineProperty(process, stream, {value: undefined, configurable: true})
+    console[method] = (line) => {
+      lines.push(line)
+    }
+    try {
+      await write('a')
+      await write('b\nc\nd')
+      await write('\n')
+    } finally {
+      Object.defineProperty(process, stream, descriptor)
+      console[method] = log
+    }
+    t.deepEqual(lines, ['ab\nc', 'd'])
+  })
+}
 
 test('Trait method lookup through several supertraits', (t) => {
   const method = new ArkMethodType(new ArkFnType([], ArkNumberTraitType))

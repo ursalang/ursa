@@ -19,6 +19,16 @@ export type ValueTree =
   | Uint8Array
   | Map<string, ValueTree>
 
+// Reads the line of a file that starts at `position', without the characters that
+// end it, and says where it ends; or gives undefined at the end of the file.
+export type LineReader = (position: number) => {contents: string | Uint8Array, end: number} | undefined
+
+const newline = 10
+const carriageReturn = 13
+
+// The number of bytes that a LineReader reads at once.
+const chunkSize = 2 ** 16
+
 export class FsMapError extends ArkNativeError {}
 
 // Throw an error unless `key` can be used as the name of an entry in a
@@ -113,6 +123,79 @@ export class FsMap {
       throw new FsMapError(`\`${key}' is a directory`)
     }
     return value
+  }
+
+  // Read a file line by line. The file is only open while a part of it is being
+  // read, as the program may not read all of it.
+  lineReader(key: string): LineReader {
+    const fspath = this.path(key)
+    const stats = fs.statSync(fspath, {throwIfNoEntry: false})
+    if (!stats?.isFile()) {
+      throw new FsMapError(`\`${fspath}' ${stats === undefined ? 'does not exist' : 'is not a file'}`)
+    }
+
+    // The part of the file that was read last.
+    let chunk = new Uint8Array()
+    let chunkStart = 0
+    const readFrom = (position: number): Uint8Array => {
+      if (position < chunkStart || position >= chunkStart + chunk.length) {
+        const buffer = new Uint8Array(chunkSize)
+        const fd = fs.openSync(fspath, 'r')
+        try {
+          chunk = buffer.subarray(0, fs.readSync(fd, buffer, 0, chunkSize, position))
+        } finally {
+          fs.closeSync(fd)
+        }
+        chunkStart = position
+      }
+      return chunk.subarray(position - chunkStart)
+    }
+
+    return (position) => {
+      const parts: Uint8Array[] = []
+      let end = position
+      for (;;) {
+        const bytes = readFrom(end)
+        const length = bytes.indexOf(newline)
+        parts.push(length === -1 ? bytes : bytes.subarray(0, length))
+        end += length === -1 ? bytes.length : length + 1
+        if (length !== -1 || bytes.length === 0) {
+          break
+        }
+      }
+      if (end === position) {
+        return undefined
+      }
+      const joined = new Uint8Array(Buffer.concat(parts))
+      const line = joined.at(-1) === carriageReturn ? joined.subarray(0, -1) : joined
+      const contents = this.isBinary ? line : decodeUtf8(line)
+      if (contents === undefined) {
+        throw new FsMapError(`\`${fspath}' is not valid UTF-8`)
+      }
+      return {contents, end}
+    }
+  }
+
+  // The time when an entry was last changed, in milliseconds since the start of
+  // 1970; undefined if there is no such entry.
+  modified(key: string): bigint | undefined {
+    return fs.statSync(this.path(key), {bigint: true, throwIfNoEntry: false})?.mtimeMs
+  }
+
+  // Change the name of an entry, replacing any that has the new name.
+  rename(from: string, to: string) {
+    const fromPath = this.path(from)
+    if (fs.lstatSync(fromPath, {throwIfNoEntry: false}) === undefined) {
+      throw new FsMapError(`\`${fromPath}' does not exist`)
+    }
+    const toPath = this.path(to)
+    if (from !== to) {
+      // A file replaces another in one step, so that neither can be lost.
+      if (this.isDir(from) || this.isDir(to)) {
+        fs.rmSync(toPath, {recursive: true, force: true})
+      }
+      fs.renameSync(fromPath, toPath)
+    }
   }
 
   // Get a subdirectory, which must exist.

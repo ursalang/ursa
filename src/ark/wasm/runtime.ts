@@ -155,6 +155,7 @@ const floatComparisons = new Map<string, Code>([
 // directly, as they do not suspend the task: the module and name from which each is
 // imported, and the representations of its parameters and result.
 const directFns = new Map<string, {from: [string, string], params: Rep[], result: Rep}>([
+  ['atan2', {from: ['math', 'atan2'], params: ['Float', 'Float'], result: 'Float'}],
   ['random', {from: ['random', 'random'], params: [], result: 'Float'}],
   ['randomInt', {from: ['random', 'randomInt'], params: ['Num'], result: 'Num'}],
   ['randomSeed', {from: ['random', 'randomSeed'], params: ['Num'], result: 'Void'}],
@@ -1121,7 +1122,7 @@ export class Runtime {
     if (name === 'sqrt') {
       return asm`f64.sqrt`
     }
-    return ['exp', 'log', 'sin', 'cos', 'tan'].includes(name)
+    return ['exp', 'log', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh'].includes(name)
       ? asm`call ${this.imported('math', name, [f64], [f64])}`
       : undefined
   }
@@ -1134,7 +1135,7 @@ export class Runtime {
     }
     const {from, params, result} = fn
     const func = this.imported(...from, params.flatMap((p) => this.jsResults(p)), this.jsResults(result))
-    // They have at most one parameter.
+    // Only the last parameter can need converting.
     return {
       params,
       result,

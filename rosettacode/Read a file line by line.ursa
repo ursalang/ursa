@@ -1,0 +1,9 @@
+let file = "input.txt"
+let dir = tempDir()
+dir.set(file, File { contents = "The first line\nThe second line\nThe last line" })
+
+var number = 0
+for line in dir.lines(file) {
+    number := number + 1
+    print(number.toString() + ": " + line)
+}
