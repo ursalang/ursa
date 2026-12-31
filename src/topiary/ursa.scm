@@ -210,11 +210,6 @@
   (#multi_line_scope_only! "map")
 )
 
-; Prepend softlines before dots
-(_
-  "." @prepend_empty_softline
-)
-
 ; This patterns is duplicated for all nodes that can contain curly braces.
 ; Hoping to be able to generalise them like this:
 ; (_

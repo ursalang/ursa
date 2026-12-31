@@ -561,6 +561,9 @@ test('Layout of formatted code', (t) => {
     'f(1, fn() {\n    g()\n})',
     '[\n    1, 2,\n    [3]\n]',
     '{\n    "a": 1,\n    "b": 2\n}',
+    // A method call may follow on the same line as the closing bracket.
+    'for x in [\n    1,\n    2,\n].iter().map(f) { print(x) }',
+    'f(\n    1\n).g().h(fn() {\n    2\n}).x',
   ]) {
     t.is(layout(source), source)
     t.is(layout(source.replaceAll(/^ +/gm, '')), source)
