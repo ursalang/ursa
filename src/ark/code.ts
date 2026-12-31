@@ -335,11 +335,11 @@ export class ArkEnumDecl extends ArkExp {
   }
 }
 
-// A test of whether the value of `exp` is the given variant of an enum,
-// named by its qualified name, such as `Shape.Circle`.
+// A test of whether the value of `exp` is the given variant of an enum.
 export class ArkIsVariant extends ArkExp {
   constructor(
     public exp: ArkExp,
+    public enumType: ArkEnumType,
     public variant: string,
     sourceLoc?: Interval,
   ) {
@@ -396,9 +396,10 @@ export class ArkPattern {
     public sourceLoc?: Interval,
   ) {}
 
-  // The qualified name of the variant.
-  qualifiedName(): string {
-    return this.variantType?.name ?? `${this.enumType?.name}.${this.variant}`
+  // A test of whether the value of `exp` matches the pattern, once the type
+  // checker has resolved it.
+  makeTest(exp: ArkExp, sourceLoc?: Interval): ArkExp {
+    return new ArkIsVariant(exp, this.variantType!.enumType!, this.variant!, sourceLoc)
   }
 }
 
@@ -427,9 +428,8 @@ export class ArkIs extends ArkSugar {
     this.type = ArkBooleanTraitType
   }
 
-  // The test, once the type checker has resolved the pattern.
   makeDesugared(): ArkExp {
-    return new ArkIsVariant(this.exp, this.pattern.qualifiedName(), this.sourceLoc)
+    return this.pattern.makeTest(this.exp, this.sourceLoc)
   }
 }
 
@@ -453,7 +453,7 @@ export class ArkMatch extends ArkSugar {
     for (const arm of [...this.arms].reverse()) {
       res = arm.variant === undefined
         ? arm.body
-        : new ArkIf(new ArkIsVariant(this.subject, arm.qualifiedName(), arm.sourceLoc), arm.body, res, arm.sourceLoc)
+        : new ArkIf(arm.makeTest(this.subject, arm.sourceLoc), arm.body, res, arm.sourceLoc)
       res.type = this.type
     }
     return res
@@ -464,7 +464,7 @@ export class ArkMatch extends ArkSugar {
 // and `descriptor` evaluates to the struct's descriptor; the members it
 // does not give, which have defaults, are given by calls of the defaults'
 // closures. The type of an anonymous `Struct {…}` literal is inferred from
-// its members, and it has no descriptor.
+// its members, and it has no descriptor. (The descriptor of a trait is one.)
 export class ArkStructLiteral extends ArkExp {
   constructor(
     public structType: ArkStructType | undefined,

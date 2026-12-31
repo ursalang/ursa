@@ -12,6 +12,7 @@ import {execa} from 'execa'
 
 import grammar from '../grammar/ursa.ohm-bundle.js'
 import {ursaTest, run, ursaCommand} from '../testutil.js'
+import {arkVersion} from '../ark/serialize.js'
 import {isIncomplete} from './compiler.js'
 import {format, lockName, staleLockMs} from './fmt.js'
 import version from '../version.js'
@@ -559,9 +560,9 @@ test('Run a program from standard input', async (t) => {
 test('Compile to Ark JSON on standard output, and run the result', async (t) => {
   const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/print.ursa'], {})
   const {ark, source, code} = JSON.parse(json as string) as Record<string, unknown>
-  t.is(ark, 2)
+  t.is(ark, arkVersion)
   t.is(source, fs.readFileSync('test/print.ursa', {encoding: 'utf-8'}))
-  t.deepEqual(code, ['print', ['str', 'Hello, world!']])
+  t.deepEqual(code, ['call', 'print', ['str', 'Hello, world!']])
   const {stdout} = await run(['--syntax=json', 'run', '-'], {input: json as string})
   t.is(stdout, fs.readFileSync('test/print.stdout', {encoding: 'utf-8'}))
 })
@@ -700,7 +701,7 @@ test('Compile Ark JSON to Ark JSON', async (t) => {
 test('Run-time error in a function of an Ark JSON program', async (t) => {
   const {stderr} = await run(
     ['--syntax=json', 'run', '-'],
-    {input: '["let",[["const","f","Fn",["fn",[],"Num",["prop","get",3]]]],["f"]]', reject: false},
+    {input: '["let",[["const","f","Fn",["fn",[],"Num",["prop","get",3]]]],["call","f"]]', reject: false},
   )
   t.is(stderr, 'run.js: Error: Invalid property')
 })

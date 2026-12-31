@@ -1,4 +1,4 @@
-// Compile JSON into Ark code.
+// Compile JSON into Ark code. The format is specified in doc/ark-json.md.
 // © Reuben Thomas 2023-2025
 // Released under the MIT license.
 
@@ -7,11 +7,12 @@ import {type Interval} from 'ohm-js'
 import preludeJson from './prelude.json' with {type: 'json'}
 import {
   globals, ArkVoid, ArkBoolean, ArkNumber, ArkFloat, ArkFloat32Val, ArkIntVal, ArkString, ArkBytes, isByte, ArkUndefined, ArkVal,
+  ArkStructTraitType, globalTypes,
 } from './data.js'
 import {ArkCompilerError} from './error.js'
 import {parseExact} from './exact.js'
 import {
-  type ArkType, ArkStructType, ArkEnumType,
+  type ArkType, ArkStructType, ArkEnumType, ArkTraitType, prune, ArkInstantiatedType,
 } from './type.js'
 import {
   ArkExp, ArkLvalue, ArkIf, ArkAnd, ArkOr, ArkSequence, ArkLoop, ArkBreak, ArkContinue,
@@ -28,7 +29,7 @@ import {type Session, keepTopLevelVars} from './session.js'
 import {type ArkProgram, arkVersion} from './serialize.js'
 import {intRanges, isIntName} from './sized.js'
 import {typecheck} from './type-check.js'
-import {TypeReader, type TypeRef} from './type-table.js'
+import {TypeReader, isTypeRef} from './type-table.js'
 
 export function checkParamList(params: string[], source?: Interval): string[] {
   if (new Set(params).size !== params.length) {
@@ -80,16 +81,74 @@ export function symRef(env: Environment, name: string): ArkExp {
   return exp
 }
 
-function isTypeRef(ref: unknown): ref is TypeRef {
-  return typeof ref === 'string' || typeof ref === 'number'
-}
-
 function isObject(value: unknown): value is {[key: string]: unknown} {
   return typeof value === 'object' && value !== null && !(value instanceof Array)
 }
 
+// The value of the text that stands for a Float or Float32 in a program, or
+// undefined if it is not valid.
+function textToFloat(text: string): number | undefined {
+  if (/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/.test(text)) {
+    return Number(text)
+  }
+  return new Map([['infinity', Infinity], ['-infinity', -Infinity], ['nan', NaN]]).get(text)
+}
+
+function readNumber([_num, type, text, ...rest]: unknown[]): ArkVal | undefined {
+  if (typeof text !== 'string' || rest.length > 0) {
+    return undefined
+  }
+  if (type === 'Num') {
+    return /^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(text) ? ArkNumber(parseExact(text)) : undefined
+  }
+  if (isIntName(type)) {
+    const {min, max} = intRanges[type]
+    const int = /^-?\d+$/.test(text) ? BigInt(text) : undefined
+    return int === undefined || int < min || int > max ? undefined : new ArkIntVal(type, int)
+  }
+  const float = type === 'Float' || type === 'Float32' ? textToFloat(text) : undefined
+  if (float === undefined) {
+    return undefined
+  }
+  return type === 'Float' ? ArkFloat(float) : new ArkFloat32Val(Math.fround(float))
+}
+
+const programFields = new Set(['ark', 'source', 'types', 'exps', 'code'])
+
+// Check the form of a program, apart from its types and code.
+function checkProgram(program: ArkProgram) {
+  if (program.ark !== arkVersion) {
+    throw new ArkCompilerError(`This program is in version ${program.ark} of Ark JSON, but only version ${arkVersion} is supported`)
+  }
+  const unknownField = Object.keys(program).find((name) => !programFields.has(name))
+  if (unknownField !== undefined) {
+    throw new ArkCompilerError(`Unknown field '${unknownField}' in program`)
+  }
+  const {source, types, exps} = program as Record<string, unknown>
+  if (!(types instanceof Array)) {
+    throw new ArkCompilerError("Invalid 'types' in program")
+  }
+  if (!['undefined', 'string'].includes(typeof source)) {
+    throw new ArkCompilerError("Invalid 'source' in program")
+  }
+  const isPosition = (pos: unknown) => Number.isSafeInteger(pos) && (pos as number) >= 0
+    && (pos as number) <= ((source ?? '') as string).length
+  const isExpInfo = (info: unknown) => info instanceof Array && isTypeRef(info[0])
+    && (info.length === 1 || (info.length === 3 && isPosition(info[1]) && isPosition(info[2]) && info[1] <= info[2]))
+  if (!(exps instanceof Array) || exps.some((info) => !isExpInfo(info))) {
+    throw new ArkCompilerError("Invalid 'exps' in program")
+  }
+}
+
+const builtinTypes = new Set(globalTypes.values())
+
 // What is known about the expressions of a program that is being read.
 class ProgramReader {
+  // The names of the methods that the program defines, and its uses of methods.
+  readonly methods = new Set<string>()
+
+  readonly invocations: ArkInvoke[] = []
+
   // The number of expressions read so far.
   private count = 0
 
@@ -123,6 +182,29 @@ class ProgramReader {
       }
     }
   }
+
+  checkFinished() {
+    if (this.program !== undefined && this.count < this.program.exps.length) {
+      throw new ArkCompilerError('There are more types than expressions')
+    }
+  }
+
+  // Check that the built-in types have the methods that the program uses.
+  checkMethods() {
+    for (const {obj, prop, sourceLoc} of this.invocations) {
+      const type = prune(obj.type)
+      const base = type instanceof ArkInstantiatedType ? type.baseType : type
+      if (builtinTypes.has(base) && (base instanceof ArkTraitType || base instanceof ArkStructType)
+        && !this.methods.has(prop) && !hasMethod(base, prop)) {
+        throw new ArkCompilerError(`Invalid method \`${prop}'`, sourceLoc)
+      }
+    }
+  }
+}
+
+function hasMethod(type: ArkTraitType | ArkStructType, name: string): boolean {
+  return ArkStructTraitType.getMethod(name) !== undefined
+    || (type instanceof ArkTraitType ? type.getMethod(name) !== undefined : type.methods.has(name))
 }
 
 function doCompile(program: ProgramReader, env: Environment, value: unknown, outerFn?: ArkFn, outerLoop?: ArkLoop): ArkExp {
@@ -157,16 +239,31 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
     return bindings
   }
 
-  function structInits(obj: {[key: string]: unknown}): Map<string, ArkExp> {
-    const inits = new Map<string, ArkExp>()
-    for (const [k, v] of Object.entries(obj)) {
-      inits.set(k, doCompile(program, env, v, outerFn, outerLoop))
+  // Read a list of pairs of a name and something else.
+  function namedItems<T>(form: string, list: unknown, readItem: (item: unknown, name: string) => T): Map<string, T> {
+    if (!(list instanceof Array)) {
+      throw new ArkCompilerError(`Invalid '${form}'`)
     }
-    return inits
+    const items = new Map<string, T>()
+    for (const pair of list as unknown[]) {
+      if (!(pair instanceof Array && pair.length === 2 && typeof pair[0] === 'string')) {
+        throw new ArkCompilerError(`Invalid '${form}'`)
+      }
+      const [name, item] = pair as [string, unknown]
+      if (items.has(name)) {
+        throw new ArkCompilerError(`Duplicate name ${name} in '${form}'`)
+      }
+      items.set(name, readItem(item, name))
+    }
+    return items
   }
 
-  function memberDefaults(ty: ArkStructType, obj: {[key: string]: unknown}): Map<string, ArkFn> {
-    const defaults = structInits(obj)
+  function namedExps(form: string, list: unknown): Map<string, ArkExp> {
+    return namedItems(form, list, (exp) => doCompile(program, env, exp, outerFn, outerLoop))
+  }
+
+  function memberDefaults(form: string, ty: ArkStructType, list: unknown): Map<string, ArkFn> {
+    const defaults = namedExps(form, list)
     for (const [name, fn] of defaults) {
       const member = ty.members.get(name)
       if (member === undefined || !(fn instanceof ArkFn)) {
@@ -175,11 +272,6 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
       member.hasDefault = true
     }
     return defaults as Map<string, ArkFn>
-  }
-
-  function call([fn, ...args]: unknown[]): ArkExp {
-    const compiledFn = doCompile(program, env, fn, outerFn, outerLoop)
-    return new ArkCall(compiledFn, listToVals(env, args))
   }
 
   function listToVals(env: Environment, l: unknown[]): ArkExp[] {
@@ -194,7 +286,7 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
   }
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) {
-      throw new ArkCompilerError(`Invalid number ${value}: use 'num' or 'float'`)
+      throw new ArkCompilerError(`Invalid number ${value}: use 'num'`)
     }
     return new ArkLiteral(ArkNumber(value))
   }
@@ -209,31 +301,12 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
             throw new ArkCompilerError(`Invalid 'str' ${value}`)
           }
           return new ArkLiteral(ArkString(value[1]))
-        case 'num':
-          if (value.length !== 2 || typeof value[1] !== 'string' || !/^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(value[1])) {
+        case 'num': {
+          const number = readNumber(value)
+          if (number === undefined) {
             throw new ArkCompilerError(`Invalid 'num' ${value}`)
           }
-          return new ArkLiteral(ArkNumber(parseExact(value[1])))
-        case 'float':
-          if (value.length !== 2 || typeof value[1] !== 'number') {
-            throw new ArkCompilerError(`Invalid 'float' ${value}`)
-          }
-          return new ArkLiteral(ArkFloat(value[1]))
-        case 'float32':
-          if (value.length !== 2 || typeof value[1] !== 'number' || !Number.isFinite(Math.fround(value[1]))) {
-            throw new ArkCompilerError(`Invalid 'float32' ${value}`)
-          }
-          return new ArkLiteral(new ArkFloat32Val(Math.fround(value[1])))
-        case 'int': {
-          const [, name, digits] = value as unknown[]
-          if (value.length !== 3 || !isIntName(name) || typeof digits !== 'string' || !/^-?\d+$/.test(digits)) {
-            throw new ArkCompilerError(`Invalid 'int' ${value}`)
-          }
-          const val = BigInt(digits)
-          if (val < intRanges[name].min || val > intRanges[name].max) {
-            throw new ArkCompilerError(`Invalid 'int' ${value}`)
-          }
-          return new ArkLiteral(new ArkIntVal(name, val))
+          return new ArkLiteral(number)
         }
         case 'byte-string': {
           const bytes = value.slice(1)
@@ -411,31 +484,30 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
         }
         case 'struct': {
           const structType = value.length === 3 ? program.getType(value[1]) : undefined
-          if (!(structType instanceof ArkStructType) || structType instanceof ArkEnumType || !isObject(value[2])) {
+          if (!(structType instanceof ArkStructType) || structType instanceof ArkEnumType) {
             throw new ArkCompilerError("Invalid 'struct'")
           }
-          return new ArkStructDecl(structType, memberDefaults(structType, value[2]))
+          return new ArkStructDecl(structType, memberDefaults('struct', structType, value[2]))
         }
         case 'enum': {
           const enumType = value.length === 3 ? program.getType(value[1]) : undefined
-          if (!(enumType instanceof ArkEnumType) || !isObject(value[2])) {
+          if (!(enumType instanceof ArkEnumType)) {
             throw new ArkCompilerError("Invalid 'enum'")
           }
-          const enumDefaults = new Map<string, Map<string, ArkFn>>()
-          for (const [name, defaults] of Object.entries(value[2])) {
+          return new ArkEnumDecl(enumType, namedItems('enum', value[2], (defaults, name) => {
             const variant = enumType.variants.get(name)
-            if (variant === undefined || !isObject(defaults)) {
+            if (variant === undefined) {
               throw new ArkCompilerError(`Invalid variant ${name} in 'enum'`)
             }
-            enumDefaults.set(name, memberDefaults(variant, defaults))
-          }
-          return new ArkEnumDecl(enumType, enumDefaults)
+            return memberDefaults('enum', variant, defaults)
+          }))
         }
         case 'isvariant': {
-          if (value.length !== 3 || typeof value[2] !== 'string') {
+          const enumType = value.length === 4 ? program.getType(value[2]) : undefined
+          if (!(enumType instanceof ArkEnumType) || typeof value[3] !== 'string' || !enumType.variants.has(value[3])) {
             throw new ArkCompilerError("Invalid 'isvariant'")
           }
-          return new ArkIsVariant(doCompile(program, env, value[1], outerFn, outerLoop), value[2])
+          return new ArkIsVariant(doCompile(program, env, value[1], outerFn, outerLoop), enumType, value[3])
         }
         case 'error': {
           if (value.length !== 2 || typeof value[1] !== 'string') {
@@ -444,61 +516,68 @@ function compileExp(program: ProgramReader, env: Environment, value: unknown, ou
           return new ArkError(value[1])
         }
         case 'impl': {
-          if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null
-            || value[2] instanceof Array) {
+          if (value.length !== 3) {
             throw new ArkCompilerError("Invalid 'impl'")
           }
           const descriptor = doCompile(program, env, value[1], outerFn, outerLoop)
-          return new ArkImpl(descriptor, structInits(value[2] as {[key: string]: unknown}))
+          const methods = namedExps('impl', value[2])
+          methods.forEach((_method, name) => program.methods.add(name))
+          return new ArkImpl(descriptor, methods)
         }
         case 'new': {
-          if (value.length !== 3 || typeof value[2] !== 'object' || value[2] === null
-            || value[2] instanceof Array) {
+          if (value.length !== 3) {
             throw new ArkCompilerError("Invalid 'new'")
           }
           const descriptor = doCompile(program, env, value[1], outerFn, outerLoop)
-          return new ArkStructLiteral(
-            undefined,
-            structInits(value[2] as {[key: string]: unknown}),
-            descriptor,
-          )
+          return new ArkStructLiteral(undefined, namedExps('new', value[2]), descriptor)
         }
+        case 'trait':
+          if (value.length !== 2) {
+            throw new ArkCompilerError("Invalid 'trait'")
+          }
+          return new ArkStructLiteral(undefined, namedExps('trait', value[1]))
         case 'invoke': {
           if (value.length < 3 || typeof value[2] !== 'string') {
             throw new ArkCompilerError("Invalid 'invoke'")
           }
           const compiledObj = doCompile(program, env, value[1], outerFn, outerLoop)
           const args = listToVals(env, value.slice(3))
-          return new ArkInvoke(compiledObj, value[2], args)
+          const invocation = new ArkInvoke(compiledObj, value[2], args)
+          program.invocations.push(invocation)
+          return invocation
         }
-        case 'call':
+        case 'call': {
           if (value.length === 1) {
             throw new ArkCompilerError("Invalid 'call'")
           }
-          return call(value.slice(1))
+          const fn = doCompile(program, env, value[1], outerFn, outerLoop)
+          return new ArkCall(fn, listToVals(env, value.slice(2)))
+        }
         default:
-          return call(value)
+          throw new ArkCompilerError(`Unknown keyword ${JSON.stringify(value[0])}`)
       }
     }
   }
-  if (typeof value === 'object') {
-    return new ArkStructLiteral(undefined, structInits(value as {[key: string]: unknown}))
-  }
-  throw new ArkCompilerError(`Invalid value ${value}`)
+  throw new ArkCompilerError(`Invalid value ${JSON.stringify(value)}`)
 }
 
 // Compile a program. A bare expression, which is convenient to write by hand,
 // is allowed instead; its types are then inferred.
 export function compile(json: unknown, session?: Session): ArkExp {
   const program = isObject(json) && 'ark' in json ? json as ArkProgram : undefined
-  if (program !== undefined && program.ark !== arkVersion) {
-    throw new ArkCompilerError(`This program is in version ${program.ark} of Ark JSON, but only version ${arkVersion} is supported`)
+  if (program !== undefined) {
+    checkProgram(program)
   }
   const env = session?.env ?? new Environment()
-  const exp = doCompile(new ProgramReader(program), env, program === undefined ? json : program.code)
+  const reader = new ProgramReader(program)
+  const exp = doCompile(reader, env, program === undefined ? json : program.code)
+  reader.checkFinished()
   if (program === undefined) {
     // Allow Any, as in relaxed mode.
     typecheck(exp, true, undefined, session)
+  } else if (session === undefined) {
+    // An earlier line of a session may have defined methods.
+    reader.checkMethods()
   }
   if (session !== undefined) {
     session.env = keepTopLevelVars(exp, env)

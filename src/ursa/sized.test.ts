@@ -14,6 +14,7 @@ import {
   ArkNumber, ArkNumberTraitType, ArkStringTraitType, type ArkVal, intTypes, type NativeFn,
 } from '../ark/data.js'
 import {compile as compileArk} from '../ark/reader.js'
+import {programToJs} from '../ark/serialize.js'
 import {type IntName, intNames, intRanges} from '../ark/sized.js'
 import {ArkAnyType, type ArkType, ArkInstantiatedType} from '../ark/type.js'
 import {arkToWasm} from '../ark/wasm/compiler.js'
@@ -273,15 +274,19 @@ test('Sized numbers: a value of unknown type has the wrong type', async (t) => {
 })
 
 test('Sized numbers: Ark JSON', async (t) => {
-  t.deepEqual(await runWasm(arkToWasm(compileArk(['int', 'Int8', '-5']))), new ArkIntVal('Int8', -5n))
-  t.deepEqual(await runWasm(arkToWasm(compileArk(['float32', 0.1]))), new ArkFloat32Val(Math.fround(0.1)))
-  for (const [literal, message] of [
-    [['int', 'Int8', '128'], /Invalid 'int'/],
-    [['int', 'Num', '1'], /Invalid 'int'/],
-    [['int', 'Int8', 1], /Invalid 'int'/],
-    [['float32', 1e39], /Invalid 'float32'/],
+  for (const [val, type, text] of [
+    [new ArkIntVal('Int8', -5n), 'Int8', '-5'],
+    [new ArkIntVal('UInt64', (2n ** 64n) - 1n), 'UInt64', '18446744073709551615'],
+    [new ArkFloat32Val(Math.fround(0.1)), 'Float32', '0.1'],
+    [new ArkFloat32Val(Infinity), 'Float32', 'infinity'],
+    [new ArkFloat32Val(-0), 'Float32', '-0'],
   ] as const) {
-    t.throws(() => compileArk(literal), {message})
+    const code = ['num', type, text]
+    t.deepEqual(await runWasm(arkToWasm(compileArk(code))), val)
+    t.deepEqual(programToJs(compileArk(code)).code, code)
+  }
+  for (const [type, text] of [['Int8', '128'], ['UInt8', '-1'], ['Int8', '1.5'], ['Int8', 1], ['Float32', 'x'], ['Int7', '1']]) {
+    t.throws(() => compileArk(['num', type, text]), {message: `Invalid 'num' num,${type},${text}`})
   }
 })
 

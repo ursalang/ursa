@@ -108,7 +108,7 @@ async function testWasm(t: ExecutionContext, exp: ArkExp, expected: unknown) {
 
 // Check that a program and its Ark JSON are compiled to the same WebAssembly,
 // which is returned.
-function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): WasmProgram {
+export function checkSameWasm(t: ExecutionContext, exp: ArkExp, fromJson: ArkExp): WasmProgram {
   const describe = (program: WasmProgram) => ({
     ...program,
     bytes: Buffer.from(program.bytes).toString('hex'),

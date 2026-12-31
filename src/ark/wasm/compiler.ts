@@ -1165,10 +1165,10 @@ class Generator {
 
   private isVariant(exp: ArkIsVariant): Code {
     const rep = this.repOf(exp.exp)
-    const variant = rep instanceof StructRep ? rep.variants.find((v) => v.name === exp.variant) : undefined
-    return variant === undefined
-      ? asm`${this.expAs(exp.exp, 'Any')} call ${this.runtime.isVariantNamed(exp.variant)}`
-      : asm`${this.exp(exp.exp)} ${this.runtime.isVariant(variant)}`
+    const variant = exp.enumType.variants.get(exp.variant)!
+    return rep instanceof StructRep && rep.variants.includes(variant)
+      ? asm`${this.exp(exp.exp)} ${this.runtime.isVariant(variant)}`
+      : asm`${this.expAs(exp.exp, 'Any')} call ${this.runtime.isAnyVariant(variant)}`
   }
 
   // Expressions.

@@ -902,11 +902,12 @@ export class Runtime {
     return asm`${this.typeId()} i32.const ${this.layout(ty).id} i32.eq`
   }
 
-  // Whether a value is of a variant with the given qualified name.
-  isVariantNamed(name: string): Func {
-    return this.lateFunc(`is ${name}`, {v: anyref}, [i32], {}, (a) => a`
-      ${this.forEachLayout(a, (layout) => (layout.name === name ? a`i32.const 1 return` : undefined))}
-      i32.const 0`)
+  // Whether a value of type Any is of the given variant.
+  isAnyVariant(ty: ArkStructType): Func {
+    const {id, name} = this.layout(ty)
+    return this.func(`is ${name} ${id}`, {v: anyref}, [i32], {}, (a) => a`
+      local.get $v ref.test ${this.objectType}
+      if i32 local.get $v ref.cast ${this.objectType} ${this.isVariant(ty)} else i32.const 0 end`)
   }
 
   // Code for each struct that `makeCode' gives code for, which is run if the

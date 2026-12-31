@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ark JSON",
+  "description": "An Ark program. See ark-json.md, which also gives the rules that a schema cannot.",
+  "type": "object",
+  "properties": {
+    "ark": {"const": 3},
+    "types": {"type": "array", "items": {"$ref": "#/$defs/typeEntry"}},
+    "exps": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {"type": "array", "prefixItems": [{"$ref": "#/$defs/type"}], "minItems": 1, "items": false},
+          {
+            "type": "array",
+            "prefixItems": [{"$ref": "#/$defs/type"}, {"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0}],
+            "minItems": 3,
+            "items": false
+          }
+        ]
+      }
+    },
+    "code": {"$ref": "#/$defs/exp"},
+    "source": {"type": "string"}
+  },
+  "required": ["ark", "types", "exps", "code"],
+  "additionalProperties": false,
+  "$defs": {
+    "type": {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]},
+    "params": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{"type": "string"}, {"$ref": "#/$defs/type"}],
+        "minItems": 2,
+        "items": false
+      }
+    },
+    "namedExps": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{"type": "string"}, {"$ref": "#/$defs/exp"}],
+        "minItems": 2,
+        "items": false
+      }
+    },
+    "prop": {
+      "type": "array",
+      "prefixItems": [{"const": "prop"}, {"type": "string"}, {"$ref": "#/$defs/exp"}],
+      "minItems": 3,
+      "items": false
+    },
+    "exp": {
+      "anyOf": [
+        {"type": ["null", "boolean", "string"]},
+        {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        {
+          "description": "A string.",
+          "type": "array",
+          "prefixItems": [{"const": "str"}, {"type": "string"}],
+          "minItems": 2,
+          "items": false
+        },
+        {
+          "description": "A number.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "num"},
+            {"const": "Num"},
+            {"type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+|/[1-9][0-9]*)?$"}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A floating-point number.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "num"},
+            {"enum": ["Float", "Float32"]},
+            {"type": "string", "pattern": "^(-?([0-9]+(\\.[0-9]+)?(e[+-]?[0-9]+)?|infinity)|nan)$"}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A sized whole number.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "num"},
+            {"enum": ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"]},
+            {"type": "string", "pattern": "^-?[0-9]+$"}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A byte string.",
+          "type": "array",
+          "prefixItems": [{"const": "byte-string"}],
+          "minItems": 1,
+          "items": {"type": "integer", "minimum": 0, "maximum": 255}
+        },
+        {
+          "description": "Declare variables.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "let"},
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [
+                  {"enum": ["const", "var"]},
+                  {"type": "string"},
+                  {"$ref": "#/$defs/type"},
+                  {"$ref": "#/$defs/exp"}
+                ],
+                "minItems": 4,
+                "items": false
+              }
+            },
+            {"$ref": "#/$defs/exp"}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A function.",
+          "type": "array",
+          "prefixItems": [{"const": "fn"}, {"$ref": "#/$defs/params"}, {"$ref": "#/$defs/type"}, {"$ref": "#/$defs/exp"}],
+          "minItems": 4,
+          "items": false
+        },
+        {
+          "description": "A generator.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "gen"},
+            {"$ref": "#/$defs/params"},
+            {"$ref": "#/$defs/type"},
+            {"$ref": "#/$defs/exp"},
+            {"$ref": "#/$defs/type"}
+          ],
+          "minItems": 4,
+          "items": false
+        },
+        {
+          "description": "Call a function.",
+          "type": "array",
+          "prefixItems": [{"const": "call"}, {"$ref": "#/$defs/exp"}],
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/exp"}
+        },
+        {
+          "description": "Call a method.",
+          "type": "array",
+          "prefixItems": [{"const": "invoke"}, {"$ref": "#/$defs/exp"}, {"type": "string"}],
+          "minItems": 3,
+          "items": {"$ref": "#/$defs/exp"}
+        },
+        {
+          "description": "Get a member.",
+          "type": "array",
+          "prefixItems": [{"const": "prop"}, {"type": "string"}, {"$ref": "#/$defs/exp"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Assign to a variable or member.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "set"},
+            {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/prop"}]},
+            {"$ref": "#/$defs/exp"}
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A list, or a sequence of expressions.",
+          "type": "array",
+          "prefixItems": [{"enum": ["list", "seq"]}],
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/exp"}
+        },
+        {
+          "description": "A map.",
+          "type": "array",
+          "prefixItems": [{"const": "map"}],
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "prefixItems": [{"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/exp"}],
+            "minItems": 2,
+            "items": false
+          }
+        },
+        {
+          "description": "A conditional.",
+          "type": "array",
+          "prefixItems": [{"const": "if"}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/exp"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Logical operators.",
+          "type": "array",
+          "prefixItems": [{"enum": ["and", "or"]}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/exp"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "A loop, a task, or waiting for one.",
+          "type": "array",
+          "prefixItems": [{"enum": ["loop", "launch", "await"]}, {"$ref": "#/$defs/exp"}],
+          "minItems": 2,
+          "items": false
+        },
+        {
+          "description": "Leave a loop or function, or suspend a generator.",
+          "type": "array",
+          "prefixItems": [{"enum": ["break", "return", "yield"]}, {"$ref": "#/$defs/exp"}],
+          "minItems": 1,
+          "items": false
+        },
+        {
+          "description": "Go back to the start of a loop.",
+          "type": "array",
+          "prefixItems": [{"const": "continue"}],
+          "minItems": 1,
+          "items": false
+        },
+        {
+          "description": "Declare a struct.",
+          "type": "array",
+          "prefixItems": [{"const": "struct"}, {"$ref": "#/$defs/type"}, {"$ref": "#/$defs/namedExps"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Declare an enum.",
+          "type": "array",
+          "prefixItems": [
+            {"const": "enum"},
+            {"$ref": "#/$defs/type"},
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [{"type": "string"}, {"$ref": "#/$defs/namedExps"}],
+                "minItems": 2,
+                "items": false
+              }
+            }
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Declare a trait.",
+          "type": "array",
+          "prefixItems": [{"const": "trait"}, {"$ref": "#/$defs/namedExps"}],
+          "minItems": 2,
+          "items": false
+        },
+        {
+          "description": "Add methods to a type.",
+          "type": "array",
+          "prefixItems": [{"const": "impl"}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/namedExps"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Make a struct.",
+          "type": "array",
+          "prefixItems": [{"const": "new"}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/namedExps"}],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "description": "Test for a variant of an enum.",
+          "type": "array",
+          "prefixItems": [{"const": "isvariant"}, {"$ref": "#/$defs/exp"}, {"$ref": "#/$defs/type"}, {"type": "string"}],
+          "minItems": 4,
+          "items": false
+        },
+        {
+          "description": "Raise an error.",
+          "type": "array",
+          "prefixItems": [{"const": "error"}, {"type": "string"}],
+          "minItems": 2,
+          "items": false
+        }
+      ]
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{"enum": ["const", "var"]}, {"type": "string"}, {"$ref": "#/$defs/type"}],
+        "minItems": 3,
+        "items": false
+      }
+    },
+    "typeEntry": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "struct": {"type": "string"},
+            "members": {"$ref": "#/$defs/members"},
+            "params": {"type": "array", "items": {"$ref": "#/$defs/type"}}
+          },
+          "required": ["struct", "members"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enum": {"type": "string"},
+            "variants": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [{"type": "string"}, {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/members"}]}],
+                "minItems": 2,
+                "items": false
+              }
+            },
+            "params": {"type": "array", "items": {"$ref": "#/$defs/type"}}
+          },
+          "required": ["enum", "variants"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"trait": {"type": "string"}, "params": {"type": "array", "items": {"$ref": "#/$defs/type"}}},
+          "required": ["trait"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"param": {"type": "string"}, "bounds": {"type": "array", "items": {"$ref": "#/$defs/type"}}},
+          "required": ["param"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"generic": {"$ref": "#/$defs/type"}, "args": {"type": "array", "items": {"$ref": "#/$defs/type"}}},
+          "required": ["generic", "args"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fn": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/params"}]},
+            "returns": {"$ref": "#/$defs/type"},
+            "params": {"type": "array", "items": {"$ref": "#/$defs/type"}}
+          },
+          "required": ["fn", "returns"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

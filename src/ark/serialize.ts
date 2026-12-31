@@ -1,4 +1,4 @@
-// Serialize Ark code to JSON.
+// Serialize Ark code to JSON. The format is specified in doc/ark-json.md.
 // © Reuben Thomas 2023-2026
 // Released under the MIT license.
 
@@ -21,43 +21,20 @@ import {type TypeRef, TypeWriter} from './type-table.js'
 
 // The version of the format of Ark JSON programs. Change it when a program
 // written by an older version can no longer be read.
-export const arkVersion = 2
+export const arkVersion = 3
 
-// The words that start the expressions, other than calls, that are arrays.
-const keywords = new Set([
-  'str',
-  'byte-string',
-  'num',
-  'float',
-  'let',
-  'fn',
-  'gen',
-  'prop',
-  'set',
-  'list',
-  'map',
-  'seq',
-  'if',
-  'and',
-  'or',
-  'loop',
-  'break',
-  'continue',
-  'launch',
-  'await',
-  'return',
-  'yield',
-  'struct',
-  'enum',
-  'isvariant',
-  'error',
-  'impl',
-  'new',
-  'invoke',
-  'call',
-])
+// Convert a Float, or a Float32 as a shorter number, to the text that stands for it in a program.
+function floatToText(val: number): string {
+  if (Number.isNaN(val)) {
+    return 'nan'
+  }
+  if (!Number.isFinite(val)) {
+    return val < 0 ? '-infinity' : 'infinity'
+  }
+  return Object.is(val, -0) ? '-0' : String(val)
+}
 
-// Convert a value to JSON.
+// Convert a value, such as the result of a program, to JSON.
 function valToJs(val: ArkVal): unknown {
   if (val instanceof NativeStruct) {
     return val.obj
@@ -136,19 +113,32 @@ export function programToJs(program: ArkExp): ArkProgram {
     ]
   }
 
+  function literalToJs(val: ArkVal): unknown {
+    if (val instanceof ArkFloatVal) {
+      return ['num', 'Float', floatToText(val.val)]
+    }
+    if (val instanceof ArkFloat32Val) {
+      return ['num', 'Float32', floatToText(shortFloat32(val.val))]
+    }
+    if (val instanceof ArkIntVal) {
+      return ['num', val.typeName, val.val.toString()]
+    }
+    const js = valToJs(val)
+    // A Num that JSON may not hold exactly.
+    return val instanceof ArkNumberVal && typeof js !== 'number' ? ['num', 'Num', val.val.toString()] : js
+  }
+
+  function namedExps(exps: Map<string, ArkExp>): [string, unknown][] {
+    return [...exps].map(([name, exp]) => [name, expToJs(exp)])
+  }
+
   function expToJs(sugar: ArkExp): unknown {
     const exp = desugar(sugar)
     exps.push(expInfo(typeRef(exp.type), exp.sourceLoc))
     if (exp.debug.name !== undefined) {
       return exp.debug.name
     } else if (exp instanceof ArkLiteral) {
-      if (exp.val instanceof ArkFloatVal) {
-        return ['float', exp.val.val]
-      }
-      if (exp.val instanceof ArkFloat32Val) {
-        return ['float32', shortFloat32(exp.val.val)]
-      }
-      return exp.val instanceof ArkIntVal ? ['int', exp.val.typeName, exp.val.val.toString()] : valToJs(exp.val)
+      return literalToJs(exp.val)
     } else if (exp instanceof ArkGenerator) {
       // A generator's types are those it yields and, if not Void, that it
       // is sent.
@@ -163,20 +153,20 @@ export function programToJs(program: ArkExp): ArkProgram {
       return ['fn', fnParams(exp), typeRef(exp.returnType), expToJs(exp.body)]
     } else if (exp instanceof ArkStructLiteral) {
       return exp.descriptor === undefined
-        ? mapToObject(exp.members, expToJs)
-        : ['new', expToJs(exp.descriptor), mapToObject(exp.members, expToJs)]
+        ? ['trait', namedExps(exp.members)]
+        : ['new', expToJs(exp.descriptor), namedExps(exp.members)]
     } else if (exp instanceof ArkImpl) {
-      return ['impl', expToJs(exp.descriptor), mapToObject(exp.methods, expToJs)]
+      return ['impl', expToJs(exp.descriptor), namedExps(exp.methods)]
     } else if (exp instanceof ArkStructDecl) {
-      return ['struct', typeRef(exp.structType), mapToObject(exp.defaults, expToJs)]
+      return ['struct', typeRef(exp.structType), namedExps(exp.defaults)]
     } else if (exp instanceof ArkEnumDecl) {
       return [
         'enum',
         typeRef(exp.enumType),
-        mapToObject(exp.defaults, (defaults) => mapToObject(defaults, expToJs)),
+        [...exp.defaults].map(([name, defaults]) => [name, namedExps(defaults)]),
       ]
     } else if (exp instanceof ArkIsVariant) {
-      return ['isvariant', expToJs(exp.exp), exp.variant]
+      return ['isvariant', expToJs(exp.exp), typeRef(exp.enumType), exp.variant]
     } else if (exp instanceof ArkError) {
       return ['error', exp.message]
     } else if (exp instanceof ArkListLiteral) {
@@ -193,10 +183,7 @@ export function programToJs(program: ArkExp): ArkProgram {
         ],
       )], expToJs(exp.body)]
     } else if (exp instanceof ArkCall) {
-      const fn = expToJs(exp.fn)
-      const call = [fn, ...exp.args.map(expToJs)]
-      // A function may have the same name as a keyword.
-      return keywords.has(fn as string) ? ['call', ...call] : call
+      return ['call', expToJs(exp.fn), ...exp.args.map(expToJs)]
     } else if (exp instanceof ArkInvoke) {
       return ['invoke', expToJs(exp.obj), exp.prop, ...[...exp.args, ...exp.typeArgs?.args.flat() ?? []].map(expToJs)]
     } else if (exp instanceof ArkSet) {

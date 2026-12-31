@@ -74,6 +74,9 @@ The tests of the REPL need Python 3, to run it in a terminal.
 Programs compiled to WebAssembly are also tested on [Wasmtime](https://wasmtime.dev),
 if it is installed.
 
+The format of programs compiled with `--target=ark` is specified in
+[doc/ark-json.md](doc/ark-json.md).
+
 To check that programs do the same in a browser as in Node, give the name of a
 [WebDriver](https://www.w3.org/TR/webdriver/) server; CI does this with Safari:
 
