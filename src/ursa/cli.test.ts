@@ -529,6 +529,8 @@ test('Layout of formatted code', (t) => {
   const layout = (source: string) => format(source).trimEnd()
   // Brackets around operands, and semicolons.
   t.is(layout('{ f((1+2)*(3+4), 5-(if true {1} else {2})) ; g() }'), '{ f((1 + 2) * (3 + 4), 5 - (if true { 1 } else { 2 })); g() }')
+  // Forms of number.
+  t.is(layout('let a: Num=0xff+0b101\nlet b = 1e-9*2.5e3'), 'let a: Num = 0xff + 0b101\nlet b = 1e-9 * 2.5e3')
   // Mutually recursive declarations.
   t.is(layout('let f = fn() { g() }\nand let g = fn() { f() }'), 'let f = fn() { g() }\nand let g = fn() { f() }')
   // Arguments and items are indented if the first is on a new line.
