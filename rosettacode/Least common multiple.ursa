@@ -1,6 +1,4 @@
-let gcd = fn(a: Num, b: Num): Num { if b == 0 { a } else { gcd(b, a % b) } }
-let abs = fn(n: Num): Num { if n < 0 { -n } else { n } }
-let lcm = fn(m: Num, n: Num): Num { if m == 0 or n == 0 { 0 } else { abs(m * n / gcd(m, n)) } }
+let lcm = fn(m: Num, n: Num): Num { if m == 0 or n == 0 { 0 } else { (m * n / m.gcd(n)).abs() } }
 
 print(lcm(12, 18))
 print(lcm(-6, 14))

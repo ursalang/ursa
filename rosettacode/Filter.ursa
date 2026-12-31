@@ -1,12 +1,4 @@
-let filter = fn<T>(l: List<T>, keep: fn(x: T): Bool): List<T> {
-    let out: List<T> = []
-    for x in l.iter() {
-        if keep(x) { out.push(x) }
-    }
-    out
-}
-
-// The same, but change the list itself.
+// Filter a list by changing the list itself.
 let filterInPlace = fn<T>(l: List<T>, keep: fn(x: T): Bool): Void {
     var kept = 0
     for i in range(l.len()) {
@@ -20,7 +12,7 @@ let filterInPlace = fn<T>(l: List<T>, keep: fn(x: T): Bool): Void {
 
 let isEven = fn(n: Num): Bool { n % 2 == 0 }
 let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-print(filter(numbers, isEven).join(" "))
+print(numbers.filter(isEven).join(" "))
 print(numbers.join(" "))
 filterInPlace(numbers, isEven)
 print(numbers.join(" "))

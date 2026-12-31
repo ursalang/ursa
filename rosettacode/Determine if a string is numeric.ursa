@@ -1,18 +1,3 @@
-let isDigits = fn(s: Str): Bool {
-    for b in s.toBytes().iter() {
-        if b < 48 or b > 57 { return false }
-    }
-    s != ""
-}
-
-let isNumeric = fn(s: Str): Bool {
-    // Leave out a minus sign.
-    let signed = s.split("-")
-    if signed.len() > 2 or (signed.len() == 2 and signed.get(0) != "") { return false }
-    let parts = signed.get(signed.len() - 1).split(".")
-    isDigits(parts.get(0)) and (parts.len() == 1 or (parts.len() == 2 and isDigits(parts.get(1))))
-}
-
 for s in ["42", "-1", "3.14", "-0.5", "", "-", "1.2.3", "12a", "5-3", "."].iter() {
-    print("\"" + s + "\":", isNumeric(s))
+    print("\"" + s + "\":", s.toNum() is Some)
 }

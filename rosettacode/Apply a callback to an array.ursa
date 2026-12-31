@@ -1,8 +1,2 @@
-let map = fn<T, U>(l: List<T>, f: fn(x: T): U): List<U> {
-    let out: List<U> = []
-    for x in l.iter() { out.push(f(x)) }
-    out
-}
-
-print(map([1, 2, 3, 4, 5], fn(x: Num): Num { x * x }).join(" "))
-print(map(["a", "b", "c"], fn(s: Str): Str { s + s }).join(" "))
+print([1, 2, 3, 4, 5].map(fn(x) { x * x }).join(" "))
+print(["a", "b", "c"].map(fn(s) { s + s }).join(" "))

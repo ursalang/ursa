@@ -4,7 +4,6 @@
 
 import {once} from 'events'
 import path from 'path'
-import * as readline from 'readline'
 // eslint-disable-next-line n/no-deprecated-api -- Recoverable is only deprecated without `new'.
 import {Recoverable, start as startRepl, type ReplOptions} from 'repl'
 import {Readable} from 'stream'
@@ -21,6 +20,7 @@ import {nodeResolve} from '@rollup/plugin-node-resolve'
 import tmp from 'tmp'
 
 import programVersion from '../version.js'
+import {readLine, readTyped} from '../ark/stdin.js'
 import {debug} from '../ark/util.js'
 import {toDisplay, ArkVoid, type ArkVal} from '../ark/data.js'
 import {type ArkExp} from '../ark/code.js'
@@ -196,14 +196,15 @@ async function readTerminal(isIncomplete: (source: string) => boolean, evaluate:
   // Node's REPL does not wait for one entry to be evaluated before reading
   // more, so hold back the input that follows each line until it has been.
   async function* readLines() {
-    process.stdin.setEncoding('utf-8')
     try {
-      for await (const chunk of process.stdin) {
-        for (const line of (chunk as string).split(/(?<=\n|\r(?!\n))/)) {
-          yield line
-          await setImmediate() // Let the REPL act on the line.
-          await evaluation
+      for (;;) {
+        const typed = await readTyped()
+        if (typed === undefined) {
+          return
         }
+        yield Buffer.from(typed)
+        await setImmediate() // Let the REPL act on the line.
+        await evaluation
       }
     } catch {} // Standard input is destroyed below.
   }
@@ -287,7 +288,11 @@ async function readTerminal(isIncomplete: (source: string) => boolean, evaluate:
 async function readStdin(isIncomplete: (source: string) => boolean, evaluate: (source: string) => Promise<void>) {
   let entry = ''
   process.stdout.write(prompt)
-  for await (const line of readline.createInterface({input: process.stdin})) {
+  for (;;) {
+    const line = await readLine()
+    if (line === undefined) {
+      break
+    }
     entry += line
     if (isIncomplete(entry)) {
       entry += '\n'

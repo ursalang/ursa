@@ -9,6 +9,9 @@ import {
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {type Exact, exactToNumber, Fraction} from './exact.js'
+import {random, randomInt, randomSeed} from './random.js'
+import {readAll, readLine} from './stdin.js'
+import {char} from './strings.js'
 import {FsMap, FsMapError, type ValueTree} from './fsmap.js'
 import {makeTempDir} from './tempdir.js'
 import programVersion from '../version.js'
@@ -162,25 +165,44 @@ ArkStringTraitType.methods = new Map([
 // Floating-point numbers, in the 64-bit format of IEEE 754.
 export const ArkFloatTraitType = new ArkTraitType('Float')
 
-function method(params: [name: string, type: ArkType][], returnType: ArkType): ArkMethodType {
+// `optionalParams' is how many of the last parameters may be left out.
+function method(
+  params: [name: string, type: ArkType][],
+  returnType: ArkType,
+  optionalParams = 0,
+  typeParameters: ArkTypeVar[] = [],
+): ArkMethodType {
   return new ArkMethodType(new ArkFnType(
     [new ArkTypedId('self', ArkSelfType), ...params.map(([name, type]) => new ArkTypedId(name, type))],
     returnType,
-  ))
+    typeParameters,
+  ), false, optionalParams)
+}
+
+ArkBooleanTraitType.methods.set('toString', method([], ArkStringTraitType))
+
+for (const [name, type] of [
+  ['slice', method([['from', ArkNumberTraitType], ['to', ArkNumberTraitType]], ArkStringTraitType, 2)],
+  ...['contains', 'startsWith', 'endsWith'].map((name): [string, ArkMethodType] => (
+    [name, method([['part', ArkStringTraitType]], ArkBooleanTraitType)]
+  )),
+  ...['lower', 'upper', 'reverse'].map((name): [string, ArkMethodType] => [name, method([], ArkStringTraitType)]),
+  ['code', method([], ArkNumberTraitType)],
+] as [string, ArkMethodType][]) {
+  ArkStringTraitType.methods.set(name, type)
 }
 
 // The methods that Num and Float both have, given which of them it is.
 function numberMethods(type: ArkTraitType): [string, ArkMethodType][] {
   return [
-    ['toString', method([], ArkStringTraitType)],
     ['toFixed', method([['digits', ArkNumberTraitType]], ArkStringTraitType)],
-    ...['pos', 'neg', 'floor', 'ceil', 'round', 'trunc'].map((name): [string, ArkMethodType] => (
+    ...['pos', 'neg', 'abs', 'floor', 'ceil', 'round', 'trunc'].map((name): [string, ArkMethodType] => (
       [name, method([], type)]
     )),
     ...['lt', 'leq', 'gt', 'geq'].map((name): [string, ArkMethodType] => (
       [name, method([['right', ArkSelfType]], ArkBooleanTraitType)]
     )),
-    ...['add', 'sub', 'mul', 'div', 'mod', 'exp'].map((name): [string, ArkMethodType] => (
+    ...['add', 'sub', 'mul', 'div', 'mod', 'exp', 'min', 'max'].map((name): [string, ArkMethodType] => (
       [name, method([['right', ArkSelfType]], type)]
     )),
   ]
@@ -188,15 +210,17 @@ function numberMethods(type: ArkTraitType): [string, ArkMethodType][] {
 
 ArkNumberTraitType.methods = new Map([
   ...numberMethods(ArkNumberTraitType),
+  ['toString', method([['base', ArkNumberTraitType]], ArkStringTraitType, 1)],
   ['toFloat', method([], ArkFloatTraitType)],
   ['isWhole', method([], ArkBooleanTraitType)],
   ['bitwiseNot', method([], ArkNumberTraitType)],
-  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight'].map(
+  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight', 'gcd'].map(
     (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], ArkNumberTraitType)],
   ),
 ])
 ArkFloatTraitType.methods = new Map([
   ...numberMethods(ArkFloatTraitType),
+  ['toString', method([], ArkStringTraitType)],
   ['toNum', method([], ArkNumberTraitType)],
   ['isNan', method([], ArkBooleanTraitType)],
   ['isFinite', method([], ArkBooleanTraitType)],
@@ -450,6 +474,28 @@ ArkListTraitType.methods = new Map([
   ['join', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('sep', ArkStringTraitType)], ArkStringTraitType))],
 ])
 ArkListTraitType.superTraits = new Set([ArkStructTraitType])
+// The type of the elements of the result of `map'.
+const MappedType = new ArkTypeVar(undefined, 'U')
+function fnType(params: [name: string, type: ArkType][], returnType: ArkType): ArkFnType {
+  return new ArkFnType(params.map(([name, type]) => new ArkTypedId(name, type)), returnType)
+}
+for (const [name, type] of [
+  ...['add', 'concat'].map((name) => [name, method([['right', ArkSelfType]], ArkSelfType)]),
+  ...['reverse', 'shuffle'].map((name) => [name, method([], ArkSelfType)]),
+  ['map', method(
+    [['f', fnType([['x', ListElemType]], MappedType)]],
+    new ArkInstantiatedType(ArkListTraitType, [MappedType]),
+    0,
+    [MappedType],
+  )],
+  ['filter', method([['f', fnType([['x', ListElemType]], ArkBooleanTraitType)]], ArkSelfType)],
+  ['sortedBy', method(
+    [['isLess', fnType([['x', ListElemType], ['y', ListElemType]], ArkBooleanTraitType)]],
+    ArkSelfType,
+  )],
+] as [string, ArkMethodType][]) {
+  ArkListTraitType.methods.set(name, type)
+}
 
 export class ArkList extends ArkStructBase {
   constructor(public list: ArkVal[]) {
@@ -528,6 +574,8 @@ function toOption(val: ArkVal | undefined): ArkVal {
     : new ArkStruct(ArkOptionDescriptor.variantDescriptors.get('Some')!, new Map([['value', val]]))
 }
 
+ArkStringTraitType.methods.set('find', method([['part', ArkStringTraitType]], optionType(ArkNumberTraitType)))
+ArkStringTraitType.methods.set('toNum', method([['base', ArkNumberTraitType]], optionType(ArkNumberTraitType), 1))
 ArkListTraitType.methods.set('pop', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], optionType(ListElemType))))
 ArkMapTraitType.methods.set('get', new ArkMethodType(new ArkFnType(
   [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)],
@@ -832,6 +880,24 @@ export const globals = new Map<string, ArkVal>([
     new ArkInstantiatedType(ArkDirTraitType, [ArkStringTraitType]),
     ({lifetime}) => new ArkDir(new FsMap(makeTempDir(lifetime))),
   )],
+  // Input.
+  ['readLine', new NativeOperation([], optionType(ArkStringTraitType), async ({signal}) => {
+    const line = await readLine(signal)
+    return toOption(line === undefined ? undefined : ArkString(line))
+  })],
+  ['readAll', new NativeOperation([], ArkBytesTraitType, async ({signal}) => new ArkBytes(await readAll(signal)))],
+
+  // Random numbers.
+  ['random', new NativeFn([], ArkFloatTraitType, () => ArkFloat(random()))],
+  ['randomInt', new NativeFn([new ArkTypedId('n', ArkNumberTraitType)], ArkNumberTraitType, (n: ArkNumberVal) => ArkNumber(randomInt(n.val)))],
+  ['randomSeed', new NativeFn([new ArkTypedId('seed', ArkNumberTraitType)], ArkVoidTraitType, (seed: ArkNumberVal) => {
+    randomSeed(seed.val)
+    return ArkVoid()
+  })],
+
+  // Associated functions of the built-in types.
+  ['Str.char', new NativeFn([new ArkTypedId('code', ArkNumberTraitType)], ArkStringTraitType, (code: ArkNumberVal) => ArkString(char(code.val)))],
+
   // FIXME: type
   ['sleep', new NativeOperation([new ArkTypedId('ms', ArkNumberTraitType)], ArkVoidTraitType, async ({signal}, ms) => {
     const {promise, resolve} = Promise.withResolvers<ArkVal>()

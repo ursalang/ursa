@@ -137,6 +137,9 @@ const floatMethods = new Map<string, BuiltinMethod>([
   ['floor', unary('Float', asm`f64.floor`)],
   ['ceil', unary('Float', asm`f64.ceil`)],
   ['trunc', unary('Float', asm`f64.trunc`)],
+  ['abs', unary('Float', asm`f64.abs`)],
+  ['min', binary('Float', asm`f64.min`, ['Float'])],
+  ['max', binary('Float', asm`f64.max`, ['Float'])],
   ['isFinite', unary('Bool', asm`f64.abs f64.const ${Infinity} f64.lt`)],
 ])
 
@@ -146,6 +149,16 @@ const floatComparisons = new Map<string, Code>([
   ['leq', asm`f64.le`],
   ['gt', asm`f64.gt`],
   ['geq', asm`f64.ge`],
+])
+
+// Functions in Ark's globals that the host implements, but that programs can call
+// directly, as they do not suspend the task: the module and name from which each is
+// imported, and the representations of its parameters and result.
+const directFns = new Map<string, {from: [string, string], params: Rep[], result: Rep}>([
+  ['random', {from: ['random', 'random'], params: [], result: 'Float'}],
+  ['randomInt', {from: ['random', 'randomInt'], params: ['Num'], result: 'Num'}],
+  ['randomSeed', {from: ['random', 'randomSeed'], params: ['Num'], result: 'Void'}],
+  ['Str.char', {from: ['str', 'char'], params: ['Num'], result: 'Str'}],
 ])
 
 const builtinReps = new Map<ArkType, Rep>([
@@ -1084,6 +1097,7 @@ export class Runtime {
         return {
           equals: binary('Bool', asm`i32.eq`, ['Bool']),
           not: unary('Bool', asm`i32.eqz`),
+          toString: unary('Str', asm`if externref ${this.stringConstant('true')} else ${this.stringConstant('false')} end`),
         }[name]
       case 'Void':
         return name === 'equals' ? binary('Bool', asm`i32.const 1`, ['Void']) : undefined
@@ -1112,7 +1126,25 @@ export class Runtime {
       : undefined
   }
 
-  // The closure of the same function.
+  // One of `directFns', as if it were a method without an object.
+  directFn(name: string): BuiltinMethod | undefined {
+    const fn = directFns.get(name)
+    if (fn === undefined) {
+      return undefined
+    }
+    const {from, params, result} = fn
+    const func = this.imported(...from, params.flatMap((p) => this.jsResults(p)), this.jsResults(result))
+    // They have at most one parameter.
+    return {
+      params,
+      result,
+      code: asm`
+        ${params.flatMap((p) => this.toJs(p))} call ${func}
+        ${result === 'Num' ? asm`call ${this.numbers.fromHost()}` : []}`,
+    }
+  }
+
+  // The closure of one of Ark's mathematical functions.
   mathFnValue(name: string): Code | undefined {
     const code = this.mathFn(name)
     return code && asm`global.get ${this.constant(`closure of ${name}`, this.closureRef, () => {
@@ -1219,6 +1251,8 @@ export class Runtime {
 
   private strMethod(name: string): BuiltinMethod | undefined {
     const str = externref
+    const option = this.repOf(globalTypes.get('Option')!)
+    const length = asm`call ${this.imported('str', 'length', [str], [i32])}`
     switch (name) {
       case 'equals':
         return binary('Bool', asm`call ${this.strEquals()}`, ['Str'])
@@ -1242,13 +1276,46 @@ export class Runtime {
           if externref local.get $pad extern.convert_any else ${this.stringConstant(' ')} end
           call ${this.imported('str', name, [str, externref, str], [externref])}`)}`, ['Num', 'Any'])
       case 'len':
-        return unary('Num', asm`call ${this.str('length', [str], [i32])} ref.i31`)
+        return unary('Num', asm`${length} ref.i31`)
       case 'get':
-        return binary('Str', asm`call ${this.func('Str.get', {s: str, n: anyref}, [externref], {i: i32}, (a) => a`
-          local.get $s
-          local.get $n local.get $s call ${this.str('length', [str], [i32])} call ${this.checkIndex('get')}
-          local.tee $i local.get $i i32.const 1 i32.add
-          call ${this.str('substring', [str, i32, i32], [nonNullExtern])}`)}`, ['Num'])
+        return binary('Str', asm`call ${this.func('Str.get', {s: str, n: anyref}, [externref], {}, (a) => a`
+          local.get $s local.get $n local.get $s ${length} call ${this.checkIndex('get')}
+          call ${this.imported('str', name, [str, i32], [str])}`)}`, ['Num'])
+      case 'slice':
+        return binary('Str', asm`call ${this.func(
+          'Str.slice',
+          {s: str, from: anyref, to: anyref},
+          [str],
+          {length: i32, start: i32, len: i32},
+          (a) => a`
+            local.get $s ${length} local.set $length
+            ${this.sliceBounds(a, a`local.get $length`)}
+            local.get $s local.get $start local.get $len call ${this.imported('str', name, [str, i32, i32], [str])}`,
+        )}`, ['Any', 'Any'])
+      case 'contains':
+      case 'startsWith':
+      case 'endsWith':
+        return binary('Bool', asm`call ${this.imported('str', name, [str, str], [i32])}`, ['Str'])
+      case 'find':
+        return binary(option, asm`call ${this.func('Str.find', {s: str, part: str}, [this.objectRef], {i: i32}, (a) => a`
+          local.get $s local.get $part call ${this.imported('str', name, [str, str], [i32])}
+          local.tee $i i32.const 0 i32.lt_s
+          if ${this.objectRef} ${this.newBuiltin('Option', 'None')}
+          else ${this.newBuiltin('Option', 'Some', a`local.get $i ref.i31`)}
+          end`)}`, ['Str'])
+      case 'lower':
+      case 'upper':
+      case 'reverse':
+        return unary('Str', asm`call ${this.imported('str', name, [str], [str])}`)
+      case 'code':
+        return unary('Num', asm`call ${this.imported('str', name, [str], [i32])} ref.i31`)
+      case 'toNum':
+        return binary(option, asm`call ${this.func('Str.toNum', {s: str, base: anyref}, [this.objectRef], {n: externref}, (a) => a`
+          local.get $s local.get $base call ${this.numbers.baseToHost()}
+          call ${this.imported('str', name, [str, externref], [externref])} local.tee $n ref.is_null
+          if ${this.objectRef} ${this.newBuiltin('Option', 'None')}
+          else ${this.newBuiltin('Option', 'Some', a`local.get $n call ${this.numbers.fromHost()}`)}
+          end`)}`, ['Any'])
       case 'split':
         return binary('List', asm`call ${this.imported('str', 'split', [str, str], [externref])} call ${this.listFromArray()}`, ['Str'])
       case 'iter':
@@ -1510,6 +1577,8 @@ export class Runtime {
         ? a`${this.isFloats(a)} if void ${this.floats(a)} local.get $i local.get $v array.set ${this.floatsType} else ${set} end`
         : set
     }
+    const push = name === 'push' ? [] : this.listMethod('push', false)!.code
+    const newList = asm`i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`
     switch (name) {
       case 'len':
         return unary('Num', asm`${this.listLength()} ref.i31`)
@@ -1546,7 +1615,44 @@ export class Runtime {
       case 'iter':
         return unary(this.repOf(ArkStepType), this.listIter())
       case 'sorted':
-        return unary('List', asm`call ${this.listSorted()}`)
+        return unary('List', asm`call ${this.listInOrder('List.sorted', (a) => a`
+          local.get $l call ${this.inspecting('list', 'order', [list], [externref])}`)}`)
+      case 'shuffle':
+        return unary('List', asm`call ${this.listInOrder('List.shuffle', (a) => a`
+          local.get $l ${this.listLength()} call ${this.imported('random', 'order', [i32], [externref])}`)}`)
+      case 'sortedBy':
+        return binary('List', asm`call ${this.listSortedBy()}`, ['Fn'])
+      case 'add':
+      case 'concat':
+        return binary('List', asm`call ${this.func('List.concat', {l: list, m: list}, [list], {r: list, i: i32}, (a) => a`
+          local.get $l ${this.copyList()} local.set $r
+          ${this.forEach(a, a`local.get $m ${this.listLength()}`, a`
+            local.get $r local.get $m local.get $i call ${this.listItem()} ${push} drop`)}
+          local.get $r`)}`, ['List'])
+      case 'reverse':
+        return unary('List', asm`call ${this.func('List.reverse', {l: list}, [list], {r: list, i: i32}, (a) => a`
+          local.get $l ${this.copyList()} local.set $r
+          ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+            local.get $r local.get $i
+            local.get $l local.get $l ${this.listLength()} i32.const 1 i32.sub local.get $i i32.sub call ${this.listItem()}
+            call ${this.setListItem()}`)}
+          local.get $r`)}`)
+      case 'map':
+        return binary('List', asm`call ${this.func('List.map', {l: list, f: this.closureRef}, [list], {r: list, i: i32}, (a) => a`
+          ${newList} local.set $r
+          ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+            local.get $r
+            local.get $f local.get $l local.get $i call ${this.listItem()} call ${this.callClosure(1)}
+            ${push} drop`)}
+          local.get $r`)}`, ['Fn'])
+      case 'filter':
+        return binary('List', asm`call ${this.func('List.filter', {l: list, f: this.closureRef}, [list], {r: list, i: i32, v: anyref}, (a) => a`
+          ${newList} local.set $r
+          ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
+            local.get $f local.get $l local.get $i call ${this.listItem()} local.tee $v call ${this.callClosure(1)}
+            ${this.convert('Any', 'Bool')}
+            if void local.get $r local.get $v ${push} drop end`)}
+          local.get $r`)}`, ['Fn'])
       case 'join':
         return binary('Str', asm`call ${this.inspecting('list', 'join', [list, externref], [externref])}`, ['Str'])
       default:
@@ -1569,13 +1675,93 @@ export class Runtime {
       end`)
   }
 
-  // The host returns the order of the items' indices: see `sortedOrder'.
-  private listSorted(): Func {
-    return this.func('List.sorted', {l: this.listRef}, [this.listRef], {
+  // Replace the list on the stack by a copy.
+  private copyList(): Code {
+    return asm`ref.null any ref.null any call ${this.listSlice()}`
+  }
+
+  // Call a closure in a built-in method. Its arguments, and its result, are boxed.
+  private callClosure(arity: number): Func {
+    const type = this.codeType(arity)
+    const params = Array.from({length: arity}, (_, i) => `x${i}`)
+    return this.func(`call closure ${arity}`, {
+      c: this.closureRef, ...Object.fromEntries(params.map((name) => [name, anyref])),
+    }, [anyref], {}, (a) => {
+      const args = params.flatMap((_, i) => a`local.get ${i + 1}`)
+      const code = a`local.get $c struct.get ${this.closureType} 0`
+      return a`
+        ${code} ref.test ${type}
+        if anyref local.get $c ${args} ${code} ref.cast ${type} call_ref ${type}
+        else
+          local.get $c ${args} array.new_fixed ${this.itemsType} ${arity} i32.const ${arity} struct.new ${this.listType}
+          call ${this.apply()}
+        end`
+    })
+  }
+
+  // Sort a list with a function that says whether one item is less than another.
+  // This is a merge sort, so items keep their order if neither is less.
+  private listSortedBy(): Func {
+    const items = refNull(this.itemsType)
+    return this.func('List.sortedBy', {l: this.listRef, isLess: this.closureRef}, [this.listRef], {
+      n: i32, from: items, to: items, spare: items, width: i32, i: i32, j: i32, k: i32, middle: i32, end: i32,
+    }, (a) => {
+      const least = (x: Code) => a`${x} local.get $n ${x} local.get $n i32.lt_s select`
+      const item = (index: Code) => a`local.get $from ${index} array.get ${this.itemsType}`
+      return a`
+        local.get $l ${this.listLength()} local.tee $n array.new_default ${this.itemsType} local.set $from
+        ${this.forEach(a, a`local.get $n`, a`
+          local.get $from local.get $i local.get $l local.get $i call ${this.listItem()} array.set ${this.itemsType}`)}
+        local.get $n array.new_default ${this.itemsType} local.set $to
+        i32.const 1 local.set $width
+        block void loop void
+          local.get $width local.get $n i32.ge_s br_if 1
+          i32.const 0 local.set $k
+          i32.const 0 local.set $end
+          block void loop void
+            local.get $k local.get $n i32.ge_s br_if 1
+            local.get $k local.get $end i32.eq
+            if void
+              local.get $k local.set $i
+              ${least(a`local.get $k local.get $width i32.add`)} local.tee $middle local.set $j
+              ${least(a`local.get $middle local.get $width i32.add`)} local.set $end
+            end
+            local.get $to local.get $k
+            local.get $j local.get $end i32.ge_s
+            if i32 i32.const 0
+            else
+              local.get $i local.get $middle i32.ge_s
+              if i32 i32.const 1
+              else
+                local.get $isLess ${item(a`local.get $j`)} ${item(a`local.get $i`)} call ${this.callClosure(2)}
+                ${this.convert('Any', 'Bool')}
+              end
+            end
+            if anyref ${item(a`local.get $j`)} local.get $j i32.const 1 i32.add local.set $j
+            else ${item(a`local.get $i`)} local.get $i i32.const 1 i32.add local.set $i
+            end
+            array.set ${this.itemsType}
+            local.get $k i32.const 1 i32.add local.set $k
+            br 0
+          end end
+          local.get $from local.set $spare
+          local.get $to local.set $from
+          local.get $spare local.set $to
+          local.get $width i32.const 2 i32.mul local.set $width
+          br 0
+        end end
+        local.get $from local.get $n struct.new ${this.listType}`
+    })
+  }
+
+  // Put the items of the list $l in a new order, given code for a list of the
+  // host's of their indices.
+  private listInOrder(name: string, makeOrder: (a: Assembler) => Code): Func {
+    return this.func(name, {l: this.listRef}, [this.listRef], {
       r: this.listRef, order: externref, i: i32,
     }, (a) => a`
-      local.get $l call ${this.inspecting('list', 'order', [this.listRef], [externref])} local.set $order
-      local.get $l ref.null any ref.null any call ${this.listSlice()} local.set $r
+      ${makeOrder(a)} local.set $order
+      local.get $l ${this.copyList()} local.set $r
       ${this.forEach(a, a`local.get $l ${this.listLength()}`, a`
         local.get $r local.get $i
         local.get $l local.get $order local.get $i call ${this.imported('array', 'getInt', [externref, i32], [i32])}

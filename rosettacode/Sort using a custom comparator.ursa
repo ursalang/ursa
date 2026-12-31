@@ -1,33 +1,5 @@
-// The sorted method of lists doesn't take a function, so this is a merge sort
-// that does.
-let sort = fn<T>(l: List<T>, isBefore: fn(a: T, b: T): Bool): List<T> {
-    if l.len() <= 1 { return l }
-    let middle = l.len() >> 1
-    let left = sort(l.slice(0, middle), isBefore)
-    let right = sort(l.slice(middle), isBefore)
-    let out: List<T> = []
-    var i = 0
-    for x in right.iter() {
-        loop {
-            if i == left.len() { break }
-            if isBefore(x, left.get(i)) { break }
-            out.push(left.get(i))
-            i := i + 1
-        }
-        out.push(x)
-    }
-    for x in left.slice(i).iter() { out.push(x) }
-    out
-}
-
-let lower = fn(s: Str): Str {
-    let out: List<Num> = []
-    for b in s.toBytes().iter() { out.push(if b >= 65 and b <= 90 { b + 32 } else { b }) }
-    bytes(out).toStr().unwrapOr("")
-}
-
 let words = "Here are some sample strings to be sorted".split(" ")
-let sorted = sort(words, fn(a: Str, b: Str): Bool {
-    a.len() > b.len() or (a.len() == b.len() and lower(a) < lower(b))
+let sorted = words.sortedBy(fn(a, b) {
+    a.len() > b.len() or (a.len() == b.len() and a.lower() < b.lower())
 })
 print(sorted.join(" "))

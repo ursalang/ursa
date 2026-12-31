@@ -8,7 +8,7 @@ let powInt = fn(base: Num, exponent: Num): Num {
 
 let powFloat = fn(base: Float, exponent: Num): Float {
     var out: Float = 1
-    for i in range(if exponent < 0 { -exponent } else { exponent }) { out := out * base }
+    for i in range(exponent.abs()) { out := out * base }
     if exponent < 0 { 1 / out } else { out }
 }
 

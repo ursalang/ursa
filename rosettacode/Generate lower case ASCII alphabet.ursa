@@ -1,3 +1,3 @@
 let alphabet: List<Str> = []
-for i in range(26) { alphabet.push(bytes([97 + i]).toStr().unwrapOr("")) }
+for i in range(26) { alphabet.push(Str.char("a".code() + i)) }
 print(alphabet.join(""))

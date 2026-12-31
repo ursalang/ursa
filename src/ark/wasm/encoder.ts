@@ -104,6 +104,7 @@ const op = {
   returnCall: [0x12],
   callRef: [0x14],
   drop: [0x1A],
+  select: [0x1B],
   localGet: [0x20],
   localSet: [0x21],
   localTee: [0x22],

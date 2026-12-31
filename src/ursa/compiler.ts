@@ -1386,8 +1386,8 @@ function typeFunction(
   }
   const hasFunction = (base instanceof ArkStructType && base.functions.has(name))
     || hasTraitFunction(base, a.builtinImpls, name)
-  return hasFunction
-    ? new ArkAssociatedFn(
+  if (hasFunction) {
+    return new ArkAssociatedFn(
       descriptorRef(a, base, typeNode.source),
       name,
       base,
@@ -1395,7 +1395,10 @@ function typeFunction(
       source,
       ty instanceof ArkInstantiatedType ? ty : undefined,
     )
-    : undefined
+  }
+  // A function of a built-in type.
+  const globalName = `${base.name}.${name}`
+  return a.env.externalSyms.has(globalName) ? symRefWithSource(a.env, globalName, source) : undefined
 }
 
 // If `object.property` names an associated function of a type, compile a

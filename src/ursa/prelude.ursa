@@ -14,6 +14,27 @@ struct Prelude {
       i := i + 1
     }
   }
+
+  // A list of copies of a value
+  repeat = fn<T>(n: Num, value: T): List<T> {
+    let list: List<T> = []
+    var i = 0
+    loop {
+      if i >= n { return list }
+      list.push(value)
+      i := i + 1
+    }
+  }
+
+  // The remaining lines of standard input
+  lines = gen(): Str {
+    loop {
+      match readLine() {
+        Some { value } => { yield value; void }
+        None => { return }
+      }
+    }
+  }
 }
 
 Prelude {}

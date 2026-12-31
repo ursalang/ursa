@@ -7,7 +7,7 @@ for row in range(rows) {
         } else if code == 127 {
             "Del"
         } else {
-            bytes([code]).toStr().unwrapOr("")
+            Str.char(code)
         }
         write(code.toString().padStart(3) + " : " + name.padEnd(6))
     }

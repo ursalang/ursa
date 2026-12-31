@@ -1,8 +1,7 @@
 let limit = 20000
 
 // Find the sum of the proper divisors of every number up to the limit.
-let sums: List<Num> = []
-for i in range(limit + 1) { sums.push(0) }
+let sums = repeat(limit + 1, 0)
 for i in range(limit / 2) {
     let divisor = i + 1
     var n = divisor * 2

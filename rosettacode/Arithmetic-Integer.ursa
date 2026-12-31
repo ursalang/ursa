@@ -1,14 +1,6 @@
 // The two integers are given on the command line.
-let parse = fn(s: Str): Num {
-    var n = 0
-    for b in s.toBytes().iter() {
-        if b >= 48 and b <= 57 { n := n * 10 + b - 48 }
-    }
-    if s.get(0) == "-" { -n } else { n }
-}
-
-let a = parse(argv.get(1))
-let b = parse(argv.get(2))
+let a = argv.get(1).toNum().unwrapOr(0)
+let b = argv.get(2).toNum().unwrapOr(0)
 
 print("Sum: " + (a + b).toString())
 print("Difference: " + (a - b).toString())

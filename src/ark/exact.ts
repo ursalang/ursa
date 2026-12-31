@@ -135,6 +135,16 @@ export function exactToString(x: Exact): string {
   return decimal(x.num * (10n ** BigInt(places)) / x.den, places)
 }
 
+// In a base from 2 to 36. In bases other than 10, a number that is not whole is
+// always written as a fraction.
+export function exactToBase(x: Exact, base: number): string {
+  if (base === 10) {
+    return exactToString(x)
+  }
+  const num = numerator(x).toString(base)
+  return typeof x === 'bigint' ? num : `${num}/${x.den.toString(base)}`
+}
+
 export function exactToFixed(x: Exact, places: number): string {
   return decimal(roundDiv(numerator(x) * (10n ** BigInt(places)), denominator(x)), places)
 }
@@ -152,6 +162,34 @@ export function parseExact(s: string): Exact {
   const digits = BigInt(whole + fraction)
   const power = Number(exponent) - fraction.length
   return limited(() => (power < 0 ? makeExact(digits, 10n ** BigInt(-power)) : digits * (10n ** BigInt(power))))
+}
+
+// Convert a whole number, without a sign, in a base from 2 to 36.
+function parseDigits(s: string, base: number): bigint | undefined {
+  let res = 0n
+  for (const char of s) {
+    const digit = Number.parseInt(char, base)
+    if (Number.isNaN(digit)) {
+      return undefined
+    }
+    res = (res * BigInt(base)) + BigInt(digit)
+  }
+  return res
+}
+
+// Convert the result of `exactToBase', or, in base 10, a literal, with or without
+// a sign. Returns undefined if the string is not a number.
+export function stringToExact(s: string, base: number): Exact | undefined {
+  const [, sign, rest] = /^([+-]?)(.*)$/s.exec(s)!
+  if (base === 10 && /^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(rest)) {
+    const res = parseExact(rest)
+    return sign === '-' ? exactOps.sub(0n, res) : res
+  }
+  if (!/^[\da-z]+(?:\/[\da-z]+)?$/i.test(rest)) {
+    return undefined
+  }
+  const [num, den = 1n] = rest.split('/').map((digits) => parseDigits(digits, base))
+  return num === undefined || den === undefined || den === 0n ? undefined : makeExact(sign === '-' ? -num : num, den)
 }
 
 // JavaScript limits the size of BigInts.
@@ -223,6 +261,7 @@ export const exactOps: Record<string, (x: Exact, y: Exact) => Exact> = {
   bitwiseXor: (x, y) => whole('^', x) ^ whole('^', y),
   shiftLeft: (x, y) => whole('<<', x) << shiftDistance('<<', y),
   shiftRight: (x, y) => whole('>>', x) >> shiftDistance('>>', y),
+  gcd: (x, y) => gcd(whole('gcd', x), whole('gcd', y)),
 
 }
 for (const [name, op] of Object.entries(exactOps)) {

@@ -1,10 +1,6 @@
 let zigzag = fn(size: Num): List<List<Num>> {
     let matrix: List<List<Num>> = []
-    for i in range(size) {
-        let row: List<Num> = []
-        for j in range(size) { row.push(0) }
-        matrix.push(row)
-    }
+    for i in range(size) { matrix.push(repeat(size, 0)) }
     var n = 0
     // The row and column of each cell in a diagonal add up to the same number.
     for sum in range(2 * size - 1) {

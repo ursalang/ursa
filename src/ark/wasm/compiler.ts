@@ -670,6 +670,12 @@ class Generator {
     if (mathFn !== undefined) {
       return asm`${this.expAs(args[0], 'Float')} ${mathFn} ${runtime.convert('Float', rep)}`
     }
+    const directFn = runtime.directFn(fn.name)
+    if (directFn !== undefined) {
+      const {params, result, code} = directFn
+      return asm`
+        ${params.flatMap((p, i) => this.expAs(args[i], p))} ${locate(code, loc)} ${runtime.convert(result, rep)}`
+    }
     if (!outputFns.has(fn.name)) {
       return undefined
     }

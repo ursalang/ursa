@@ -1,12 +1,11 @@
 // The directory that contains the file is given on the command line.
 let text = fs(argv.get(1)).get("unixdict.txt").unwrapOr("")
 
-let counts: List<Num> = []
-for i in range(26) { counts.push(0) }
+let counts = repeat(26, 0)
 for b in text.toBytes().iter() {
     // Count capital letters as small ones.
     let i = if b >= 97 { b - 97 } else { b - 65 }
     if i >= 0 and i < 26 { counts.set(i, counts.get(i) + 1) }
 }
 
-for i in range(26) { print(bytes([97 + i]).toStr().unwrapOr("") + " " + counts.get(i).toString()) }
+for i in range(26) { print(Str.char(97 + i) + " " + counts.get(i).toString()) }

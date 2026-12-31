@@ -1253,7 +1253,7 @@ class TypeChecker {
   // Infer the type of an eligible deferred invocation's receiver from a
   // method name belonging to only one trait or struct, or to only one whose
   // method fits the types of the arguments and result. If `assumeNum' is true, and
-  // it could be either a Num or a Float, assume that it is a Num. Return true if
+  // it could be a Num, or else a Float or Bool, assume that it is a Num. Return true if
   // successful.
   inferReceiverFromMethodName(eligible: (d: Deferred) => boolean, assumeNum: boolean): boolean {
     for (const d of this.deferred) {
@@ -1266,7 +1266,7 @@ class TypeChecker {
           candidates = candidates.filter((c) => this.fitsInvocation(d, c))
         }
         if (assumeNum && candidates.includes(ArkNumberTraitType)) {
-          candidates = candidates.filter((c) => c !== ArkFloatTraitType)
+          candidates = candidates.filter((c) => c !== ArkFloatTraitType && c !== ArkBooleanTraitType)
         }
         if (candidates.length === 1) {
           // The receiver may have a bound that the type does not satisfy.
@@ -1867,7 +1867,10 @@ class TypeChecker {
   }
 
   doInfer(exp: ArkExp, used: boolean, expected?: ArkType): ArkType {
-    if (exp instanceof ArkLiteral || exp instanceof ArkGlobal) {
+    if (exp instanceof ArkGlobal && exp.type instanceof ArkFnType) {
+      // Each use of a generic function has its own type arguments.
+      return this.instantiate(exp.type, new Set(exp.type.typeParameters))
+    } else if (exp instanceof ArkLiteral || exp instanceof ArkGlobal) {
       return exp.type
     } else if (exp instanceof ArkNamedLoc) {
       const location = exp.location

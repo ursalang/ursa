@@ -1,4 +1,3 @@
-let min = fn(a: Num, b: Num): Num { if a < b { a } else { b } }
 let levenshtein = fn(s: Str, t: Str): Num {
     var prev: List<Num> = []
     for j in range(t.len() + 1) { prev.push(j) }
@@ -6,7 +5,7 @@ let levenshtein = fn(s: Str, t: Str): Num {
         let cur = [i + 1]
         for j in range(t.len()) {
             let cost = if s.get(i) == t.get(j) { 0 } else { 1 }
-            cur.push(min(min(cur.get(j) + 1, prev.get(j + 1) + 1), prev.get(j) + cost))
+            cur.push((cur.get(j) + 1).min(prev.get(j + 1) + 1).min(prev.get(j) + cost))
         }
         prev := cur
     }

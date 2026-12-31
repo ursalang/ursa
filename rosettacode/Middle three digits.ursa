@@ -1,9 +1,9 @@
 let middleThree = fn(n: Num): Result<Str, Str> {
-    let digits = (if n < 0 { -n } else { n }).toString().split("")
+    let digits = n.abs().toString()
     if digits.len() < 3 { return Err { error = "too few digits" } }
     if digits.len() % 2 == 0 { return Err { error = "an even number of digits" } }
     let start = (digits.len() - 3) / 2
-    Ok { value = digits.slice(start, start + 3).join("") }
+    Ok { value = digits.slice(start, start + 3) }
 }
 
 let numbers = [

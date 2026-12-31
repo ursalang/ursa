@@ -449,6 +449,28 @@ test('Terminal: Paste several entries', async (t) => {
 > `), output)
 })
 
+test('REPL: A program reads the lines after it', async (t) => {
+  const {stdout, stderr} = await run([], {input: 'let s = readLine()\nhello\ns.unwrapOr("")\nreadAll().len()\n1\n2'})
+  t.is(stdout, `Welcome to Ursa ${version}.\n> > 'hello'\n> 3\n> `)
+  t.is(stderr, '')
+})
+
+test('Terminal: A program reads what is typed', async (t) => {
+  const {exitCode} = await runInTerminal(t, [
+    // The second line is pasted with the first.
+    ['readLine().unwrapOr("") + "!"\rhello\r', 'hello!'],
+    ['print("Name?"); let name = readLine().unwrapOr("")\r', 'Name?\n'],
+    ['Ursa\r', '> '],
+    ['name.len()\r', '4\n> '],
+    // Interrupt a program that is waiting.
+    ['print("start"); readLine()\r', 'start\n'],
+    [ctrlC, 'interrupted!\n> '],
+    ['1 + 2\r', '3\n> '],
+    [ctrlD, ''],
+  ])
+  t.is(exitCode, 0)
+})
+
 test('Terminal: Ctrl-C', async (t) => {
   const {output, exitCode} = await runInTerminal(t, [
     // Interrupt a running program.

@@ -58,8 +58,8 @@ const numStub = (() => {
     ${func('toNumber', 'externref', 'f64')} ${func('fromNumber', 'f64', 'externref')}
     ${['isInt', 'isWhole'].map((name) => func(name, 'externref', 'i32')).join('')}
     ${func('compare', 'externref externref', 'i32')}
-    ${[...Object.keys(roundingOps), 'bitwiseNot', 'toString'].map((name) => func(name, 'externref', 'externref')).join('')}
-    ${[...Object.keys(exactOps), 'toFixed'].map((name) => func(name, 'externref externref', 'externref')).join('')}
+    ${[...Object.keys(roundingOps), 'bitwiseNot'].map((name) => func(name, 'externref', 'externref')).join('')}
+    ${[...Object.keys(exactOps), 'toString', 'toFixed'].map((name) => func(name, 'externref externref', 'externref')).join('')}
   )`
 })()
 

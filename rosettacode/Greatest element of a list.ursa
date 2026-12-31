@@ -1,9 +1,7 @@
 let max = fn(l: List<Num>): Option<Num> {
     if l.len() == 0 { return None }
     var greatest = l.get(0)
-    for x in l.iter() {
-        if x > greatest { greatest := x }
-    }
+    for x in l.iter() { greatest := greatest.max(x) }
     Some { value = greatest }
 }
 

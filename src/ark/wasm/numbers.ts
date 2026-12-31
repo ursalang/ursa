@@ -111,6 +111,14 @@ export class Numbers {
       else local.get $x struct.new ${this.bigType} end`)
   }
 
+  // Convert an argument that gives a base, or, if it is not a Num, 10.
+  baseToHost(): Func {
+    return this.runtime.func('base to host', {base: anyref}, [externref], {}, (a) => a`
+      local.get $base call ${this.isNum()}
+      if anyref local.get $base else i32.const 10 ref.i31 end
+      call ${this.toHost()}`)
+  }
+
   private hostUnary(a: Assembler, name: string): Code {
     return a`local.get $x call ${this.toHost()} call ${this.host(name, [externref], [externref])} call ${this.fromHost()}`
   }
@@ -231,6 +239,34 @@ export class Numbers {
         return this.comparison(name, asm`i32.eq`)
       case 'lt':
         return this.comparison(name, asm`i32.lt_s`)
+      case 'min':
+      case 'max': {
+        const {code} = this.method(name === 'min' ? 'lt' : 'gt')!
+        return {
+          params: ['Num'],
+          result: 'Num',
+          code: asm`call ${this.runtime.func(`Num.${name}`, args, [anyref], {}, (a) => a`
+            local.get $x local.get $y ${code}
+            if anyref local.get $x else local.get $y end`)}`,
+        }
+      }
+      case 'abs':
+        return unary('Num', this.runtime.func('Num.abs', {x: anyref}, [anyref], {}, (a) => a`
+          local.get $x i32.const 0 ref.i31 ${this.method('lt')!.code}
+          if anyref local.get $x ${this.method('neg')!.code} else local.get $x end`))
+      case 'gcd':
+        return this.binary(name, (a) => a`
+          loop void
+            local.get $n
+            if void
+              local.get $m local.get $n i32.rem_s local.set $r
+              local.get $n local.set $m
+              local.get $r local.set $n
+              br 1
+            end
+          end
+          i32.const 0 local.get $m i32.sub local.get $m local.get $m i32.const 0 i32.lt_s select
+          local.set $r ${this.returnSmall(a)}`, () => [])
       case 'leq':
         return this.comparison(name, asm`i32.le_s`)
       case 'gt':
@@ -324,7 +360,13 @@ export class Numbers {
       case 'toFloat':
         return unary('Float', this.toFloat())
       case 'toString':
-        return {params: [], result: 'Str', code: asm`call ${this.toHost()} call ${this.host(name, [externref], [externref])}`}
+        return {
+          params: ['Any'],
+          result: 'Str',
+          code: asm`call ${this.runtime.func('Num.toString', {x: anyref, base: anyref}, [externref], {}, (a) => a`
+            local.get $x call ${this.toHost()} local.get $base call ${this.baseToHost()}
+            call ${this.host(name, [externref, externref], [externref])}`)}`,
+        }
       case 'toFixed':
         return {
           params: ['Num'], result: 'Str', code: asm`call ${this.runtime.func('Num.toFixed', args, [externref], {}, (a) => (

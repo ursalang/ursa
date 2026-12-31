@@ -4,13 +4,8 @@ let permutations = gen(items: List<Num>): List<Num> {
         return
     }
     for i in range(items.len()) {
-        let rest = items.slice(0, i)
-        for x in items.slice(i + 1).iter() { rest.push(x) }
-        for p in permutations(rest) {
-            let next = [items.get(i)]
-            for x in p.iter() { next.push(x) }
-            yield next
-        }
+        let rest = items.slice(0, i) + items.slice(i + 1)
+        for p in permutations(rest) { yield [items.get(i)] + p }
     }
 }
 

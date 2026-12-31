@@ -12,11 +12,7 @@ let difference = fn(a: List<Str>, b: List<Str>): List<Str> {
     out
 }
 
-let symmetricDifference = fn(a: List<Str>, b: List<Str>): List<Str> {
-    let out = difference(a, b)
-    for x in difference(b, a).iter() { out.push(x) }
-    out
-}
+let symmetricDifference = fn(a: List<Str>, b: List<Str>): List<Str> { difference(a, b) + difference(b, a) }
 
 let a = ["John", "Serena", "Bob", "Mary", "Serena"]
 let b = ["Jim", "Mary", "John", "Jim", "Bob"]

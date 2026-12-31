@@ -1,11 +1,5 @@
-let reverseWords = fn(line: Str): Str {
-    var out = ""
-    for word in line.split(" ").iter() {
-        // There are empty strings between spaces that are next to each other.
-        if word != "" { out := if out == "" { word } else { word + " " + out } }
-    }
-    out
-}
+// There are empty strings between spaces that are next to each other.
+let reverseWords = fn(line: Str): Str { line.split(" ").filter(fn(word) { word != "" }).reverse().join(" ") }
 
 let text = r"---------- Ice and Fire ------------
 

@@ -11,8 +11,12 @@ import {
   ArkError, ArkNativeError, formatTraceback, type TracedCall,
 } from '../error.js'
 import {
-  bitwiseNot, compareExact, type Exact, exactFromNumber, exactOps, exactToFixed, exactToNumber, Fraction, parseExact, roundingOps,
+  bitwiseNot, compareExact, type Exact, exactFromNumber, exactOps, exactToBase, exactToFixed, exactToNumber, Fraction, parseExact, roundingOps, stringToExact,
 } from '../exact.js'
+import {
+  random, randomInt, randomOrder, randomSeed,
+} from '../random.js'
+import * as strings from '../strings.js'
 import {decodeUtf8} from '../util.js'
 import {type JsRep, type WasmProgram} from './compiler.js'
 import {
@@ -53,6 +57,13 @@ function checkWidth(method: string, width: NumArg): number {
   return Number(width)
 }
 
+function checkBase(method: string, base: NumArg): number {
+  if (base instanceof Fraction || base < 2 || base > 36) {
+    throw new ArkNativeError(`${method}: ${base} is not a whole number from 2 to 36`)
+  }
+  return Number(base)
+}
+
 function checkDigits(digits: NumArg): number {
   if (digits instanceof Fraction || digits < 0 || digits > 100) {
     throw new ArkNativeError(`toFixed: ${digits} is not a whole number from 0 to 100`)
@@ -76,7 +87,7 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
     ...roundingOps,
     isWhole: (x: Exact) => (typeof x === 'bigint' ? 1 : 0),
     bitwiseNot,
-    toString: String,
+    toString: (x: NumArg, base: NumArg) => exactToBase(toExact(x), checkBase('toString', base)),
     toFixed: (x: NumArg, digits: NumArg) => exactToFixed(toExact(x), checkDigits(digits)),
   },
   float: {
@@ -87,12 +98,18 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
   },
   math: Math as unknown as Record<string, unknown>,
   str: {
-    split: (s: string, sep: string) => s.split(sep),
-    padStart: (s: string, width: NumArg, pad: string) => s.padStart(checkWidth('padStart', width), pad),
-    padEnd: (s: string, width: NumArg, pad: string) => s.padEnd(checkWidth('padEnd', width), pad),
-    iter: (s: string) => [...s],
+    ...strings,
+    contains: (s: string, part: string) => strings.find(s, part) !== -1,
+    lower: (s: string) => s.toLowerCase(),
+    upper: (s: string) => s.toUpperCase(),
+    padStart: (s: string, width: NumArg, pad: string) => strings.padding(s, checkWidth('padStart', width), pad) + s,
+    padEnd: (s: string, width: NumArg, pad: string) => s + strings.padding(s, checkWidth('padEnd', width), pad),
+    toNum: (s: string, base: NumArg) => stringToExact(s, checkBase('toNum', base)) ?? null,
     encode: (s: string) => new TextEncoder().encode(s),
     decode: (bytes: number[]) => decodeUtf8(Uint8Array.from(bytes)) ?? null,
+  },
+  random: {
+    random, randomInt, randomSeed, order: randomOrder,
   },
   array: {
     new: () => [],

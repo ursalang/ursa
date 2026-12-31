@@ -14,10 +14,7 @@ let quicksort = fn<T>(l: List<T>, isLess: fn(a: T, b: T): Bool): List<T> {
             equal.push(x)
         }
     }
-    let sorted = quicksort(less, isLess)
-    for x in equal.iter() { sorted.push(x) }
-    for x in quicksort(greater, isLess).iter() { sorted.push(x) }
-    sorted
+    quicksort(less, isLess) + equal + quicksort(greater, isLess)
 }
 
 let numbers = [4, 65, 2, -31, 0, 99, 2, 83, 782, 1]
