@@ -3,10 +3,12 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {type Exact, exactToString} from '../exact.js'
+import {type IntName, isIntName} from '../sized.js'
 import {maxSmall, minSmall} from './constants.js'
 import {
-  anyref, type Assembler, assembler, type Code, externref, f64, type Func, i32, i64, type ValType,
+  anyref, type Assembler, assembler, type Code, externref, f32, f64, type Func, i32, i64, type ValType,
 } from './encoder.js'
+import {inRange} from './ints.js'
 import {type BuiltinMethod, type Rep, type Runtime} from './runtime.js'
 
 const asm = assembler([])
@@ -75,10 +77,18 @@ export class Numbers {
 
   // Conversions of an i64.
 
-  private fromInt(): Func {
+  fromInt(): Func {
     return this.runtime.func('Num from i64', {n: i64}, [anyref], {}, (a) => a`
       local.get $n ${isSmall64}
       if anyref local.get $n i32.wrap_i64 ref.i31 else local.get $n struct.new ${this.intType} end`)
+  }
+
+  // For a UInt64, whose value may be more than an i64 can hold.
+  fromUnsigned(): Func {
+    return this.runtime.func('Num from UInt64', {n: i64}, [anyref], {}, (a) => a`
+      local.get $n i64.const 0 i64.ge_s
+      if anyref local.get $n call ${this.fromInt()}
+      else local.get $n call ${this.host('fromUnsigned', [i64], [externref])} struct.new ${this.bigType} end`)
   }
 
   // For a Num that is one of the first two representations.
@@ -212,6 +222,25 @@ export class Numbers {
       ${this.isInt(a, a`local.get $x`)}
       if f64 local.get $x call ${this.toInt()} f64.convert_i64_s
       else local.get $x call ${this.toHost()} call ${this.host('toNumber', [externref], [f64])} end`)
+  }
+
+  // The nearest f32 to a Num.
+  private toFloat32(): Func {
+    return this.runtime.func('Num.toFloat32', {x: anyref}, [f32], {}, (a) => a`
+      ${this.isInt(a, a`local.get $x`)}
+      if f32 local.get $x call ${this.toInt()} f32.convert_i64_s
+      else local.get $x call ${this.toHost()} call ${this.host('toFloat32', [externref], [f32])} end`)
+  }
+
+  // Convert a Num to a sized whole number, or raise an error.
+  toSized(name: IntName): Func {
+    return this.runtime.func(`Num.to${name}`, {x: anyref}, [i64], {n: i64}, (a) => a`
+      ${this.isInt(a, a`local.get $x`)}
+      if void
+        local.get $x call ${this.toInt()} local.tee $n ${inRange(name)}
+        if void local.get $n return end
+      end
+      local.get $x call ${this.toHost()} call ${this.host(`to${name}`, [externref], [i64])}`)
   }
 
   // The Num with the value of a finite f64.
@@ -359,6 +388,8 @@ export class Numbers {
           if i32 i32.const 1 else local.get $x call ${this.toHost()} call ${this.host(name, [externref], [i32])} end`))
       case 'toFloat':
         return unary('Float', this.toFloat())
+      case 'toFloat32':
+        return unary('Float32', this.toFloat32())
       case 'toString':
         return {
           params: ['Any'],
@@ -373,8 +404,10 @@ export class Numbers {
             this.hostBinary(a, name)
           ))}`,
         }
-      default:
-        return undefined
+      default: {
+        const type = name.slice(2)
+        return name === `to${type}` && isIntName(type) ? unary(type, this.toSized(type)) : undefined
+      }
     }
   }
 

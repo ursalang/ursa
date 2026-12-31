@@ -2010,7 +2010,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     return new ArkInvoke(left.toExp(this.args.a), 'shiftRight', [right.toExp(this.args.a)], this.source)
   },
   BitwiseExp_lrshift(left, _lrshift, right) {
-    return new ArkInvoke(left.toExp(this.args.a), 'shiftRightArith', [right.toExp(this.args.a)], this.source)
+    return new ArkInvoke(left.toExp(this.args.a), 'shiftRightLogical', [right.toExp(this.args.a)], this.source)
   },
 
   LogicNotExp_not(_not, exp) {

@@ -6,7 +6,7 @@ import {type Interval} from 'ohm-js'
 
 import {
   type ArkVal, ArkConcreteVal, ArkOperation, ArkList, ArkMap, ArkStruct,
-  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkFloatVal, ArkNumberVal, ArkVoidTraitType,
+  ArkVoid, NativeStruct, ArkDir, ArkBytes, ArkFloatVal, ArkFloat32Val, ArkIntVal, ArkNumberVal, ArkVoidTraitType,
 } from './data.js'
 import {
   type ArkExp, ArkSequence,
@@ -15,6 +15,7 @@ import {
   ArkLiteral, ArkListLiteral, ArkMapLiteral, ArkStructLiteral, ArkStructDecl, ArkEnumDecl, ArkIsVariant, ArkError, ArkImpl, ArkYield,
   ArkLaunch, ArkAwait, desugar,
 } from './code.js'
+import {shortFloat32} from './sized.js'
 import {prune} from './type.js'
 import {type TypeRef, TypeWriter} from './type-table.js'
 
@@ -70,7 +71,7 @@ function valToJs(val: ArkVal): unknown {
   if (val instanceof ArkBytes) {
     return ['byte-string', ...val.val]
   }
-  if (val instanceof ArkNumberVal) {
+  if (val instanceof ArkNumberVal || val instanceof ArkIntVal) {
     // JSON's numbers may not be exact.
     const n = Number(val.val)
     return Number.isSafeInteger(n) && typeof val.val === 'bigint' ? n : ['num', val.val.toString()]
@@ -141,7 +142,13 @@ export function programToJs(program: ArkExp): ArkProgram {
     if (exp.debug.name !== undefined) {
       return exp.debug.name
     } else if (exp instanceof ArkLiteral) {
-      return exp.val instanceof ArkFloatVal ? ['float', exp.val.val] : valToJs(exp.val)
+      if (exp.val instanceof ArkFloatVal) {
+        return ['float', exp.val.val]
+      }
+      if (exp.val instanceof ArkFloat32Val) {
+        return ['float32', shortFloat32(exp.val.val)]
+      }
+      return exp.val instanceof ArkIntVal ? ['int', exp.val.typeName, exp.val.val.toString()] : valToJs(exp.val)
     } else if (exp instanceof ArkGenerator) {
       // A generator's types are those it yields and, if not Void, that it
       // is sent.

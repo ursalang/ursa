@@ -6,26 +6,29 @@
 import {type Interval} from 'ohm-js'
 
 import {
-  ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType, ArkNumberTraitType,
-  ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes,
+  ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkFloat32TraitType, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType,
+  ArkNumberTraitType, ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes, intTypes,
 } from '../data.js'
 import {ArkCompilerError} from '../error.js'
+import {type IntName, intNames, isIntName} from '../sized.js'
 import {
-  ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType,
+  ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkNonterminatingType, ArkSelfType, ArkStructType, type ArkTraitType,
   type ArkType, ArkUnknownType, prune, typeName,
 } from '../type.js'
 import {boxedFalse, boxedVoid, kinds} from './constants.js'
 import {
-  anyref, arrayref, type Assembler, assembler, type Code, externref, f64, type Func, funcref, type Global, i32, i8,
-  ModuleBuilder, nonNullExtern, refNull, type ValType,
+  anyref, arrayref, type Assembler, assembler, type Code, externref, f32, f64, type Func, funcref, type Global, i32,
+  i64, i8, ModuleBuilder, nonNullExtern, refNull, type ValType,
 } from './encoder.js'
+import {Ints} from './ints.js'
 import {Numbers} from './numbers.js'
 import {baseType} from './variables.js'
 
 // How a value is represented. The static type of a value gives its
 // representation:
 // - Num is an anyref: see `Numbers';
-// - Float is an f64, and Bool an i32;
+// - Float is an f64, Float32 an f32, and Bool an i32;
+// - an IntName, for a sized whole number, is an i64: see `Ints';
 // - Void has no representation, as it has only one value;
 // - Never is for expressions that do not return a value;
 // - Str is a string of the host, and Map a map of the host, both externrefs;
@@ -33,11 +36,11 @@ import {baseType} from './variables.js'
 // - Fn is a reference to a closure: see `Runtime.closureType';
 // - a StructRep is a reference to an object: see `Runtime.objectType';
 // - Any, which is also used for type parameters and traits, is an anyref to a
-//   boxed value: a Float is in a struct, a Bool is the i31 `boxedFalse' or
+//   boxed value: numbers other than Nums are in structs, a Bool is the i31 `boxedFalse' or
 //   `boxedTrue', `void' is the i31 `boxedVoid', and others are the same as above. It may also be an object
 //   of the host, such as a Dir, an Operation, or a JavaScript object or
 //   function: see `Runtime.host'.
-export type Rep = 'Num' | 'Float' | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
+export type Rep = 'Num' | 'Float' | 'Float32' | IntName | 'Bool' | 'Void' | 'Never' | 'Str' | 'Bytes' | 'List' | 'Map' | 'Fn' | 'Any' | StructRep
 
 // The representation of a struct or enum. Each struct, and each variant of an
 // enum, has an id; those of an enum are consecutive.
@@ -143,6 +146,16 @@ const floatMethods = new Map<string, BuiltinMethod>([
   ['isFinite', unary('Bool', asm`f64.abs f64.const ${Infinity} f64.lt`)],
 ])
 
+const float32Methods = new Map<string, BuiltinMethod>([
+  ['pos', unary('Float32', [])],
+  ['neg', unary('Float32', asm`f32.neg`)],
+  ['add', binary('Float32', asm`f32.add`, ['Float32'])],
+  ['sub', binary('Float32', asm`f32.sub`, ['Float32'])],
+  ['mul', binary('Float32', asm`f32.mul`, ['Float32'])],
+  ['div', binary('Float32', asm`f32.div`, ['Float32'])],
+  ['toFloat', unary('Float', asm`f64.promote_f32`)],
+])
+
 const floatComparisons = new Map<string, Code>([
   ['equals', asm`f64.eq`],
   ['lt', asm`f64.lt`],
@@ -165,6 +178,8 @@ const directFns = new Map<string, {from: [string, string], params: Rep[], result
 const builtinReps = new Map<ArkType, Rep>([
   [ArkNumberTraitType, 'Num'],
   [ArkFloatTraitType, 'Float'],
+  [ArkFloat32TraitType, 'Float32'],
+  ...intNames.map((name): [ArkType, Rep] => [intTypes[name], name]),
   [ArkBooleanTraitType, 'Bool'],
   [ArkVoidTraitType, 'Void'],
   [ArkNonterminatingType, 'Never'],
@@ -180,13 +195,19 @@ const builtinReps = new Map<ArkType, Rep>([
   [ArkEqTraitType, 'Any'],
 ])
 
+const sizedReps = new Set<Rep>(['Float32', ...intNames])
+
 export class Runtime {
   readonly module = new ModuleBuilder()
 
   readonly numbers = new Numbers(this)
 
+  readonly ints = new Ints(this)
+
   // A boxed Float.
   readonly boxedFloatType = this.module.structType([{type: f64}])
+
+  private readonly boxedFloat32Type = this.module.structType([{type: f32}])
 
   // A closure: a struct whose first field is a function with the type given by
   // `codeType'. The closure of a function with captures has a subtype, with a
@@ -234,6 +255,10 @@ export class Runtime {
   // Code to run at the start of the program.
   readonly init: Code = []
 
+  // The representations of sized numbers that the program uses. The lines of a
+  // session must allow for later ones to use any of them.
+  private readonly usedSized: Set<Rep>
+
   // Whether JavaScript needs to look inside values.
   isInspected = false
 
@@ -276,6 +301,7 @@ export class Runtime {
   constructor(private readonly shared: SharedState) {
     this.methodCountBefore = shared.methodIndices.size
     this.memberCountBefore = shared.memberIndices.size
+    this.usedSized = new Set(shared.isSession ? sizedReps : [])
     this.usesHost = shared.isSession
     this.isInspected = shared.isSession
     this.currentTask = this.module.addGlobal(shared.isSession
@@ -291,6 +317,7 @@ export class Runtime {
     const ty = baseType(ty_)
     const rep = builtinReps.get(ty)
     if (rep !== undefined) {
+      this.useRep(rep)
       return rep
     }
     if (ty instanceof ArkFnType) {
@@ -298,6 +325,17 @@ export class Runtime {
     }
     // Otherwise, it is a type parameter, a trait, or a type of the host's.
     return ty instanceof ArkStructType ? this.structRep(ty) : 'Any'
+  }
+
+  private useRep(rep: Rep) {
+    if (sizedReps.has(rep)) {
+      this.usedSized.add(rep)
+    }
+  }
+
+  // The types of sized numbers that the program uses, so far.
+  private sizedTypes(): ArkTraitType[] {
+    return [ArkFloat32TraitType, ...Object.values(intTypes)].filter((ty) => this.usedSized.has(builtinReps.get(ty)!))
   }
 
   private structRep(ty: ArkStructType): StructRep {
@@ -315,7 +353,12 @@ export class Runtime {
     if (rep instanceof StructRep) {
       return [this.objectRef]
     }
+    if (isIntName(rep)) {
+      return [i64]
+    }
     switch (rep) {
+      case 'Float32':
+        return [f32]
       case 'Float':
         return [f64]
       case 'Bool':
@@ -381,7 +424,13 @@ export class Runtime {
     if (rep instanceof StructRep) {
       return []
     }
+    this.useRep(rep)
+    if (isIntName(rep)) {
+      return this.ints.box(rep)
+    }
     switch (rep) {
+      case 'Float32':
+        return asm`struct.new ${this.boxedFloat32Type}`
       case 'Float':
         return asm`struct.new ${this.boxedFloatType}`
       case 'Bool':
@@ -405,7 +454,12 @@ export class Runtime {
     if (rep instanceof StructRep) {
       return asm`call ${this.toStruct(rep)}`
     }
+    if (isIntName(rep)) {
+      return asm`call ${this.ints.unbox(rep)}`
+    }
     switch (rep) {
+      case 'Float32':
+        return asm`ref.cast ${this.boxedFloat32Type} struct.get ${this.boxedFloat32Type} 0`
       case 'Num':
         return asm`call ${this.numbers.toNum()}`
       case 'Float':
@@ -426,6 +480,24 @@ export class Runtime {
       case 'Never':
         return asm`call ${this.toFn()}`
     }
+  }
+
+  // Convert a literal number, boxed as a Num, to the type of the boxed value $other,
+  // if that is a sized number.
+  literalLike(): Func {
+    return this.lateFunc('literal like', {n: anyref, other: anyref}, [anyref], {}, (a) => a`
+      ${this.sizedTypes().flatMap((ty) => {
+        const rep = builtinReps.get(ty)!
+        return a`
+          local.get $other ${this.isSized(rep)}
+          if void local.get $n ${this.numbers.method(`to${ty.name}`)!.code} ${this.convert(rep, 'Any')} return end`
+      })}
+      local.get $n`)
+  }
+
+  // Whether the anyref on the stack is a boxed sized number of the given type.
+  private isSized(rep: Rep): Code {
+    return isIntName(rep) ? asm`call ${this.ints.isInt(rep)}` : asm`ref.test ${this.boxedFloat32Type}`
   }
 
   private toBool(): Func {
@@ -717,6 +789,9 @@ export class Runtime {
     return [
       this.func('newNum', {n: externref}, [anyref], {}, (a) => a`local.get $n call ${this.numbers.fromHost()}`),
       this.func('newFloat', {n: f64}, [anyref], {}, (a) => a`local.get $n ${this.convert('Float', 'Any')}`),
+      this.func('newFloat32', {n: f32}, [anyref], {}, (a) => a`local.get $n struct.new ${this.boxedFloat32Type}`),
+      this.func('newInt', {kind: i32, n: i64}, [anyref], {}, (a) => a`
+        local.get $kind local.get $n struct.new ${this.ints.boxType}`),
       this.func('newList', {}, [anyref], {}, (a) => a`
         i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`),
       this.func('push', {...list, v: anyref}, [], {}, (a) => a`
@@ -972,6 +1047,8 @@ export class Runtime {
       if void local.get $v ref.cast ${this.objectType} struct.get ${this.objectType} 0 return end
       ${cases.flatMap(([type, ty]) => a`
         local.get $v ref.test ${type} if void ${this.builtinDescriptor(ty)} return end`)}
+      ${this.sizedTypes().flatMap((ty) => a`
+        local.get $v ${this.isSized(builtinReps.get(ty)!)} if void ${this.builtinDescriptor(ty)} return end`)}
       local.get $v call ${this.numbers.isNum()}
       if void ${this.builtinDescriptor(ArkNumberTraitType)} return end
       local.get $v ref.test i31
@@ -1066,6 +1143,14 @@ export class Runtime {
         local.get $x ${this.convert('Any', 'Float')} local.get $y ${this.convert('Any', 'Float')}
         ${this.floatMethod('equals')!.code} return
       end
+      ${bothAre(a, this.boxedFloat32Type)}
+      if void
+        local.get $x ${this.convert('Any', 'Float32')} f64.promote_f32
+        local.get $y ${this.convert('Any', 'Float32')} f64.promote_f32
+        ${this.floatMethod('equals')!.code} return
+      end
+      ${bothAre(a, this.ints.boxType)}
+      if void local.get $x local.get $y call ${this.ints.boxedEquals()} return end
       ${bothAre(a, this.bytesType)}
       if void
         local.get $x ${this.convert('Any', 'Bytes')} local.get $y ${this.convert('Any', 'Bytes')}
@@ -1089,7 +1174,12 @@ export class Runtime {
     if (rep instanceof StructRep) {
       return builtinDescriptors.has(rep.type) ? this.enumMethod(rep, name) : undefined
     }
+    if (isIntName(rep)) {
+      return this.ints.method(rep, name)
+    }
     switch (rep) {
+      case 'Float32':
+        return this.float32Method(name)
       case 'Num':
         return this.numbers.method(name)
       case 'Float':
@@ -1188,8 +1278,45 @@ export class Runtime {
       case 'toFixed':
         return binary('Str', asm`
           call ${this.numbers.toHost()} call ${this.imported('float', name, [f64, externref], [externref])}`, ['Num'])
-      default:
-        return floatMethods.get(name)
+      case 'toFloat32':
+        return unary('Float32', asm`f32.demote_f64`)
+      default: {
+        const type = name.slice(2)
+        return name === `to${type}` && isIntName(type) ? unary(type, asm`call ${this.ints.fromFloat(type)}`) : floatMethods.get(name)
+      }
+    }
+  }
+
+  private float32Method(name: string): BuiltinMethod | undefined {
+    const method = float32Methods.get(name)
+    if (method !== undefined) {
+      return method
+    }
+    if (name === 'toString') {
+      return unary('Str', asm`call ${this.imported('float32', name, [f32], [externref])}`)
+    }
+    // For other methods, use those of Float. The result is the same as if it were
+    // rounded only once, except for that of `exp'.
+    const floatMethod = this.floatMethod(name)
+    if (floatMethod === undefined) {
+      return undefined
+    }
+    const single = (rep: Rep) => (rep === 'Float' ? 'Float32' : rep)
+    const params = floatMethod.params.map(single)
+    const result = single(floatMethod.result)
+    return {
+      params,
+      result,
+      code: asm`call ${this.func(
+        `Float32.${name}`,
+        {x: f32, ...params.length > 0 && {y: this.results(params[0])[0]}},
+        this.results(result),
+        {},
+        (a) => a`
+          local.get $x f64.promote_f32
+          ${params.length > 0 ? a`local.get $y` : []} ${params[0] === 'Float32' ? a`f64.promote_f32` : []}
+          ${floatMethod.code} ${result === 'Float32' ? a`f32.demote_f64` : []}`,
+      )}`,
     }
   }
 
@@ -1784,6 +1911,15 @@ export class Runtime {
       if void
         local.get $v ${this.convert('Any', 'Float')} call ${this.imported('key', 'fromFloat', [f64], [externref])} return
       end
+      local.get $v ref.test ${this.boxedFloat32Type}
+      if void
+        local.get $v ${this.convert('Any', 'Float32')} call ${this.imported('key', 'fromFloat32', [f32], [externref])} return
+      end
+      local.get $v ref.test ${this.ints.boxType}
+      if void
+        local.get $v call ${this.ints.kind()} local.get $v call ${this.ints.value()}
+        call ${this.imported('key', 'fromInt', [i32, i64], [externref])} return
+      end
       local.get $v ref.test i31
       if void
         local.get $v ref.cast i31 i31.get_s call ${this.imported('key', 'fromSmall', [i32], [externref])} return
@@ -1793,13 +1929,17 @@ export class Runtime {
 
   private fromKey(): Func {
     const imported = (name: string, result: ValType) => this.imported('key', name, [externref], [result])
-    return this.func('from key', {k: externref}, [anyref], {}, (a) => a`
+    return this.func('from key', {k: externref}, [anyref], {kind: i32}, (a) => a`
       local.get $k call ${imported('isNum', i32)}
       if void local.get $k call ${imported('toNum', externref)} call ${this.numbers.fromHost()} return end
       local.get $k call ${imported('isSmall', i32)}
       if void local.get $k call ${imported('toSmall', i32)} ref.i31 return end
       local.get $k call ${imported('isFloat', i32)}
       if void local.get $k call ${imported('toFloat', f64)} ${this.convert('Float', 'Any')} return end
+      local.get $k call ${imported('sizedKind', i32)} local.tee $kind i32.const ${kinds.Float32} i32.eq
+      if void local.get $k call ${imported('toFloat32', f32)} struct.new ${this.boxedFloat32Type} return end
+      local.get $kind
+      if void local.get $kind local.get $k call ${imported('toInt', i64)} struct.new ${this.ints.boxType} return end
       local.get $k any.convert_extern`)
   }
 
@@ -1883,12 +2023,16 @@ export class Runtime {
       this.func('kind', v, [i32], {}, (a) => a`
         local.get $v call ${this.numbers.isNum()} if void i32.const ${kinds.Num} return end
         ${is(a, this.boxedFloatType, kinds.Float)}
+        ${is(a, this.boxedFloat32Type, kinds.Float32)}
+        local.get $v ref.test ${this.ints.boxType} if void local.get $v call ${this.ints.kind()} return end
         ${is(a, this.bytesType, kinds.Bytes)}
         ${is(a, this.listType, kinds.List)} ${is(a, this.objectType, kinds.object)}
         ${is(a, this.closureType, kinds.closure)}
         i32.const ${kinds.descriptor}`),
       this.func('toNum', v, [externref], {}, (a) => a`local.get $v call ${this.numbers.toHost()}`),
       this.func('toFloat', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Float')}`),
+      this.func('toFloat32', v, [f32], {}, (a) => a`local.get $v ref.cast ${this.boxedFloat32Type} struct.get ${this.boxedFloat32Type} 0`),
+      this.func('toInt', v, [i64], {}, (a) => a`local.get $v call ${this.ints.value()}`),
       this.func('structId', v, [i32], {}, (a) => a`local.get $v ref.cast ${this.objectType} ${this.typeId()}`),
       this.func('length', v, [i32], {}, (a) => a`
         local.get $v ref.test ${this.bytesType}
@@ -1938,9 +2082,9 @@ export class Runtime {
       globalTypes.get('Option')!,
       globalTypes.get('Result')!,
     ]
-    for (const name of this.dynamicMethods) {
-      for (const ty of types) {
-        const rep = this.repOf(ty)
+    const addMethods = (ty: ArkType) => {
+      const rep = this.repOf(ty)
+      for (const name of this.dynamicMethods) {
         const method = this.builtinMethod(rep, name)
         if (method !== undefined) {
           const {params, result, code} = method
@@ -1954,6 +2098,17 @@ export class Runtime {
           this.init.push(...this.setMethod(this.builtinDescriptor(ty), name, asm`ref.func ${func} struct.new ${this.closureType}`))
         }
       }
+    }
+    types.forEach(addMethods)
+    // The methods of a type may use others, by converting values to them.
+    const done = new Set<ArkType>()
+    for (;;) {
+      const ty = this.sizedTypes().find((ty) => !done.has(ty))
+      if (ty === undefined) {
+        break
+      }
+      done.add(ty)
+      addMethods(ty)
     }
   }
 

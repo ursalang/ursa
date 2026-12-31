@@ -10,15 +10,16 @@ import {
   ArkProperty, ArkReturn, ArkSequence, ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, desugar,
 } from '../code.js'
 import {
-  ArkBooleanVal, ArkBytes, ArkFloatTraitType, ArkFloatVal, ArkListTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
+  ArkBooleanVal, ArkBytes, ArkFloat32Val, ArkFloatTraitType, ArkFloatVal, ArkIntVal, ArkListTraitType, ArkNumberVal, ArkStringVal, ArkStructTraitType, type ArkVal,
   associatedFnName,
 } from '../data.js'
 import {type Exact, exactOps, exactToNumber} from '../exact.js'
+import {isIntName} from '../sized.js'
 import {
   ArkFnType, ArkInstantiatedType, type ArkStructType, type ArkType, prune, typeName,
 } from '../type.js'
 import {
-  anyref, assembler, type Branch, type Code, emptyBlock, f64, type Func, funcref, type Global, i32, Levels, type ModuleBuilder, refNull,
+  anyref, assembler, type Branch, type Code, emptyBlock, f32, f64, type Func, funcref, type Global, i32, i64, Levels, type ModuleBuilder, refNull,
   type SourcePositions, type ValType,
 } from './encoder.js'
 import {
@@ -131,7 +132,14 @@ const maxFixedLength = 10000
 const outputFns = new Set(['debug', 'print', 'write'])
 
 function jsRep(rep: Rep): JsRep {
-  return rep instanceof StructRep || rep === 'Bytes' || rep === 'List' || rep === 'Map' || rep === 'Fn' ? 'Any' : rep
+  return rep instanceof StructRep || isIntName(rep) || rep === 'Float32' || rep === 'Bytes' || rep === 'List' || rep === 'Map' || rep === 'Fn'
+    ? 'Any'
+    : rep
+}
+
+// Whether a representation is that of a type of number.
+function isNumberRep(rep: Rep): boolean {
+  return rep === 'Num' || rep === 'Float' || rep === 'Float32' || isIntName(rep)
 }
 
 // The type of an expression, without any annotation.
@@ -143,6 +151,12 @@ function typeOf(exp: ArkExp): ArkType {
 function defaultValue(type: ValType): Code {
   if (type === f64) {
     return asm`f64.const 0`
+  }
+  if (type === f32) {
+    return asm`f32.const 0`
+  }
+  if (type === i64) {
+    return asm`i64.const 0`
   }
   // The type of a reference to a value of a given type ends with that type.
   return type === i32 ? asm`i32.const 0` : asm`ref.null ${type.length > 1 ? type.slice(1) : type}`
@@ -700,7 +714,7 @@ class Generator {
     const resultRep = this.repOf(exp)
     const definitions = this.info.methods(baseType(typeOf(obj)), prop)
     const callee = this.info.calleeOfCall(exp)
-    if (prop === 'equals' && !((rep === 'Num' || rep === 'Float') && this.repOf(args[0]) === rep && definitions.length === 0)) {
+    if (prop === 'equals' && !(isNumberRep(rep) && this.repOf(args[0]) === rep && definitions.length === 0)) {
       return asm`${this.equals(exp, rep, callee, definitions)} ${runtime.convert('Bool', resultRep)}`
     }
     if (callee !== undefined) {
@@ -742,7 +756,7 @@ class Generator {
   }
 
   // Set two locals to the boxed operands of an operator. If one of them is a literal
-  // number, and the other turns out to be a Float, so is the literal.
+  // number, and the other turns out to be another type of number, so is the literal.
   private withLiteral(left: ArkExp, right: ArkExp | undefined, leftLocal: number, rightLocal: number): Code {
     const operand = (exp: ArkExp, local: number, other: ArkExp | undefined, otherLocal: number) => {
       const number = literalNumber(exp)
@@ -751,7 +765,7 @@ class Generator {
         : asm`
           local.get ${otherLocal} ref.test ${this.runtime.boxedFloatType}
           if anyref f64.const ${exactToNumber(number)} ${this.runtime.convert('Float', 'Any')}
-          else ${this.runtime.numbers.literal(number)} end
+          else ${this.runtime.numbers.literal(number)} local.get ${otherLocal} call ${this.runtime.literalLike()} end
           local.set ${local}`
     }
     if (right === undefined) {
@@ -997,6 +1011,12 @@ class Generator {
     }
     if (val instanceof ArkFloatVal) {
       return asm`f64.const ${val.val}`
+    }
+    if (val instanceof ArkFloat32Val) {
+      return asm`f32.const ${val.val}`
+    }
+    if (val instanceof ArkIntVal) {
+      return asm`i64.const ${BigInt.asIntN(64, val.val)}`
     }
     if (val instanceof ArkBooleanVal) {
       return asm`i32.const ${val.val ? 1 : 0}`

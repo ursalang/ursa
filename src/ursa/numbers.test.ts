@@ -131,7 +131,7 @@ test('A Num and a Float cannot be mixed', (t) => {
     ['pi & 1', /Invalid method `bitwiseAnd'/],
     ['[1].get(pi)', /Expecting Num found Float/],
     // This operator is for types with a limited number of bits.
-    ['34 >>> 4', /Invalid method `shiftRightArith'/],
+    ['34 >>> 4', /Invalid method `shiftRightLogical'/],
   ] as const) {
     t.throws(() => compile(source), {message}, source)
   }

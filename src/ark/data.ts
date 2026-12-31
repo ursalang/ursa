@@ -12,6 +12,7 @@ import {
 import {ArkError, ArkNativeError} from './error.js'
 import {type Exact, exactToNumber, Fraction} from './exact.js'
 import {random, randomInt, randomSeed} from './random.js'
+import {type IntName, intNames, shortFloat32} from './sized.js'
 import {readAll, readLine} from './stdin.js'
 import {char} from './strings.js'
 import {
@@ -172,6 +173,15 @@ ArkStringTraitType.methods = new Map([
 // Floating-point numbers, in the 64-bit format of IEEE 754.
 export const ArkFloatTraitType = new ArkTraitType('Float')
 
+// The same, in the 32-bit format.
+export const ArkFloat32TraitType = new ArkTraitType('Float32')
+
+// Whole numbers with a fixed number of bits.
+export const intTypes = Object.fromEntries(intNames.map((name) => [name, new ArkTraitType(name)])) as Record<IntName, ArkTraitType>
+
+// The types of numbers that have a fixed size, other than Float.
+export const sizedTypes: ReadonlySet<ArkType> = new Set([ArkFloat32TraitType, ...Object.values(intTypes)])
+
 // `optionalParams' is how many of the last parameters may be left out.
 function method(
   params: [name: string, type: ArkType][],
@@ -199,13 +209,14 @@ for (const [name, type] of [
   ArkStringTraitType.methods.set(name, type)
 }
 
-// The methods that Num and Float both have, given which of them it is.
+// The methods that every type of number has, given which of them it is.
 function numberMethods(type: ArkTraitType): [string, ArkMethodType][] {
   return [
-    ['toFixed', method([['digits', ArkNumberTraitType]], ArkStringTraitType)],
-    ...['pos', 'neg', 'abs', 'floor', 'ceil', 'round', 'trunc'].map((name): [string, ArkMethodType] => (
-      [name, method([], type)]
-    )),
+    ...['pos', 'neg', 'abs'].map((name): [string, ArkMethodType] => [name, method([], type)]),
+    // Conversions to the other types.
+    ...[ArkNumberTraitType, ArkFloatTraitType, ArkFloat32TraitType, ...Object.values(intTypes)]
+      .filter((ty) => ty !== type)
+      .map((ty): [string, ArkMethodType] => [`to${ty.name}`, method([], ty)]),
     ...['lt', 'leq', 'gt', 'geq'].map((name): [string, ArkMethodType] => (
       [name, method([['right', ArkSelfType]], ArkBooleanTraitType)]
     )),
@@ -215,24 +226,51 @@ function numberMethods(type: ArkTraitType): [string, ArkMethodType][] {
   ]
 }
 
+// The methods of types whose values may not be whole numbers.
+function fractionMethods(type: ArkTraitType): [string, ArkMethodType][] {
+  return [
+    ['toFixed', method([['digits', ArkNumberTraitType]], ArkStringTraitType)],
+    ...['floor', 'ceil', 'round', 'trunc'].map((name): [string, ArkMethodType] => [name, method([], type)]),
+  ]
+}
+
+// The methods of types that can treat a number as a series of bits.
+function bitwiseMethods(type: ArkTraitType): [string, ArkMethodType][] {
+  return [
+    ['toString', method([['base', ArkNumberTraitType]], ArkStringTraitType, 1)],
+    ['bitwiseNot', method([], type)],
+    ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight', 'gcd'].map(
+      (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], type)],
+    ),
+  ]
+}
+
 ArkNumberTraitType.methods = new Map([
   ...numberMethods(ArkNumberTraitType),
-  ['toString', method([['base', ArkNumberTraitType]], ArkStringTraitType, 1)],
-  ['toFloat', method([], ArkFloatTraitType)],
+  ...fractionMethods(ArkNumberTraitType),
+  ...bitwiseMethods(ArkNumberTraitType),
   ['isWhole', method([], ArkBooleanTraitType)],
-  ['bitwiseNot', method([], ArkNumberTraitType)],
-  ...['bitwiseAnd', 'bitwiseOr', 'bitwiseXor', 'shiftLeft', 'shiftRight', 'gcd'].map(
-    (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], ArkNumberTraitType)],
-  ),
 ])
-ArkFloatTraitType.methods = new Map([
-  ...numberMethods(ArkFloatTraitType),
-  ['toString', method([], ArkStringTraitType)],
-  ['toNum', method([], ArkNumberTraitType)],
-  ['isNan', method([], ArkBooleanTraitType)],
-  ['isFinite', method([], ArkBooleanTraitType)],
-])
-for (const ty of [ArkNumberTraitType, ArkFloatTraitType]) {
+for (const ty of [ArkFloatTraitType, ArkFloat32TraitType]) {
+  ty.methods = new Map([
+    ...numberMethods(ty),
+    ...fractionMethods(ty),
+    ['toString', method([], ArkStringTraitType)],
+    ['isNan', method([], ArkBooleanTraitType)],
+    ['isFinite', method([], ArkBooleanTraitType)],
+  ])
+}
+for (const ty of Object.values(intTypes)) {
+  ty.methods = new Map([
+    ...numberMethods(ty),
+    ...bitwiseMethods(ty),
+    ['wrappingNeg', method([], ty)],
+    ...['shiftRightLogical', 'wrappingAdd', 'wrappingSub', 'wrappingMul', 'wrappingShiftLeft'].map(
+      (name): [string, ArkMethodType] => [name, method([['right', ArkSelfType]], ty)],
+    ),
+  ])
+}
+for (const ty of [ArkNumberTraitType, ArkFloatTraitType, ArkFloat32TraitType, ...Object.values(intTypes)]) {
   ty.superTraits = new Set([ArkStructTraitType, ArkEqTraitType])
 }
 
@@ -242,6 +280,21 @@ export class ArkNumberVal extends ArkConcreteVal<Exact> {
 
 export class ArkFloatVal extends ArkConcreteVal<number> {
   type = ArkFloatTraitType
+}
+
+// Its value is one that the 32-bit format can represent.
+export class ArkFloat32Val extends ArkConcreteVal<number> {
+  type = ArkFloat32TraitType
+}
+
+// A value of one of `intTypes'.
+export class ArkIntVal extends ArkConcreteVal<bigint> {
+  type: ArkTraitType
+
+  constructor(public typeName: IntName, val: bigint) {
+    super(val)
+    this.type = intTypes[typeName]
+  }
 }
 
 export class ArkStringVal extends ArkConcreteVal<string> {
@@ -874,6 +927,7 @@ export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
   [ArkBooleanTraitType, new ArkStructDescriptor('Bool', [])],
   [ArkNumberTraitType, new ArkStructDescriptor('Num', [])],
   [ArkFloatTraitType, new ArkStructDescriptor('Float', [])],
+  ...[...sizedTypes].map((ty): [ArkType, ArkStructDescriptor] => [ty, new ArkStructDescriptor((ty as ArkTraitType).name, [])]),
   [ArkStringTraitType, new ArkStructDescriptor('Str', [])],
   [ArkBytesTraitType, new ArkStructDescriptor('Bytes', [])],
   [ArkListTraitType, new ArkStructDescriptor('List', [])],
@@ -1112,18 +1166,25 @@ class DisplayedNum {
 export function toDisplay(val: ArkVal): unknown {
   return convertToJs(val, (n) => (
     typeof n === 'bigint' && Number.isSafeInteger(Number(n)) ? Number(n) : new DisplayedNum(n.toString())
-  ))
+  ), shortFloat32)
 }
 
 export function toJs(val: ArkVal): unknown {
   return convertToJs(val, numToJs)
 }
 
-// Convert a value to a JavaScript value, given how to convert Nums.
-export function convertToJs(val: ArkVal, convertNum: (n: Exact) => unknown): unknown {
-  const convert = (val: ArkVal) => convertToJs(val, convertNum)
-  if (val instanceof ArkNumberVal) {
+// Convert a value to a JavaScript value, given how to convert Nums and sized whole
+// numbers, and Float32s.
+export function convertToJs(
+  val: ArkVal,
+  convertNum: (n: Exact) => unknown,
+  convertFloat32 = (x: number): number => x,
+): unknown {
+  const convert = (val: ArkVal) => convertToJs(val, convertNum, convertFloat32)
+  if (val instanceof ArkNumberVal || val instanceof ArkIntVal) {
     return convertNum(val.val)
+  } else if (val instanceof ArkFloat32Val) {
+    return convertFloat32(val.val)
   } else if (val instanceof ArkBytes) {
     // JavaScript could change the array, so give it a copy.
     return val.val.slice()
@@ -1159,6 +1220,8 @@ export const globalTypes = new Map<string, ArkType>([
   ['Bool', ArkBooleanTraitType],
   ['Num', ArkNumberTraitType],
   ['Float', ArkFloatTraitType],
+  ['Float32', ArkFloat32TraitType],
+  ...Object.entries(intTypes),
   ['Str', ArkStringTraitType],
   ['Bytes', ArkBytesTraitType],
 
@@ -1173,6 +1236,14 @@ export const globalTypes = new Map<string, ArkType>([
   ['Step', ArkStepType],
   ['Fn', new ArkFnType(undefined, ArkAnyType)],
 ])
+
+// In debugging output, show only the names of built-in types. Their methods refer to
+// each other's types, so to show them in full would take many megabytes.
+for (const [name, ty] of globalTypes) {
+  if (ty instanceof ArkTraitType) {
+    Object.defineProperty(ty, Symbol.for('nodejs.util.inspect.custom'), {value: () => `[${name}]`})
+  }
+}
 
 // The names of types that are in scope in every program.
 export const globalTypeNames = new Map<string, ArkType | ArkTypeAlias>([
