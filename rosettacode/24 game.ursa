@@ -1,0 +1,97 @@
+// A parser and evaluator of arithmetic expressions. The value is exact, as it is
+// a Num. The result is None if the expression is not valid.
+let evaluate = fn(source: Str): Option<Num> {
+    let tokens = source.split("").filter(fn(c: Str): Bool { c != " " })
+    var position = 0
+    let peek = fn(): Str { if position < tokens.len() { tokens.get(position) } else { "" } }
+
+    // An operand is a digit, or an expression in brackets.
+    let operand = fn(): Option<Num> {
+        let token = peek()
+        position := position + 1
+        if token == "(" {
+            let result = sum()
+            if peek() != ")" { return Option.None }
+            position := position + 1
+            result
+        } else {
+            token.toNum()
+        }
+    }
+    and let product = fn(): Option<Num> {
+        var result = operand()
+        loop {
+            let operator = peek()
+            if operator != "*" and operator != "/" { return result }
+            position := position + 1
+            result := match result {
+                Some { value } => {
+                    let left = value
+                    match operand() {
+                        Some { value } => if operator == "*" {
+                            Some { value = left * value }
+                        } else if value == 0 {
+                            Option.None
+                        } else {
+                            Some { value = left / value }
+                        }
+                        None => Option.None
+                    }
+                }
+                None => { return Option.None }
+            }
+        }
+    }
+    and let sum = fn(): Option<Num> {
+        var result = product()
+        loop {
+            let operator = peek()
+            if operator != "+" and operator != "-" { return result }
+            position := position + 1
+            result := match result {
+                Some { value } => {
+                    let left = value
+                    match product() {
+                        Some { value } => Some { value = if operator == "+" { left + value } else { left - value } }
+                        None => Option.None
+                    }
+                }
+                None => { return Option.None }
+            }
+        }
+    }
+
+    let result = sum()
+    if position == tokens.len() { result } else { Option.None }
+}
+
+let digits: List<Str> = []
+for i in range(4) { digits.push((randomInt(9) + 1).toString()) }
+
+// Check that an expression uses each of the digits exactly once.
+let usesDigits = fn(source: Str): Bool {
+    let used = source.split("").filter(fn(c: Str): Bool { "0123456789".contains(c) })
+    used.sorted().join("") == digits.sorted().join("")
+}
+
+print("Make 24 from the digits " + digits.join(" ") + ", using each once, with + - * / and brackets.")
+loop {
+    write("Your expression: ")
+    match readLine() {
+        Some { value } => {
+            if not usesDigits(value) {
+                print("Use each of the digits " + digits.join(" ") + " exactly once.")
+            } else {
+                match evaluate(value) {
+                    Some { value } => {
+                        if value == 24 { break }
+                        print("That makes " + value.toString() + ", not 24.")
+                    }
+                    None => print("That is not a valid expression.")
+                }
+            }
+        }
+        None => exit(1)
+    }
+}
+print("That makes 24. Well done!")

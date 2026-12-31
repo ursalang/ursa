@@ -1,0 +1,95 @@
+let mask = 0xffffffff
+
+let rotateLeft = fn(x: Num, n: Num): Num { ((x << n) | (x >> (32 - n))) & mask }
+
+// How far to rotate at each step. Each row is used four times.
+let shifts = [
+    [7, 12, 17, 22],
+    [5, 9, 14, 20],
+    [4, 11, 16, 23],
+    [6, 10, 15, 21],
+]
+
+let constants: List<Num> = []
+for i in range(64) {
+    constants.push((sin((i + 1).toFloat()).abs() * 2 ** 32).floor().toNum())
+}
+
+// The bytes of a number, with the lowest first.
+let littleEndian = fn(x: Num, length: Num): List<Num> {
+    let l: List<Num> = []
+    for i in range(length) { l.push((x >> (8 * i)) & 0xff) }
+    l
+}
+
+let md5 = fn(message: Bytes): Str {
+    // Pad the message to a multiple of 64 bytes, of which the last 8 are its length
+    // in bits.
+    let data: List<Num> = []
+    for byte in message.iter() { data.push(byte) }
+    data.push(0x80)
+    loop {
+        if data.len() % 64 == 56 { break }
+        data.push(0)
+    }
+    for byte in littleEndian(message.len() * 8, 8).iter() { data.push(byte) }
+
+    var a0 = 0x67452301
+    var b0 = 0xefcdab89
+    var c0 = 0x98badcfe
+    var d0 = 0x10325476
+    for block in range(data.len() / 64) {
+        let word = fn(i: Num): Num {
+            let start = block * 64 + i * 4
+            data.get(start) | (data.get(start + 1) << 8) | (data.get(start + 2) << 16) | (data.get(start + 3) << 24)
+        }
+        var a = a0
+        var b = b0
+        var c = c0
+        var d = d0
+        for i in range(64) {
+            let round = (i / 16).floor()
+            var f = 0
+            var g = 0
+            if round == 0 {
+                f := (b & c) | (~b & d)
+                g := i
+            } else if round == 1 {
+                f := (d & b) | (~d & c)
+                g := (5 * i + 1) % 16
+            } else if round == 2 {
+                f := b ^ c ^ d
+                g := (3 * i + 5) % 16
+            } else {
+                f := c ^ (b | (~d & mask))
+                g := 7 * i % 16
+            }
+            let rotated = rotateLeft((a + f + constants.get(i) + word(g)) & mask, shifts.get(round).get(i % 4))
+            a := d
+            d := c
+            c := b
+            b := (b + rotated) & mask
+        }
+        a0 := (a0 + a) & mask
+        b0 := (b0 + b) & mask
+        c0 := (c0 + c) & mask
+        d0 := (d0 + d) & mask
+    }
+
+    let result = littleEndian(a0, 4) + littleEndian(b0, 4) + littleEndian(c0, 4) + littleEndian(d0, 4)
+    result.map(fn(byte: Num): Str { byte.toString(16).padStart(2, "0") }).join("")
+}
+
+// The test values in RFC 1321.
+let tests = [
+    "",
+    "a",
+    "abc",
+    "message digest",
+    "abcdefghijklmnopqrstuvwxyz",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+    "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+]
+for s in tests.iter() {
+    print(md5(s.toBytes()) + " \"" + s + "\"")
+}

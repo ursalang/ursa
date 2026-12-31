@@ -1,0 +1,41 @@
+struct Date {
+    year: Num
+    month: Num
+    day: Num
+    // 0 is Sunday.
+    weekday: Num
+}
+
+// The date, given a number of milliseconds since the start of 1970 (UTC).
+let date = fn(time: Num): Date {
+    let days = (time / (24 * 60 * 60 * 1000)).floor()
+    // Count from 1 March 2000, so that a leap day is the last day of a cycle of 4,
+    // 100 or 400 years.
+    let n = days - 11017
+    let cycle = (n / 146097).floor()
+    let dayOfCycle = n - cycle * 146097
+    let yearOfCycle = ((dayOfCycle - (dayOfCycle / 1460).floor() + (dayOfCycle / 36524).floor() - (dayOfCycle / 146096).floor()) / 365).floor()
+    let dayOfYear = dayOfCycle - (365 * yearOfCycle + (yearOfCycle / 4).floor() - (yearOfCycle / 100).floor())
+    // Months, from March, have a pattern of lengths that repeats every 153 days.
+    let m = ((5 * dayOfYear + 2) / 153).floor()
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    Date {
+        year = 2000 + cycle * 400 + yearOfCycle + (if month < 3 { 1 } else { 0 })
+        month = month
+        day = dayOfYear - ((153 * m + 2) / 5).floor() + 1
+        // The first day of 1970 was a Thursday.
+        weekday = ((days + 4) % 7 + 7) % 7
+    }
+}
+
+let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+let twoDigits = fn(n: Num): Str { n.toString().padStart(2, "0") }
+
+let show = fn(d: Date): Void {
+    print(d.year.toString() + "-" + twoDigits(d.month) + "-" + twoDigits(d.day))
+    print(weekdays.get(d.weekday) + ", " + months.get(d.month - 1) + " " + d.day.toString() + ", " + d.year.toString())
+}
+
+// The date is the one in the time zone UTC.
+show(date(now()))

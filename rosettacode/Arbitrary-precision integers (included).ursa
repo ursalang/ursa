@@ -1,0 +1,4 @@
+// A Num can be of any size, and ** groups from the right.
+let digits = (5 ** 4 ** 3 ** 2).toString()
+print(digits.slice(0, 20) + "..." + digits.slice(-20))
+print(digits.len().toString() + " digits")

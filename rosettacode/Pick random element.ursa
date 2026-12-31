@@ -1,0 +1,2 @@
+let list = ["apple", "banana", "cherry", "date"]
+print(list.get(randomInt(list.len())))

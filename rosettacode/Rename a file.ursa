@@ -1,0 +1,5 @@
+for directory in [".", "/"].iter() {
+    let dir = fs(directory)
+    dir.rename("input.txt", "output.txt")
+    dir.rename("docs", "mydocs")
+}

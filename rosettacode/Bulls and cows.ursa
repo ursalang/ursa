@@ -1,0 +1,40 @@
+let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+let number = digits.shuffle().slice(0, 4)
+
+// A guess must have four different digits from 1 to 9.
+let isValid = fn(guess: List<Str>): Bool {
+    if guess.len() != 4 { return false }
+    let seen: Map<Str, Bool> = {}
+    for digit in guess.iter() {
+        if seen.has(digit) or not digits.join("").contains(digit) { return false }
+        seen.set(digit, true)
+    }
+    true
+}
+
+print("Guess my number: it has four different digits from 1 to 9.")
+loop {
+    write("Your guess: ")
+    match readLine() {
+        Some { value } => {
+            let guess = value.split("")
+            if isValid(guess) {
+                var bulls = 0
+                var cows = 0
+                for i in range(4) {
+                    if guess.get(i) == number.get(i) {
+                        bulls := bulls + 1
+                    } else if number.join("").contains(guess.get(i)) {
+                        cows := cows + 1
+                    }
+                }
+                if bulls == 4 { break }
+                print("Bulls: " + bulls.toString() + ", cows: " + cows.toString())
+            } else {
+                print("That is not four different digits from 1 to 9.")
+            }
+        }
+        None => exit(1)
+    }
+}
+print("You win!")

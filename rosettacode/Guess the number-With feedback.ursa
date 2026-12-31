@@ -1,0 +1,25 @@
+let lowest = 1
+let highest = 100
+let target = lowest + randomInt(highest - lowest + 1)
+
+print("I have chosen a number from " + lowest.toString() + " to " + highest.toString() + ".")
+loop {
+    write("Guess it: ")
+    match readLine() {
+        Some { value } => match value.toNum() {
+            Some { value } => {
+                if value == target { break }
+                if not value.isWhole() or value < lowest or value > highest {
+                    print("That is not a whole number in the range.")
+                } else if value < target {
+                    print("That is less than my number.")
+                } else {
+                    print("That is higher than my number.")
+                }
+            }
+            None => print("That is not a number.")
+        }
+        None => exit(1)
+    }
+}
+print("That is equal to my number. Well guessed!")

@@ -1,0 +1,1 @@
+print(now().toString() + " milliseconds since the start of 1970 (UTC)")

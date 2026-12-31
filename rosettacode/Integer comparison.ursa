@@ -1,0 +1,20 @@
+// Ask for a whole number until one is given.
+let ask = fn(prompt: Str): Num {
+    loop {
+        write(prompt)
+        match readLine() {
+            Some { value } => {
+                let n = value.toNum().unwrapOr(0.5)
+                if n.isWhole() { return n }
+                print("That is not a whole number.")
+            }
+            None => exit(1)
+        }
+    }
+}
+
+let a = ask("First number: ")
+let b = ask("Second number: ")
+if a < b { print(a.toString() + " is less than " + b.toString()) }
+if a == b { print(a.toString() + " is equal to " + b.toString()) }
+if a > b { print(a.toString() + " is greater than " + b.toString()) }

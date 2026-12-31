@@ -1,0 +1,20 @@
+// These are all of type Float.
+print("e: ", exp(1))
+print("Pi: ", pi)
+print("Square root: ", sqrt(2))
+print("Natural logarithm: ", log(2))
+print("Logarithm to base 10: ", (log(2) / log(10)).toFixed(10))
+print("Exponential: ", exp(2))
+let x: Float = -2.5
+print("Absolute value: ", x.abs())
+print("Floor: ", x.floor())
+print("Ceiling: ", x.ceil())
+let y: Float = 0.5
+print("Power: ", pi ** y)
+
+// These also work on a Num, whose value is exact. The power must then be a whole
+// number.
+print("Absolute value: ", (-5 / 2).abs())
+print("Floor: ", (-5 / 2).floor())
+print("Ceiling: ", (-5 / 2).ceil())
+print("Power: ", (5 / 2) ** 10)

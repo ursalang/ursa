@@ -22,12 +22,13 @@ const [driver, capabilities = '{}'] = process.argv.slice(2)
 const driverPort = 4567
 const dir = fileURLToPath(new URL('.', import.meta.url))
 
-// Leave out programs that use Node's facilities, are for interactive mode,
-// never end (or only by running out of stack), or whose output is random.
+// Leave out programs that use Node's facilities, or are for interactive mode, and
+// Rosetta Code programs whose output is not tested, because they never end (or
+// only by running out of stack), or it varies.
 const nodeOnly = /\bjslib\b|\b(?:fs|tempDir)\(|\bargv\b|\bprocess\b|\b(?:readLine|readAll|lines)\(/
 const programFiles = [path.join(dir, '..'), path.join(dir, '../../rosettacode')].flatMap((d) => (
-  fs.readdirSync(d).filter((file) => /^(?!repl-|Integer sequence|Loops-(?:Break|Infinite)|Count in octal|Find limit of recursion).*\.ursa$/.test(file)).map((file) => path.join(d, file))
-))
+  fs.readdirSync(d).filter((file) => /^(?!repl-).*\.ursa$/.test(file)).map((file) => path.join(d, file))
+)).filter((file) => path.basename(path.dirname(file)) !== 'rosettacode' || fs.existsSync(file.replace(/ursa$/, 'stdout')))
 
 const tests = [
   ...programFiles

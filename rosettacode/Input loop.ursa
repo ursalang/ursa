@@ -1,0 +1,6 @@
+// The loop ends at the end of the input.
+var number = 0
+for line in lines() {
+    number := number + 1
+    print(number.toString() + ": " + line)
+}

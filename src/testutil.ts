@@ -200,9 +200,12 @@ async function doCliTest(
     if (inputBasename !== undefined && replInputBasename !== undefined) {
       args.push('--interactive')
     }
+    // The input of a program, if it needs any.
+    const stdinFile = `${inputBasename}.stdin`
+    const programInput = fs.existsSync(stdinFile) ? stdinFile : undefined
     const {stdout, stderr} = await run(
       [...args, ...extraArgs ?? []],
-      {inputFile: replInputBasename !== undefined ? `${replInputBasename}.${syntax}` : undefined},
+      {inputFile: replInputBasename !== undefined ? `${replInputBasename}.${syntax}` : programInput},
     )
     let processedStdout = stdout
     if (replInputBasename !== undefined) {

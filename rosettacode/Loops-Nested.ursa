@@ -1,0 +1,20 @@
+let array: List<List<Num>> = []
+for i in range(10) {
+    let row: List<Num> = []
+    for j in range(10) { row.push(randomInt(20) + 1) }
+    array.push(row)
+}
+
+// `break' only leaves the innermost loop, but `return' leaves both.
+let search = fn(): Void {
+    for row in array.iter() {
+        for element in row.iter() {
+            write(element.toString().padStart(3))
+            if element == 20 { return }
+        }
+        print("")
+    }
+}
+
+search()
+print("")

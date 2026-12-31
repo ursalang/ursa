@@ -1,0 +1,16 @@
+let earthRadius: Float = 6371
+
+let radians = fn(degrees: Float): Float { degrees * pi / 180 }
+
+let haversine = fn(angle: Float): Float { sin(angle / 2) ** 2 }
+
+// The distance in kilometres between two points, given in degrees.
+let distance = fn(latitude1: Float, longitude1: Float, latitude2: Float, longitude2: Float): Float {
+    let a = radians(latitude1)
+    let b = radians(latitude2)
+    let h = haversine(b - a) + cos(a) * cos(b) * haversine(radians(longitude2 - longitude1))
+    2 * earthRadius * asin(sqrt(h))
+}
+
+// From Nashville (BNA) to Los Angeles (LAX).
+print(distance(36.12, -86.67, 33.94, -118.4).toFixed(4) + " km")

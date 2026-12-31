@@ -1,0 +1,19 @@
+// A normally distributed random number, by the Box-Muller method.
+let randomNormal = fn(mean: Float, deviation: Float): Float {
+    // The logarithm of 0 is infinite, but 1 - random() is never 0.
+    mean + deviation * sqrt(-2 * log(1 - random())) * cos(2 * pi * random())
+}
+
+let numbers: List<Float> = []
+for i in range(1000) { numbers.push(randomNormal(1, 0.5)) }
+
+// Check the result.
+let average = fn(l: List<Float>): Float {
+    var sum: Float = 0
+    for x in l.iter() { sum := sum + x }
+    sum / l.len().toFloat()
+}
+let mean = average(numbers)
+let variance = average(numbers.map(fn(x: Float): Float { (x - mean) ** 2 }))
+print("Mean: " + mean.toFixed(3))
+print("Standard deviation: " + sqrt(variance).toFixed(3))

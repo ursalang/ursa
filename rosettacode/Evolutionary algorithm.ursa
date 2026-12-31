@@ -1,0 +1,37 @@
+let target = "METHINKS IT IS LIKE A WEASEL"
+let characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ ".split("")
+let copies = 100
+let mutationRate: Float = 0.05
+
+let randomCharacter = fn(): Str { characters.get(randomInt(characters.len())) }
+
+// The number of characters that are the same as in the target.
+let fitness = fn(s: Str): Num {
+    var same = 0
+    for i in range(target.len()) {
+        if s.get(i) == target.get(i) { same := same + 1 }
+    }
+    same
+}
+
+// Any character may change, even one that is already right.
+let mutate = fn(s: Str, rate: Float): Str {
+    s.split("").map(fn(c: Str): Str { if random() < rate { randomCharacter() } else { c } }).join("")
+}
+
+var parent = target.split("").map(fn(c: Str): Str { randomCharacter() }).join("")
+var generation = 0
+loop {
+    if generation % 10 == 0 or parent == target {
+        print(generation.toString().padStart(4) + ": " + parent)
+    }
+    if parent == target { break }
+    // The parent is one of the candidates, so the fitness never gets less.
+    var best = parent
+    for i in range(copies) {
+        let child = mutate(parent, mutationRate)
+        if fitness(child) > fitness(best) { best := child }
+    }
+    parent := best
+    generation := generation + 1
+}

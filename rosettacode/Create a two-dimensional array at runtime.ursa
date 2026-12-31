@@ -1,0 +1,25 @@
+// Ask for a whole number greater than 0 until one is given.
+let ask = fn(prompt: Str): Num {
+    loop {
+        write(prompt)
+        match readLine() {
+            Some { value } => {
+                let n = value.toNum().unwrapOr(0)
+                if n.isWhole() and n > 0 { return n }
+                print("That is not a whole number greater than 0.")
+            }
+            None => exit(1)
+        }
+    }
+}
+
+let rows = ask("Number of rows: ")
+let columns = ask("Number of columns: ")
+
+// Each row must be a different list.
+let array: List<List<Num>> = []
+for i in range(rows) { array.push(repeat(columns, 0)) }
+
+array.get(rows - 1).set(columns - 1, 42)
+print("The last element is " + array.get(rows - 1).get(columns - 1).toString())
+// The array is destroyed automatically when it is no longer used.

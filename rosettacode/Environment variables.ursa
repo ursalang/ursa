@@ -1,0 +1,7 @@
+match env("HOME") {
+    Some { value } => print("HOME is " + value)
+    None => print("HOME is not set")
+}
+
+// Give a value to use if the variable is not set.
+print(env("NO_SUCH_VARIABLE").unwrapOr("(not set)"))

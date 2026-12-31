@@ -1,0 +1,16 @@
+// The functions use radians.
+let radians = fn(degrees: Float): Float { degrees * pi / 180 }
+let degrees = fn(radians: Float): Float { radians * 180 / pi }
+
+let show = fn(name: Str, x: Float, y: Float): Void {
+    print(name.padEnd(8) + x.toFixed(10).padStart(14) + y.toFixed(10).padStart(16))
+}
+
+print("        " + "Radians".padStart(14) + "Degrees".padStart(16))
+let angle = pi / 6
+show("sin", sin(angle), sin(radians(30)))
+show("cos", cos(angle), cos(radians(30)))
+show("tan", tan(angle), tan(radians(30)))
+show("asin", asin(0.5), degrees(asin(0.5)))
+show("acos", acos(0.5), degrees(acos(0.5)))
+show("atan", atan(0.5), degrees(atan(0.5)))

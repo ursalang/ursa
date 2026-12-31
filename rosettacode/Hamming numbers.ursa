@@ -1,0 +1,32 @@
+// Each Hamming number after 1 is 2, 3 or 5 times an earlier one. Generate them in
+// order.
+let hamming = gen(): Num {
+    let numbers = [1]
+    // For each factor, the index of the first number whose multiple is still to
+    // come.
+    var i2 = 0
+    var i3 = 0
+    var i5 = 0
+    loop {
+        yield numbers.get(numbers.len() - 1)
+        let n2 = numbers.get(i2) * 2
+        let n3 = numbers.get(i3) * 3
+        let n5 = numbers.get(i5) * 5
+        let next = n2.min(n3).min(n5)
+        if n2 == next { i2 := i2 + 1 }
+        if n3 == next { i3 := i3 + 1 }
+        if n5 == next { i5 := i5 + 1 }
+        numbers.push(next)
+    }
+}
+
+var count = 0
+for n in hamming() {
+    count := count + 1
+    if count <= 20 { write(n.toString() + (if count < 20 { " " } else { "\n" })) }
+    if count == 1691 { print(n) }
+    if count == 1000000 {
+        print(n)
+        break
+    }
+}

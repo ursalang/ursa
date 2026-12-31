@@ -1,0 +1,12 @@
+let number = randomInt(10) + 1
+print("I have chosen a number between 1 and 10.")
+loop {
+    write("Guess it: ")
+    match readLine() {
+        Some { value } => {
+            if value.toNum().unwrapOr(0) == number { break }
+        }
+        None => exit(1)
+    }
+}
+print("Well guessed!")

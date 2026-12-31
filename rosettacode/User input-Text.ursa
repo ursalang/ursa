@@ -1,0 +1,17 @@
+// Ask for a line of text.
+let ask = fn(prompt: Str): Str {
+    write(prompt)
+    match readLine() {
+        Some { value } => value
+        // This is the end of the input.
+        None => exit(1)
+    }
+}
+
+let text = ask("Enter a string: ")
+var number = ask("Enter the number 75000: ").toNum()
+loop {
+    if number.unwrapOr(0) == 75000 { break }
+    number := ask("That is not 75000. Try again: ").toNum()
+}
+print("You entered the string \"" + text + "\" and the number " + number.unwrapOr(0).toString())

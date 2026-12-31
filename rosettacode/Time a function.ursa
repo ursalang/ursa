@@ -1,0 +1,16 @@
+// Call a function, and return the time that it takes in milliseconds. This is the
+// time that passes, not only the time that this program uses.
+let time = fn(f: fn(): Void): Float {
+    let start = clock()
+    f()
+    clock() - start
+}
+
+let count = fn(n: Num): Void {
+    for i in range(n) {}
+}
+
+for n in [10000, 100000, 1000000].iter() {
+    let taken = time(fn(): Void { count(n) })
+    print("Counting to " + n.toString() + " took " + taken.toFixed(3) + " ms")
+}

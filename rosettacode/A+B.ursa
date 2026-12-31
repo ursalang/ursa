@@ -1,0 +1,4 @@
+// There may be several spaces between the numbers.
+let words = readLine().unwrapOr("").split(" ").filter(fn(s: Str): Bool { s != "" })
+let numbers = words.map(fn(s: Str): Num { s.toNum().unwrapOr(0) })
+print(numbers.get(0) + numbers.get(1))

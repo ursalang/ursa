@@ -1,0 +1,10 @@
+let problem = true
+if problem {
+    // This stops the whole program at once, including all its tasks. The number
+    // is the exit status: 0 means success.
+    //
+    // Files are never left open, and directories made with tempDir() are deleted.
+    // Otherwise, the operating system does all the cleaning up.
+    exit(1)
+}
+print("This is never printed")
