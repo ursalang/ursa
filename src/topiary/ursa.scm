@@ -210,6 +210,54 @@
   (#multi_line_scope_only! "map")
 )
 
+; If a line starts with the dot of a method call or property, indent it, and any
+; comments before it.
+(property_exp
+  line_start: "." @prepend_hardline @prepend_indent_start
+  .
+  (property_identifier) @append_indent_end
+)
+
+(property_exp
+  [(line_comment) (block_comment)] @prepend_indent_start @append_indent_end
+)
+
+; Indent the arguments of such a method call too, if they have several lines.
+(call
+  function: (property_exp
+    line_start: "."
+    .
+    (property_identifier)
+    .
+  )
+  .
+  "(" @prepend_indent_start
+  ")" @append_indent_end
+  .
+)
+
+; If a line starts with an operator, indent it, its right-hand side, and any comments
+; before it.
+(binary_exp
+  line_start: _ @prepend_hardline @prepend_indent_start @append_space
+  (_) @append_indent_end
+  .
+)
+
+(is_exp
+  line_start: _ @prepend_hardline @prepend_indent_start
+  (_) @append_indent_end
+  .
+)
+
+(_
+  [(line_comment) (block_comment)] @prepend_indent_start @append_indent_end
+  .
+  [(line_comment) (block_comment)]*
+  .
+  line_start: ["is" "or" "and" "&" "^" "|" "<<" ">>" ">>>" "==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "/" "%" "**"]
+)
+
 ; This patterns is duplicated for all nodes that can contain curly braces.
 ; Hoping to be able to generalise them like this:
 ; (_

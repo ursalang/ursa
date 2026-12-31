@@ -564,10 +564,20 @@ test('Layout of formatted code', (t) => {
     // A method call may follow on the same line as the closing bracket.
     'for x in [\n    1,\n    2,\n].iter().map(f) { print(x) }',
     'f(\n    1\n).g().h(fn() {\n    2\n}).x',
+    // Lines that start with a dot are indented, with any comments before them.
+    'let a = b\n    .c(fn() {\n        1\n    })\n    // d\n    .e.f\n    /* g */\n    .h(\n        1,\n        2\n    )\ni()',
+    '[\n    1\n].map(f)\n    .g()',
+    // So are lines that start with an operator.
+    'let a = b\n    and c\n    // d\n    or not e(\n        1\n    )\nf()',
+    'a\n    * b\n    + (c)\n    - d /* e */\n    is Num',
+    'a\n    + b\n        * c',
+    'if a\n    == b {\n    c\n        .d()\n}',
   ]) {
     t.is(layout(source), source)
     t.is(layout(source.replaceAll(/^ +/gm, '')), source)
   }
+  // The value of `return', `break' and `yield' may be on the next line.
+  t.is(layout('return\n1'), 'return 1')
 })
 
 test('interact command', async (t) => {
