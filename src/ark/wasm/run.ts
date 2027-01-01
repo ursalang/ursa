@@ -16,6 +16,7 @@ import {
 import {
   random, randomInt, randomOrder, randomSeed,
 } from '../random.js'
+import * as maths from '../maths.js'
 import {checkInt, intNames, shortFloat32} from '../sized.js'
 import * as strings from '../strings.js'
 import {decodeUtf8} from '../util.js'
@@ -100,7 +101,7 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
   },
   float: {
     mod: (x: number, y: number) => x % y,
-    exp: (x: number, y: number) => x ** y,
+    exp: maths.power,
     toString: String,
     toFixed: (x: number, digits: NumArg) => x.toFixed(checkDigits(digits)),
     ...toInts,
@@ -108,7 +109,7 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
   float32: {
     toString: (x: number) => String(shortFloat32(x)),
   },
-  math: Math as unknown as Record<string, unknown>,
+  math: {...maths},
   str: {
     ...strings,
     contains: (s: string, part: string) => strings.find(s, part) !== -1,

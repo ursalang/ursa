@@ -11,6 +11,7 @@ import {
 } from './type.js'
 import {ArkError, ArkNativeError} from './error.js'
 import {type Exact, exactToNumber, Fraction} from './exact.js'
+import * as maths from './maths.js'
 import {random, randomInt, randomSeed} from './random.js'
 import {type IntName, intNames, shortFloat32} from './sized.js'
 import {readAll, readLine} from './stdin.js'
@@ -1106,22 +1107,22 @@ export const globals = new Map<string, ArkVal>([
   ['pi', ArkFloat(Math.PI)],
   ['infinity', ArkFloat(Infinity)],
   mathFn('sqrt', Math.sqrt),
-  mathFn('exp', Math.exp),
-  mathFn('log', Math.log),
-  mathFn('sin', Math.sin),
-  mathFn('cos', Math.cos),
-  mathFn('tan', Math.tan),
-  mathFn('asin', Math.asin),
-  mathFn('acos', Math.acos),
-  mathFn('atan', Math.atan),
+  mathFn('exp', maths.exp),
+  mathFn('log', maths.log),
+  mathFn('sin', maths.sin),
+  mathFn('cos', maths.cos),
+  mathFn('tan', maths.tan),
+  mathFn('asin', maths.asin),
+  mathFn('acos', maths.acos),
+  mathFn('atan', maths.atan),
   ['atan2', new NativeFn(
     [new ArkTypedId('y', ArkFloatTraitType), new ArkTypedId('x', ArkFloatTraitType)],
     ArkFloatTraitType,
-    (y: ArkFloatVal, x: ArkFloatVal) => ArkFloat(Math.atan2(y.val, x.val)),
+    (y: ArkFloatVal, x: ArkFloatVal) => ArkFloat(maths.atan2(y.val, x.val)),
   )],
-  mathFn('sinh', Math.sinh),
-  mathFn('cosh', Math.cosh),
-  mathFn('tanh', Math.tanh),
+  mathFn('sinh', maths.sinh),
+  mathFn('cosh', maths.cosh),
+  mathFn('tanh', maths.tanh),
 
   // Various JavaScript facilities.
   ...['JSON', 'RegExp', 'process', 'document', 'setTimeout'].map((name): [string, ArkVal] => [name, jsGlobal(name)]),

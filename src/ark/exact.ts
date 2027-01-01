@@ -64,7 +64,8 @@ function roundDiv(x: bigint, y: bigint): bigint {
   return x < 0n ? -q : q
 }
 
-function bitLength(n: bigint): number {
+// The number of bits in a whole number that is not negative.
+export function bitLength(n: bigint): number {
   const hex = n.toString(16)
   return (hex.length * 4) - Math.clz32(Number.parseInt(hex[0], 16)) + 28
 }

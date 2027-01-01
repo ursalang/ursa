@@ -45,6 +45,7 @@ import {
   ['Enums and match', 'test/enums'],
   ['Complex numbers', 'test/complex'],
   ['Byte strings', 'test/bytes'],
+  ['Mathematical functions', 'test/maths'],
   ['Type annotations', 'test/type-annotations'],
   ['Type aliases', 'test/type-aliases'],
   ['Variant tests with is, and else in match', 'test/is'],
