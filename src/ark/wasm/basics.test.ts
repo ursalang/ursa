@@ -384,6 +384,79 @@ testGroup('Tail calls', [
    (P {n = 100000}).down()`, 7],
 ])
 
+// The result of a function value is boxed, so try results that are boxed in different ways.
+testGroup('Tail calls through function values', [
+  ...([
+    ['Num', '7', 7],
+    ['Float', '1.5', 1.5],
+    ['Bool', 'n == 0', true],
+    ['Str', '"a"', 'a'],
+    ['Int32', '7.toInt32()', 7],
+    ['List<Num>', '[7]', [7]],
+    ['Void', 'void', undefined],
+  ] as const).map(([type, result, expected]): [string, unknown] => [
+    `let apply = fn(g: fn(n: Num): ${type}, n: Num): ${type} { g(n) }
+     let f = fn(n: Num): ${type} { if n == 0 { return ${result} }; apply(f, n - 1) }; f(300000)`,
+    expected,
+  ]),
+  // The function called is a closure, or the function that makes the call is called in a loop of known functions.
+  [`let count = fn(n: Num, k: fn(x: Float): Float): Float { if n == 0 { k(0.5) } else { count(n - 1, fn(x: Float): Float { k(x + 1) }) } }
+   count(100000, fn(x: Float): Float { x })`, 100000.5],
+  [`let apply = fn<T>(g: fn(n: Num): T, n: Num): T { g(n) }; let odd = fn(n: Num): Bool { if n == 0 { false } else { even(n - 1) } }
+   and let even = fn(n: Num): Bool { if n == 0 { true } else { apply(odd, n - 1) } }; if even(300001) { 1 } else { 2 }`, 2],
+  // A variable function, and one in a list.
+  ['var f = fn(n: Num): Bool { n == 0 }; f := fn(n: Num): Bool { if n == 0 { true } else { f(n - 1) } }; f(300000)', true],
+  ['let fs = [fn(n: Num): Float { 0.5 }]; fs.push(fn(n: Num): Float { if n == 0 { 1.5 } else { fs.get(1)(n - 1) } }); fs.get(1)(300000)', 1.5],
+  // Methods that are found when the program runs.
+  [`trait Down { down: fn(self, n: Num): Float }; struct P { x: Float }; struct Q { x: Float }
+   let down = fn(d: Down, n: Num): Float { d.down(n) }
+   impl Down for P { down: fn(self, n: Num): Float { if n == 0 { self.x } else { down(self, n - 1) } } }
+   impl Down for Q { down: fn(self, n: Num): Float { self.x } }
+   down(P {x = 1.5}, 300000)`, 1.5],
+  // Functions that can be suspended.
+  [`let apply = fn(g: fn(n: Num, p: Prompt<Float>): Float, n: Num, p: Prompt<Float>): Float { g(n, p) }
+   let f = fn(n: Num, p: Prompt<Float>): Float {
+     if n == 0 { return p.shift(fn(k: fn(x: Float): Float): Float { k(1.5) + k(2.5) }) }; apply(f, n - 1, p)
+   }
+   reset(fn(p: Prompt<Float>): Float { f(300000, p) * 2.0 })`, 8],
+  // A call in the arguments may suspend the function.
+  [`let f = fn(g: fn(n: Num): Float, p: Prompt<Float>, n: Num): Float {
+     if n == 0 { 0.5 } else { g(n - p.shift(fn(k: fn(x: Num): Float): Float { k(1) })) }
+   }
+   reset(fn(p: Prompt<Float>): Float { let h = fn(n: Num): Float { f(h, p, n) }; h(30000) })`, 0.5],
+])
+
+testGroup('Tail calls through function values of unknown type', [
+  ['let apply = fn(g: Any, n: Any): Any { g(n) }; let f = fn(n: Any): Any { if n == 0 { 7 } else { apply(f, n - 1) } }; f(300000)', 7],
+  ['let fs: List<Any> = []; fs.push(fn(n: Num): Any { if n == 0 { true } else { fs.get(0)(n - 1) } }); fs.get(0)(300000)', true],
+], true)
+
+test('Tracebacks with tail calls through function values', async (t) => {
+  // Only the functions that may be called again are missing.
+  const {message} = await t.throwsAsync(runWasm(compileToWasm(`\
+let call = fn(g: fn(n: Num): Str): Str {
+    g(1)
+}
+let fail = fn(n: Num): Str {
+    ["a"].get(n)
+}
+let f = fn(h: fn(n: Num, m: Num): Str, n: Num): Str {
+    if n == 0 { call(fail) } else { h(n, 1) }
+}
+let g = fn(n: Num, m: Num): Str {
+    f(g, n - m)
+}
+g(3, 1)`)))
+  t.is(message.slice(message.indexOf('Traceback')), `\
+Traceback (most recent call last)
+  line 2
+        g(1), in call
+  line 8
+        if n == 0 { call(fail) } else { h(n, 1) }, in f
+  line 13
+    g(3, 1), at top level`)
+})
+
 test('Errors in tasks', async (t) => {
   for (const [source, message] of [
     ['let f = fn(x: Any): Any { await x }\nf(3)', /^Line 1, col 27:[\s\S]*Only an Operation can be awaited[\s\S]*line 2\n {4}f\(3\), at top level$/],

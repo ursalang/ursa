@@ -110,6 +110,7 @@ const op = {
   call: [0x10],
   returnCall: [0x12],
   callRef: [0x14],
+  returnCallRef: [0x15],
   drop: [0x1A],
   select: [0x1B],
   localGet: [0x20],

@@ -102,8 +102,10 @@ type FnState = {
   // The variables in scope that would be shared by copies of the function's state,
   // as closures may have captured them.
   shared: Variable[]
-  // A call after which the function has nothing to do but return its value.
-  tailCall: ArkExp | undefined
+  // A call after which the function has nothing to do but return its value, and
+  // whether the function should return before making it. If not, the call may still
+  // resume a continuation: see `Continuations.resumeLater'.
+  tailCall: {exp: ArkExp, returnsFirst: boolean} | undefined
 }
 
 type Block = {
@@ -218,12 +220,19 @@ class Generator {
 
   private readonly closureGlobals = new Map<FnInfo, Global>()
 
+  // The calls before which the function they are in returns: see `tailExp'.
+  private readonly tailCalls = new Set<ArkExp>()
+
+  // The functions that return values of type Any, whatever their return type.
+  private readonly boxedResults = new Set<FnInfo>()
+
   private state!: FnState
 
   constructor(private readonly program: ArkExp, private readonly session?: CompilerSession) {
     this.info = new ProgramInfo(program, session !== undefined, session?.declarations.copy())
     this.runtime = new Runtime(session?.shared ?? new SharedState(false), this.info.usesContinuations)
     this.module = this.runtime.module
+    this.findTailCalls()
   }
 
   compile(): WasmProgram {
@@ -676,8 +685,8 @@ class Generator {
       return new Temporary(typeOf(operand), local, operand.sourceLoc)
     })
     const newExp = replace(newOperands)
-    if (this.state.tailCall === exp) {
-      this.state.tailCall = newExp
+    if (this.state.tailCall?.exp === exp) {
+      this.state.tailCall.exp = newExp
     }
     return [...code, ...this.exp(newExp)]
   }
@@ -699,11 +708,52 @@ class Generator {
     return local
   }
 
-  // Code for an expression whose value the function returns. If the value is that
-  // of a call that may lead to the function being called again, the function
-  // returns before making the call, so that recursion does not need any more
-  // stack. Other calls are not made that way, as then the function would be
-  // missing from tracebacks.
+  // Find the calls before which a function can return, so that recursion does not need
+  // any more stack. They are those whose value the function returns, and that may lead
+  // to the function being called again. Other calls are not made that way, as then the
+  // function would be missing from tracebacks.
+  //
+  // The value must not need to be converted after the call. As functions in
+  // closures return boxed values, so must a function that returns the value of a call to one.
+  // So then must the functions that it may call, and those that return its value.
+  private findTailCalls() {
+    const knownCalls: {caller: FnInfo, callee: FnInfo, exp: ArkExp}[] = []
+    for (const caller of this.info.allFns) {
+      const rep = this.runtime.repOf(caller.returnType)
+      for (const exp of caller.tailCalls) {
+        const callees = this.info.possibleCallees(exp).filter((callee) => this.info.mayCall(callee, caller))
+        // If the value is not known to be of the right type, it must be checked.
+        if (callees.length > 0 && (rep === 'Any' || rep === this.repOf(exp))) {
+          if (this.info.calleeOfCall(exp) === undefined) {
+            this.tailCalls.add(exp)
+            for (const fn of [caller, ...callees]) {
+              if (!(fn.exp instanceof ArkGenerator)) {
+                this.boxedResults.add(fn)
+              }
+            }
+          } else {
+            knownCalls.push({caller, callee: callees[0], exp})
+          }
+        }
+      }
+    }
+    let count: number
+    do {
+      count = this.boxedResults.size
+      for (const {caller, callee} of knownCalls) {
+        if (!(callee.exp instanceof ArkGenerator) && (this.boxedResults.has(caller) || this.boxedResults.has(callee))) {
+          this.boxedResults.add(caller).add(callee)
+        }
+      }
+    } while (this.boxedResults.size > count)
+    for (const {caller, callee, exp} of knownCalls) {
+      if (this.returnRep(caller) === this.returnRep(callee)) {
+        this.tailCalls.add(exp)
+      }
+    }
+  }
+
+  // Code for an expression whose value the function returns.
   private tailExp(exp_: ArkExp): Code {
     const exp = desugar(exp_)
     const {info, machine} = this.state
@@ -720,21 +770,14 @@ class Generator {
         return this.ifElse(exp.cond, rep, () => this.tailExp(exp.thenExp), () => this.tailExp(elseExp))
       }
       if (exp instanceof ArkCall || exp instanceof ArkInvoke) {
-        const callee = this.info.calleeOfCall(exp)
-        const isTailCall = callee === undefined
-          // It may resume a continuation: see `Continuations.resumeLater'.
-          ? exp instanceof ArkCall && exp.args.length === 1 && this.callSuspends(exp)
-          : this.returnRep(callee) === rep && this.info.mayCall(callee, info)
-        if (isTailCall) {
-          this.state.tailCall = exp
-        }
+        this.state.tailCall = {exp, returnsFirst: this.tailCalls.has(exp)}
       }
     }
     return this.expAs(exp, rep)
   }
 
   private returnRep(fn: FnInfo): Rep {
-    return this.runtime.repOf(fn.returnType)
+    return this.boxedResults.has(fn) ? 'Any' : this.runtime.repOf(fn.returnType)
   }
 
   // The functions in a function's closure: see `Runtime.closureType'.
@@ -765,9 +808,12 @@ class Generator {
         asm`local.get ${i + 1} ${this.runtime.convert('Any', this.repOfVariable(p))}`
       ))
       const rep = this.returnRep(fn)
-      func.code = asm`
-        ${fn.isStatic ? [] : asm`local.get 0`} ${params} ${extraArgs} call ${callee}
-        ${rep === 'Never' ? asm`ref.null any` : this.runtime.convert(rep, 'Any')}`
+      const args = asm`${fn.isStatic ? [] : asm`local.get 0`} ${params} ${extraArgs}`
+      func.code = rep === 'Any'
+        ? asm`${args} return_call ${callee}`
+        : asm`
+          ${args} call ${callee}
+          ${rep === 'Never' ? asm`ref.null any` : this.runtime.convert(rep, 'Any')}`
     }
     return func
   }
@@ -819,7 +865,7 @@ class Generator {
       ...(isFn ? type.params ?? [] : []).slice(args.length).map(() => this.runtime.convert('Void', 'Any')),
     ]
     const resumeLater: Code = []
-    if (this.state.tailCall === exp) {
+    if (this.state.tailCall?.exp === exp && args.length === 1 && this.callSuspends(exp)) {
       const arg = this.newLocal(anyref)
       const returnValue = this.runtime.results(this.returnRep(this.state.info)).flatMap(defaultValue)
       resumeLater.push(...asm`
@@ -831,7 +877,7 @@ class Generator {
     return asm`
       ${isFn ? this.expAs(fn, 'Fn') : asm`${this.expAs(fn, 'Any')} ${locate(asm`call ${this.runtime.toCallable()}`, loc)}`}
       local.set ${closure}
-      ${resumeLater} ${this.callClosure(closure, boxedArgs, loc, this.callSuspends(exp))}
+      ${resumeLater} ${this.callClosure(closure, boxedArgs, loc, exp)}
       ${this.runtime.convert('Any', rep, loc)}`
   }
 
@@ -847,24 +893,31 @@ class Generator {
     if (exp !== undefined && this.callSuspends(exp)) {
       const func = this.suspendableFunc(fn)
       const returnRep = this.returnRep(fn)
-      return this.state.tailCall === exp
+      return this.returnsFirst(exp)
         ? asm`${this.notResumed(fn)} ${locate(asm`return_call ${func}`, loc)}`
         : asm`
         ${this.notResumed(fn)} ${locate(asm`call ${func}`, loc)}
         ${this.afterCall(returnRep, loc)} ${this.runtime.convert(returnRep, rep, loc)}`
     }
     const func = this.fnFunc(fn)
-    return exp !== undefined && this.state.tailCall === exp
+    return exp !== undefined && this.returnsFirst(exp)
       ? locate(asm`return_call ${func}`, loc)
       : asm`
       ${locate(asm`call ${func}`, loc)}
       ${this.runtime.convert(this.returnRep(fn), rep, loc)}`
   }
 
+  // Whether the function being compiled returns before making a call.
+  private returnsFirst(exp: ArkCall | ArkInvoke): boolean {
+    const {tailCall} = this.state
+    return tailCall?.exp === exp && tailCall.returnsFirst
+  }
+
   // Call a closure in a local variable, given the code for each of its
   // arguments, which are boxed, as is the result.
-  private callClosure(closure: number, args: Code[], loc: Interval | undefined, isSuspendable: boolean): Code {
+  private callClosure(closure: number, args: Code[], loc: Interval | undefined, exp: ArkCall | ArkInvoke): Code {
     const {runtime} = this
+    const isSuspendable = this.callSuspends(exp)
     const codeOf = asm`local.get ${closure} struct.get ${runtime.closureType} ${isSuspendable ? 1 : 0}`
     const type = runtime.codeType(args.length)
     const locals = args.map(() => this.newLocal(anyref))
@@ -875,7 +928,8 @@ class Generator {
       ${args.flatMap((arg, i) => asm`${arg} local.set ${locals[i]}`)}
       ${codeOf} ref.test ${type}
       if anyref
-        local.get ${closure} ${argsCode} ${codeOf} ref.cast ${type} ${loc === undefined ? [] : [loc]} call_ref ${type}
+        local.get ${closure} ${argsCode} ${codeOf} ref.cast ${type} ${loc === undefined ? [] : [loc]}
+        ${this.returnsFirst(exp) ? asm`return_call_ref ${type}` : asm`call_ref ${type}`}
       else
         local.get ${closure}
         ${argsCode} array.new_fixed ${runtime.itemsType} ${args.length} i32.const ${args.length} struct.new ${runtime.listType}
@@ -965,7 +1019,7 @@ class Generator {
       ${this.withLiteral(obj, args[0], self, argLocals[0])}
       ${args.slice(1).flatMap((arg, i) => asm`${this.expAs(arg, 'Any')} local.set ${argLocals[i + 1]}`)}
       local.get ${self} ${locate(asm`call ${runtime.findMethod(prop)}`, sourceLoc)} local.set ${closure}
-      ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), sourceLoc, this.callSuspends(exp))}
+      ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), sourceLoc, exp)}
       ${runtime.convert('Any', resultRep, sourceLoc)}`
   }
 

@@ -4,7 +4,7 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkEnumDecl, type ArkExp, ArkFn, ArkGlobal, ArkIf, ArkImpl, ArkInvoke, ArkIsVariant,
+  ArkAnd, ArkAwait, ArkBreak, ArkCall, ArkEnumDecl, type ArkExp, ArkFn, ArkGenerator, ArkGlobal, ArkIf, ArkImpl, ArkInvoke, ArkIsVariant,
   ArkLaunch, ArkLet, ArkListLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr, ArkProperty, ArkReturn, ArkSequence,
   ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, type ArkBoundVar, desugar,
 } from '../code.js'
@@ -13,7 +13,7 @@ import {preludeFns} from '../reader.js'
 import {topLevelName} from './constants.js'
 import {type Rep} from './runtime.js'
 import {
-  ArkAnyType, ArkEnumType, ArkInstantiatedType, ArkStructType, type ArkType, prune,
+  ArkAnyType, ArkEnumType, ArkFnType, ArkInstantiatedType, ArkStructType, type ArkType, prune,
 } from '../type.js'
 
 const builtinDescriptorTypes = new Map([...builtinDescriptors].map(([ty, {name}]) => [`$${name}`, ty]))
@@ -30,6 +30,14 @@ export function baseType(ty_: ArkType): ArkType {
   return base instanceof ArkStructType ? base.enumType ?? base : base
 }
 
+// Whether a value of one type may be of another, as far as can be told without looking
+// at type arguments. It may if either is Any, a type parameter or a trait.
+function mayMatch(ty1_: ArkType, ty2_: ArkType): boolean {
+  const [ty1, ty2] = [baseType(ty1_), baseType(ty2_)]
+  const isKnown = (ty: ArkType) => ty instanceof ArkFnType || ty instanceof ArkStructType || builtinDescriptors.has(ty)
+  return ty1 === ty2 || !isKnown(ty1) || !isKnown(ty2) || (ty1 instanceof ArkFnType && ty2 instanceof ArkFnType)
+}
+
 // A function, or the top level of a program.
 export class FnInfo {
   // The variables of other functions that the function uses. (Its own
@@ -41,6 +49,9 @@ export class FnInfo {
 
   // The calls in the function.
   calls: (ArkCall | ArkInvoke)[] = []
+
+  // Those after which the function has nothing to do but return the value.
+  tailCalls: (ArkCall | ArkInvoke)[] = []
 
   // Whether the function, or one that it calls, may call `shift' to go to a `reset'
   // outside it. If so, the function has a suspendable version: see `Continuations'.
@@ -81,6 +92,18 @@ export class FnInfo {
 
   get returnType(): ArkType {
     return this.exp instanceof ArkFn ? this.exp.returnType : desugar(this.exp!.exp).type
+  }
+
+  // Whether the function may be a value of the given type: see `mayMatch'.
+  mayHaveType(type: ArkType): boolean {
+    if (!(type instanceof ArkFnType)) {
+      return true
+    }
+    const {params, returnType} = type
+    const {params: ownParams, hiddenParams} = this.exp as ArkFn
+    return mayMatch(returnType, this.returnType)
+      && (params === undefined || hiddenParams.length > 0
+        || (params.length === ownParams.length && params.every((p, i) => mayMatch(p.type, ownParams[i].type))))
   }
 }
 
@@ -204,6 +227,18 @@ export class ProgramInfo {
   // methods.
   private readonly traitMembers = new Map<Variable, Map<string, ArkExp>>()
 
+  // The expressions that may give a function, and those of them that are just called.
+  private readonly fnExps: ArkExp[] = []
+
+  private readonly calledExps = new Set<ArkExp>()
+
+  // The functions that are used as values, and so may be called by calls whose callee
+  // is not known.
+  private readonly fnValues = new Set<FnInfo>()
+
+  // The functions that each function may call itself.
+  private readonly callees = new Map<FnInfo, Set<FnInfo>>()
+
   // The functions that may be called as a result of calling each function.
   private readonly reached = new Map<FnInfo, Set<FnInfo>>()
 
@@ -216,6 +251,11 @@ export class ProgramInfo {
     }, false)
     this.findCaptures()
     this.findSuspendable()
+    this.findFnValues()
+  }
+
+  get allFns(): Iterable<FnInfo> {
+    return this.fns.values()
   }
 
   fn(exp: ArkFn | ArkLaunch): FnInfo {
@@ -313,6 +353,47 @@ export class ProgramInfo {
     return definitions.length === 1 ? this.calleeOf(definitions[0]) : undefined
   }
 
+  // The functions of the program that a call may call. When it is not known which
+  // is called, they are found from the types of those that are used as values, or from the
+  // names of methods. Functions from other lines of a session are not included.
+  possibleCallees(exp: ArkCall | ArkInvoke): FnInfo[] {
+    const callee = this.calleeOfCall(exp)
+    if (callee !== undefined) {
+      return [callee]
+    }
+    if (exp instanceof ArkInvoke) {
+      const type = baseType(desugar(exp.obj).type)
+      const definitions = this.methods(type, exp.prop)
+      if (definitions.length > 0) {
+        return definitions.flatMap((definition) => this.calleeOf(definition) ?? [...this.fnValues])
+      }
+      return type instanceof ArkStructType || builtinDescriptors.has(type) ? [] : this.methodsNamed(exp.prop)
+    }
+    const fn = desugar(exp.fn)
+    if (fn instanceof ArkGlobal) {
+      return []
+    }
+    const type = prune(fn.type)
+    const values = [...this.fnValues].filter((value) => value.mayHaveType(type))
+    return fn instanceof ArkProperty ? [...values, ...this.methodsNamed(fn.prop)] : values
+  }
+
+  // The functions that any type has as a method, or associated function, of a given name.
+  private methodsNamed(name: string): FnInfo[] {
+    return [...this.declarations.impls.values(), ...this.traitMembers.values()]
+      .flatMap((methods) => methods.get(name) ?? [])
+      .map((method) => this.calleeOf(method)).filter((fn) => fn !== undefined)
+  }
+
+  private calleesOf(fn: FnInfo): Set<FnInfo> {
+    let callees = this.callees.get(fn)
+    if (callees === undefined) {
+      callees = new Set(fn.calls.flatMap((call) => this.possibleCallees(call)))
+      this.callees.set(fn, callees)
+    }
+    return callees
+  }
+
   // Whether calling one function may lead to a call of another.
   mayCall(caller: FnInfo, callee: FnInfo): boolean {
     let reached = this.reached.get(caller)
@@ -323,7 +404,7 @@ export class ProgramInfo {
         const fn = pending.pop()!
         if (!reached.has(fn)) {
           reached.add(fn)
-          pending.push(...fn.calls.map((call) => this.calleeOfCall(call)).filter((next) => next !== undefined))
+          pending.push(...this.calleesOf(fn))
         }
       }
       this.reached.set(caller, reached)
@@ -346,6 +427,9 @@ export class ProgramInfo {
 
   private visit(exp_: ArkExp, frame: Frame, inLoop: boolean) {
     const exp = desugar(exp_)
+    if (exp instanceof ArkNamedLoc || exp instanceof ArkGlobal || exp instanceof ArkFn || exp instanceof ArkProperty) {
+      this.fnExps.push(exp)
+    }
     const {suspensions} = frame
     const start = suspensions.exps.length
     this.visitParts(exp, frame, inLoop)
@@ -387,6 +471,7 @@ export class ProgramInfo {
       this.visit(exp.body, frame, true)
     } else if (exp instanceof ArkCall) {
       frame.fn.calls.push(exp)
+      this.calledExps.add(desugar(exp.fn))
       visit(exp.fn)
       exp.args.forEach(visit)
     } else if (exp instanceof ArkInvoke) {
@@ -429,6 +514,9 @@ export class ProgramInfo {
       visit(exp.right)
     } else if (exp instanceof ArkBreak || exp instanceof ArkReturn || exp instanceof ArkAwait) {
       visit(exp.exp)
+      if (exp instanceof ArkReturn) {
+        this.addTailCalls(exp.exp, frame.fn)
+      }
     } else if (exp instanceof ArkLaunch) {
       // The task can use all the variables of the function that launches it.
       const fn = new FnInfo(frame.fn.name, exp)
@@ -476,6 +564,25 @@ export class ProgramInfo {
       captures: exp.capturedVars.map((v) => lookUp(v, frame)),
       suspensions: new Suspensions(),
     }, false)
+    this.addTailCalls(exp.body, fn)
+  }
+
+  // Add the calls that may give the value of an expression that a function returns.
+  private addTailCalls(exp_: ArkExp, fn: FnInfo) {
+    if (!(fn.exp instanceof ArkFn) || fn.exp instanceof ArkGenerator) {
+      return
+    }
+    const exp = desugar(exp_)
+    if (exp instanceof ArkSequence) {
+      exp.exps.slice(-1).forEach((e) => this.addTailCalls(e, fn))
+    } else if (exp instanceof ArkLet) {
+      this.addTailCalls(exp.body, fn)
+    } else if (exp instanceof ArkIf && exp.elseExp !== undefined) {
+      this.addTailCalls(exp.thenExp, fn)
+      this.addTailCalls(exp.elseExp, fn)
+    } else if (exp instanceof ArkCall || (exp instanceof ArkInvoke && exp.prop !== 'equals')) {
+      fn.tailCalls.push(exp)
+    }
   }
 
   private visitLet(exp: ArkLet, frame: Frame, inLoop: boolean) {
@@ -485,7 +592,9 @@ export class ProgramInfo {
       const init = desugar(bv.init)
       if (init instanceof ArkFn) {
         const fn = new FnInfo(name, init)
-        if (!isVar) {
+        if (isVar) {
+          this.fnExps.push(init)
+        } else {
           variable.fn = fn
           fn.variable = variable
         }
@@ -544,6 +653,19 @@ export class ProgramInfo {
     for (const v of captured) {
       v.isInCell = v.isAssigned
         || (this.earlierFns.get(v) ?? []).some((fn) => fn.captures.has(v))
+    }
+  }
+
+  // Find which functions are used other than by calls where it is known that they are
+  // called.
+  private findFnValues() {
+    for (const exp of this.fnExps) {
+      const fn = this.calleeOf(exp)
+      if (fn !== undefined && !this.calledExps.has(exp)) {
+        this.fnValues.add(fn)
+      } else if (fn === undefined && exp instanceof ArkProperty) {
+        this.methodsNamed(exp.prop).forEach((method) => this.fnValues.add(method))
+      }
     }
   }
 
