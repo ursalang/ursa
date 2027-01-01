@@ -3,8 +3,8 @@
 Ark is the language that Ursa is compiled to, and Ark JSON is the form in which
 a compiled program is stored and exchanged. This document specifies version 3.
 
-**This version is not frozen.** It may change until Ursa 0.5 is released. From
-then on, the rules in [Versions](#versions) apply.
+**This version is not frozen yet**, so it may still change. Once it is frozen, the
+rules in [Versions](#versions) will apply.
 
 To make Ark JSON from an Ursa program, and to run it:
 
