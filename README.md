@@ -74,6 +74,9 @@ The tests of the REPL need Python 3, to run it in a terminal.
 Programs compiled to WebAssembly are also tested on [Wasmtime](https://wasmtime.dev),
 if it is installed.
 
+Programs can also be compiled to executables, with `--target=native`. This is not
+finished: see [native/README.md](native/README.md).
+
 The format of programs compiled with `--target=ark` is specified in
 [doc/ark-json.md](doc/ark-json.md).
 
@@ -84,7 +87,8 @@ To check that programs do the same in a browser as in Node, give the name of a
 npm run test-browser safaridriver
 ```
 
-To check that the tests cover all the code, as CI does:
+To check that the tests cover all the code, as CI does, first build the native
+compiler, as described in [native/README.md](native/README.md), then run:
 
 ```sh
 npm run coverage

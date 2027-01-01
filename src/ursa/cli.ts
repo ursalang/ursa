@@ -29,6 +29,7 @@ import {Session} from '../ark/session.js'
 import {serializeProgram, serializeVal} from '../ark/serialize.js'
 import {compile as ursaCompile, isIncomplete} from './compiler.js'
 import {format} from './fmt.js'
+import {compileNative} from './native.js'
 import {arkToWasm, CompilerSession} from '../ark/wasm/compiler.js'
 import {isWasm, programFromFile, programToFile} from '../ark/wasm/file.js'
 import {enlargeStacks, reportError, setArgv} from '../ark/wasm/node.js'
@@ -73,7 +74,7 @@ strictness.add_argument('--strict', {
   action: 'store_false', dest: 'relaxed', help: 'forbid the type Any [default otherwise]',
 })
 parser.add_argument('--target', {
-  default: 'wasm', choices: ['wasm', 'ark'], help: "what `compile' makes: WebAssembly or Ark JSON [default: wasm]",
+  default: 'wasm', choices: ['wasm', 'ark', 'native'], help: "what `compile' makes: WebAssembly, Ark JSON, or an executable for this machine [default: wasm]",
 })
 
 const subparsers = parser.add_subparsers({description: 'action to take'})
@@ -449,8 +450,10 @@ async function compileCommand(args: Args) {
   // Read input
   const source = decodeSource(await readInput(args))
   const exp = compile(args, source)
-  let output = ''
-  if (args.target === 'ark') {
+  let output: string | Uint8Array = ''
+  if (args.target === 'native') {
+    output = await compileNative(arkToWasm(exp))
+  } else if (args.target === 'ark') {
     if (args.executable) {
       if (path.basename(process.argv[1]) === 'cli.ts') {
         /* c8 ignore next 2 -- Only when run from the source code. */
@@ -470,7 +473,7 @@ await runExecutable('${file.toString('base64')}')
 `)
   }
   fs.writeFileSync(outputFile, output)
-  if (args.executable && typeof outputFile !== 'number') {
+  if ((args.executable || args.target === 'native') && typeof outputFile !== 'number') {
     fs.chmodSync(outputFile, 0o775)
   }
 }

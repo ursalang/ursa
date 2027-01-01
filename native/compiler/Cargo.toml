@@ -1,0 +1,10 @@
+[package]
+name = "ursa-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ursa-native-common = { path = "../common" }
+wasmtime = { workspace = true, features = ["cranelift", "parallel-compilation"] }
