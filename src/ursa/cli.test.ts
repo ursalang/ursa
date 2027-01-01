@@ -11,7 +11,9 @@ import tmp from 'tmp'
 import {execa} from 'execa'
 
 import grammar from '../grammar/ursa.ohm-bundle.js'
-import {ursaTest, run, ursaCommand} from '../testutil.js'
+import {
+  ursaTest, run, testNative, ursaCommand,
+} from '../testutil.js'
 import {arkVersion} from '../ark/serialize.js'
 import {isIncomplete} from './compiler.js'
 import {format, lockName, staleLockMs} from './fmt.js'
@@ -740,6 +742,22 @@ test('Run-time error in Ark JSON compiled from Ursa', async (t) => {
   const {stdout: json} = await run(['--target=ark', 'compile', '--output=-', 'test/bad-index.ursa'], {})
   const {stderr} = await run(['--syntax=json', 'run', '-'], {input: json as string, reject: false})
   t.is(stderr, `run.js: ${fs.readFileSync('test/bad-index.stderr', {encoding: 'utf-8'})}`)
+})
+
+test('Make an executable without the native compiler', async (t) => {
+  const {stderr} = await run(
+    ['--target=native', 'compile', '--output=-', 'test/print.ursa'],
+    {env: {URSA_NATIVE_DIR: '/nonexistent'}, reject: false},
+  )
+  t.is(stderr, "run.js: Error: Cannot make native programs: `ursa-native' is not in /nonexistent")
+})
+
+testNative('Make an executable', async (t) => {
+  const outputFile = tmp.fileSync({discardDescriptor: true})
+  t.teardown(outputFile.removeCallback)
+  await run(['--target=native', 'compile', `--output=${outputFile.name}`, 'test/print.ursa'], {})
+  const {stdout} = await execa(outputFile.name)
+  t.is(stdout, fs.readFileSync('test/print.stdout', {encoding: 'utf-8'}))
 })
 
 test('REPL: Interrupt a line and carry on', async (t) => {

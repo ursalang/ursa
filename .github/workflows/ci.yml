@@ -13,9 +13,35 @@ jobs:
           node-version: 26
       - run: cargo install topiary-cli --locked
       - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-${{ runner.os }}-${{ hashFiles('native/Cargo.lock') }}
+      # Optimize less than in a release, as it is much quicker.
+      - run: cargo build --release --locked
+        working-directory: native
+        env:
+          CARGO_PROFILE_RELEASE_LTO: false
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       - run: |
           npm install
           npm run coverage
+        env:
+          URSA_TEST_NATIVE: true
+
+  # The Rust code of native programs. The programs themselves are tested above.
+  native:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- --deny warnings
+      - run: cargo test --workspace --locked
 
   # Safari's WebAssembly engine is not the same as Node's.
   safari:

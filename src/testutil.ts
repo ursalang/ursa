@@ -29,6 +29,7 @@ import {type ArkType} from './ark/type.js'
 import {typeEquals} from './ark/type-check.js'
 import {compile as ursaCompile} from './ursa/compiler.js'
 import {format} from './ursa/fmt.js'
+import {hasNative} from './ursa/native.js'
 import version from './version.js'
 
 export const ursaCommand = './bin/run.js'
@@ -47,6 +48,10 @@ function arkCompile(source: string) {
 // Whether Wasmtime is installed. It is needed when testing in GitHub Actions.
 const hasWasmtime = process.env.GITHUB_ACTIONS !== undefined
   || spawnSync('wasmtime', ['--version']).status === 0
+
+// Tests that need the native compiler. They are skipped if it has not been built,
+// except in CI.
+export const testNative = hasNative() || process.env.URSA_TEST_NATIVE !== undefined ? test : test.skip
 
 // The functions that programs import for Nums that they can't work on themselves:
 // see `Numbers'. Tests that call them fail.
