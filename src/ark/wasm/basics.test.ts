@@ -87,7 +87,7 @@ testGroup('Closures', [
   ['let f = fn(n: Num): Num { n + 1 }; let g = fn(h: fn(n: Num): Num): Num { h(h(1)) }; g(f) + f(1)', 5],
   // A captured variable that is assigned to, by a closure and by its owner.
   [`let counter = fn(): fn(): Num { var n = 0; fn(): Num { n := n + 1; n } }
-   let a = counter(); let b = counter(); a(); a(); a() * 10 + b()`, 31],
+   let a = counter(); let b = counter(); let _ = a(); let _ = a(); a() * 10 + b()`, 31],
   ['let f = fn(): Num { var n = 1; let g = fn(): Num { n }; n := 5; g() }; f()', 5],
   // Each time round a loop makes new variables.
   [`var get = fn(): Num { 0 }; var i = 0
@@ -154,7 +154,7 @@ testGroup('Lists', [
   ['["a", "b"].get(1)', 'b'],
   ['[[1], [2, 3]]', [[1], [2, 3]]],
   ['[true, false].len()', 2],
-  ['let l = [1, 2]; l.push(3).push(4).push(5).push(6).push(7).set(0, 9).set(7, 8); l', [9, 2, 3, 4, 5, 6, 7, 8]],
+  ['let l = [1, 2]; l.push(3); l.push(4); l.push(5); l.push(6); l.push(7); l.set(0, 9); l.set(7, 8); l', [9, 2, 3, 4, 5, 6, 7, 8]],
   ['let l = ["a"]; l.push("b"); l.set(2, "c"); l.set(0, "d"); l', ['d', 'b', 'c']],
   ['let l = [1, 2]; [l.pop().unwrapOr(0), l.pop().unwrapOr(0), l.pop().unwrapOr(7), l.len()]', [2, 1, 7, 0]],
   ['let l = [1, 2, 3, 4]; [l.slice(1, 3), l.slice(-1, 4), l.slice(2, 1), l.slice(0, 99)]', [[2, 3], [4], [], [1, 2, 3, 4]]],
@@ -164,7 +164,7 @@ testGroup('Lists', [
   ['let zero: Float = 0; [1, 0 / zero, 1 / zero, -1 / zero, 0 / zero, 0].sorted()', [-Infinity, 0, 1, Infinity, NaN, NaN]],
   ['["10", "9", "1"].sorted()', ['1', '10', '9']],
   ['["b", "a", "c"].sorted()', ['a', 'b', 'c']],
-  ['let l = [3, 1, 2]; l.sorted(); l', [3, 1, 2]],
+  ['let l = [3, 1, 2]; let _ = l.sorted(); l', [3, 1, 2]],
   ['["a", "b"].join("-") + [1, 2].join("")', 'a-b12'],
   // Iterating over a list sees items added to it.
   ['let l = [1, 2]; var n = 0; for i in l.iter() { n := n + i; if n < 5 { l.push(i) } }; n', 7],
@@ -173,7 +173,7 @@ testGroup('Lists', [
   // Lists are compared by identity.
   ['let l = [1]; [l == l, l == [1]]', [true, false]],
   // Generic code makes and changes lists of any type.
-  ['let add = fn<T>(l: List<T>, x: T): List<T> { l.push(x) }; [add([1, 2], 3).get(2), add([4], 5).pop().unwrapOr(0)]', [3, 5]],
+  ['let add = fn<T>(l: List<T>, x: T): List<T> { l.push(x); l }; [add([1, 2], 3).get(2), add([4], 5).pop().unwrapOr(0)]', [3, 5]],
   ['let first = fn<T>(l: List<T>): T { l.get(0) }; first([1]) + first([2, 3])', 3],
   ['let make = fn<T>(x: T): List<T> { [x, x] }; let l = make(3); l.push(4); l.set(0, 1); l.get(0) + l.get(2)', 5],
   ['[void, void]', [undefined, undefined]],
@@ -186,12 +186,12 @@ testGroup('Maps', [
   ['{"a": 1, "b": 2}', new Map<unknown, unknown>([['a', 1], ['b', 2]])],
   ['{1: "a", 1.5: "b", 2 ** 30: "c", 0: "d"}.get(2 ** 30).unwrapOr("?")', 'c'],
   ['{true: 1, false: 2}', new Map<unknown, unknown>([[true, 1], [false, 2]])],
-  ['let m = {1: 2, 0: 5}; m.set(1, 3).set(2, 4).delete(0); m', new Map<unknown, unknown>([[1, 3], [2, 4]])],
+  ['let m = {1: 2, 0: 5}; m.set(1, 3); m.set(2, 4); m.delete(0); m', new Map<unknown, unknown>([[1, 3], [2, 4]])],
   ['[{1: 2}.has(1), {1: 2}.has(2), {"a": 1}.has("a")]', [true, false, true]],
   ['let m = {"a": 1}; [m.get("a").isSome(), m.get("b").isNone(), m.get("b").isSome()]', [true, true, false]],
   ['let m = {"a": 1, "b": 2}; var n = 0; for k in m.keys() { m.set("c", 3); n := n * 10 + m.get(k).unwrapOr(0) }; n', 12],
   ['let m = {1: 10, 2: 20}; var n = 0; for v in m.values() { n := n + v }; for k in m.keys() { n := n + k }; n', 33],
-  ['let m = {true: 10, false: 20}; let l = [true]; l.pop(); for k in m.keys() { l.push(k) }; l', [true, false]],
+  ['let m = {true: 10, false: 20}; let l = [true]; let _ = l.pop(); for k in m.keys() { l.push(k) }; l', [true, false]],
   ['let m = {"a": 1}; var s = ""; for e in m.iter() { s := s + e.get(0) }; s', 'a'],
   ['let l = [1]; let m = {l: 1}; [m.has(l), m.has([1])]', [true, false]],
   ['let m = {1: 1}; [m == m, m == {1: 1}]', [true, false]],
@@ -204,7 +204,7 @@ const shape = 'enum Shape { Circle { r: Num }; Rect { w: Num; r: Num = 2 }; Empt
 testGroup('Structs', [
   [`${point}Point {x = 1}.y`, 4],
   [`${point}Point {y = 1; x = 2}.x`, 2],
-  [`${point}let p = Point {x = 1}; p.y := 7; p.x + p.y + {p.y := 8}`, 16],
+  [`${point}let p = Point {x = 1}; p.y := 7; p.x + p.y + {p.y := 8; p.y}`, 16],
   [`${point}let p = Point {x = 1}; [p == p, p == Point {x = 1}, p != p]`, [true, false, false]],
   // The members are evaluated in the order in which they are given.
   [`${point}var n = 0; let next = fn(): Num { n := n + 1; n }; let p = Point {y = next(); x = next()}; p.x * 10 + p.y`, 21],
@@ -283,7 +283,7 @@ testGroup('Relaxed mode', [
   ['let f = fn(x: Any): Any { x.get("a") }; f({"a": 1}).value', 1],
   ['let f = fn(x: Any): Num { x & 6 }; f(3)', 2],
   ['let l: List<Any> = [1, "a"]; l.push(true); l.push(void); l', [1, 'a', true, undefined]],
-  ['let f = fn(l: Any): Any { l.push("a") }; f([1, 2])', [1, 2, 'a']],
+  ['let f = fn(l: Any): Any { l.push("a"); l }; f([1, 2])', [1, 2, 'a']],
   [`${point}let f = fn(p: Any): Any { p.y := p.x + 1; p.y }; f(Point {x = 1})`, 2],
   [`${shape}let f = fn(p: Any): Any { p is Shape.Circle }; [f(Shape.Empty), f(Shape.Circle {r = 1}), f(3)]`, [false, true, false]],
   [`${shape}let f = fn(p: Any): Any { p.r }; f(Shape.Circle {r = 1}) + f(Shape.Rect {w = 1})`, 3],
@@ -309,12 +309,12 @@ testGroup('Generators', [
        let l = [a, yield 1, yield 2, 7]
        let m = {"k": yield 3, "n": l.get(yield 0)}
        let o = Option.Some {value = yield m.get("n").unwrapOr(0)}
-       if (yield 4) == (yield 5) or { yield 6; false } { yield o.unwrapOr(0) }
+       if (yield 4) == (yield 5) or { let _ = yield 6; false } { yield o.unwrapOr(0) }
        let f = fn(x: Num, y: Num): Num { x - y }
-       yield f(yield 10, yield 20) + l.len()
+       let _ = yield f(yield 10, yield 20) + l.len()
    }
    let run = fn(s: Step<Num, Num>, n: Num, out: List<Num>): List<Num> {
-       match s { Done => out; Yielded { value; next } => run(next(n), n - 1, out.push(value)) }
+       match s { Done => out; Yielded { value; next } => run(next(n), n - 1, out + [value]) }
    }
    run(g(9), 3, [])`, [1, 2, 3, 0, 9, 4, 5, 6, 10, 20, 5]],
   // Loops that contain a `yield', and jumps out of them.
@@ -335,14 +335,15 @@ testGroup('Generators', [
        let l: List<Num> = []
        for x in g() { l.push(1) }
        l.push(total)
+       l
    }
    f(3)`, [1, 1, 3]],
-  [`let g = gen(x: Num): Step<Num, Num> { struct Q { var a: Num }; let q = Q {a = 1}; q.a := yield x; yield q.a }
+  [`let g = gen(x: Num): Step<Num, Num> { struct Q { var a: Num }; let q = Q {a = 1}; q.a := yield x; let _ = yield q.a }
    match g(1) { Done => 0; Yielded { next } => match next(5) { Done => 0; Yielded { value } => value } }`, 5],
   // Values sent to a generator, used at once.
-  [`${point}let g = gen(): Step<Point, Num> { yield 10 + (yield 1).x }
+  [`${point}let g = gen(): Step<Point, Num> { let _ = yield 10 + (yield 1).x }
    match g() { Done => 0; Yielded { next } => match next(Point {x = 5}) { Done => 0; Yielded { value } => value } }`, 15],
-  [`${shape}let g = gen(): Step<Shape, Bool> { yield [true, (yield true) is Shape.Circle].get(1) }
+  [`${shape}let g = gen(): Step<Shape, Bool> { let _ = yield [true, (yield true) is Shape.Circle].get(1) }
    match g() { Done => false; Yielded { next } => match next(Shape.Circle {r = 1}) { Done => false; Yielded { value } => value } }`, true],
 ])
 
@@ -372,7 +373,7 @@ testGroup('Tasks', [
   ['let l = [1]; let t = launch l; (await t).push(2); l', [1, 2]],
   ['let g = gen(): Num { let t = launch 5; yield 1; yield await t }; let l: List<Num> = []; for x in g() { l.push(x) }; l', [1, 5]],
   // Unfinished tasks are stopped when the task that launched them ends.
-  ['var n = 0; let t = launch { let u = launch { sleep(5); n := 1 }; 2 }; await t; sleep(20); n', 0],
+  ['var n = 0; let t = launch { let u = launch { sleep(5); n := 1 }; 2 }; let _ = await t; sleep(20); n', 0],
   ['let t = launch { launch 3 }; await await t', 3],
 ])
 

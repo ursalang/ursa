@@ -7,7 +7,7 @@ let filterInPlace = fn<T>(l: List<T>, keep: fn(x: T): Bool): Void {
             kept := kept + 1
         }
     }
-    for i in range(l.len() - kept) { l.pop() }
+    for i in range(l.len() - kept) { let _ = l.pop() }
 }
 
 let isEven = fn(n: Num): Bool { n % 2 == 0 }

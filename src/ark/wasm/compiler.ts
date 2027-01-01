@@ -1148,7 +1148,7 @@ class Generator {
     const valueRep = field === undefined ? 'Any' : field.rep
     const [type] = runtime.results(valueRep) as (ValType | undefined)[]
     if (type === undefined) {
-      return asm`${this.exp(obj)} drop ${this.expAs(exp, valueRep)} ${runtime.convert(valueRep, rep)}`
+      return asm`${this.exp(obj)} drop ${this.expAs(exp, 'Void')} ${runtime.convert('Void', rep)}`
     }
     const object = this.newLocal(anyref)
     const value = this.newLocal(type)
@@ -1160,7 +1160,7 @@ class Generator {
       ${field === undefined
         ? asm`${theObject} ${theValue} ${locate(asm`call ${runtime.setProperty(prop)}`, sourceLoc)}`
         : runtime.setField(layout!, prop, theObject, theValue)}
-      ${theValue} ${runtime.convert(valueRep, rep, sourceLoc)}`
+      ${runtime.convert('Void', rep)}`
   }
 
   private isVariant(exp: ArkIsVariant): Code {
@@ -1307,7 +1307,7 @@ class Generator {
     // An instruction can only make a list of limited length; add any more items
     // to it.
     const first = items.splice(0, maxFixedLength)
-    const push = this.runtime.builtinMethod('List', 'push', rep === 'Float')!.code
+    const push = asm`call ${this.runtime.addListItem(rep === 'Float')}`
     return asm`
       ${first.flat()} array.new_fixed ${type} ${first.length} i32.const ${first.length} struct.new ${listType}
       ${items.flatMap((item) => asm`${item} ${push}`)}`
@@ -1315,7 +1315,7 @@ class Generator {
 
   private map(exp: ArkMapLiteral): Code {
     const {runtime} = this
-    const set = runtime.mapMethod('set')!.code
+    const set = asm`call ${runtime.setMapItem()}`
     const entries = [...exp.map].flatMap(([key, value]) => (
       asm`${this.expAs(key, 'Any')} ${this.expAs(value, 'Any')} ${set}`
     ))
@@ -1354,10 +1354,9 @@ class Generator {
         return this.setProperty(exp.lexp, exp.exp, rep)
       }
       const v = this.info.ref(exp.lexp as ArkNamedLoc)
-      const varRep = this.repOfVariable(v)
       return asm`
-        ${this.expAs(exp.exp, varRep)} ${this.setVariable(v)}
-        ${this.getVariable(v)} ${runtime.convert(varRep, rep, sourceLoc)}`
+        ${this.expAs(exp.exp, this.repOfVariable(v))} ${this.setVariable(v)}
+        ${runtime.convert('Void', rep)}`
     } else if (exp instanceof ArkIf) {
       const {elseExp} = exp
       return elseExp === undefined

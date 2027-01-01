@@ -44,7 +44,7 @@ test('REPL: Variables keep their types', replTest, [
   ['let x = 1'],
   ['x + 2', '3'],
   ['x + "a"', {error: 'Expecting Num found Str'}],
-  ['let l = [1]; l.push(2)', '[ 1, 2 ]'],
+  ['let l = [1]; l.push(2); l', '[ 1, 2 ]'],
   ['match l.pop() { Some {v = value} => v; None => 0 }', '2'],
   ['l', '[ 1 ]'],
 ])
@@ -59,7 +59,7 @@ test('REPL: Annotated variables', replTest, [
 
 test('REPL: Assign to a variable', replTest, [
   ['var x = 1; let y = 1; let f = fn(): Num {x}'],
-  ['x := 2', '2'],
+  ['x := 2'],
   ['f()', '2'],
   ['x := "a"', {error: 'Type error in assignment'}],
   ['y := 2', {error: "Cannot assign to non-'var'"}],
@@ -176,7 +176,7 @@ test('REPL: Continuations', replTest, [
   ['var saved = fn(x: Num): Num { x }'],
   ['reset(fn(p) { 1 + p.shift(fn(k) { saved := k; 0 }) })', '0'],
   // An error inside a `reset' does not affect later lines.
-  ['reset(fn(p) { ask(p, 1); [1].get(2) })', {error: 'get: no element at index 2'}],
+  ['reset(fn(p) { let _ = ask(p, 1); [1].get(2) })', {error: 'get: no element at index 2'}],
   ['saved(5)', '6'],
   ['reset(fn(p) { [1, 2].map(fn(n) { ask(p, n) }).get(1) + saved(ask(p, 1)) })', '40'],
   ['struct S { n: Num }; impl S { ask: fn(self, p: Prompt<Num>): Num { ask(p, self.n) } }'],
@@ -202,7 +202,7 @@ test('REPL: A line that fails declares nothing', replTest, [
   ['P {x = 1}', {error: "Bad type `P'"}],
   ['let z = 1'],
   ['k + z', '6'],
-  ['loop { [1].get(5) }', {error: 'get: no element at index 5'}],
+  ['loop { let _ = [1].get(5) }', {error: 'get: no element at index 5'}],
   ['for i in [1, 2].iter() { print(i) }', '1\n2'],
   ['z', '1'],
 ])
@@ -243,12 +243,12 @@ test('REPL: Functions work on structs declared later', replTest, [
 ], ['interact'])
 test('REPL: Values of every kind are shared', replTest, [
   ['var n = 1; let v = void; let s = "é"; let b = b"xy"; let m = {"k": [1]}; let o = Option.Some {value = 2}; let none: Option<Num> = Option.None'],
-  ['let inc = fn(): Num { n := n + 1 }; let id = fn<T>(x: T): T { x }; let g = gen(k: Num): Num { yield k * n; yield n }'],
+  ['let inc = fn(): Num { n := n + 1; n }; let id = fn<T>(x: T): T { x }; let g = gen(k: Num): Num { yield k * n; yield n }'],
   ['v'],
   ['inc() + n', '4'],
   ['s + "a"', "'éa'"],
   ['b.len() + id(3)', '5'],
-  ['m.get("k").unwrapOr([]).push(2)', '[ 1, 2 ]'],
+  ['m.get("k").unwrapOr([]).push(2)'],
   ['m.get("k").unwrapOr([]).len()', '2'],
   ['[none == Option.None, o == Option.None, o is Some]', '[ true, false, true ]'],
   ['var total = 0; for i in g(10) { total := total + i }; total', '22'],
@@ -278,7 +278,7 @@ test('REPL: Too many names', async (t) => {
 })
 test('REPL: JSON syntax', replTest, [
   ['["let",[["const","a","Num",1],["var","b","Num",2]],"a"]', '1'],
-  ['["set","b",5]', '5'],
+  ['["set","b",5]'],
   ['["invoke","a","add","b"]', '6'],
   ['["seq",["set","b",1],["let",[["const","c","Num",7]],"b"]]', '1'],
   ['"c"', '7'],
@@ -300,7 +300,7 @@ test('Variables and impls of a script are shared', async (t) => {
     'trait Show { show: fn(self): Str }',
     'impl Show for Num { show: fn(self): Str {"n"} }',
     'var v = 1',
-    'let get = fn(): Num {v} and let inc = fn(): Num {v := v + 1}',
+    'let get = fn(): Num {v} and let inc = fn(): Num {v := v + 1; v}',
   ].join('\n'))
   const input = [
     '3.show()',
@@ -314,7 +314,7 @@ test('Variables and impls of a script are shared', async (t) => {
     '',
   ].join('\n')
   const {stdout, stderr} = await run(['run', '-i', name], {input})
-  t.is(stdout, `Welcome to Ursa ${version}.\n> 'n'\n> 5\n> 5\n> 6\n> 6\n> > 12\n> > `)
+  t.is(stdout, `Welcome to Ursa ${version}.\n> 'n'\n> > 5\n> 6\n> 6\n> > 12\n> > `)
   t.regex(stderr as string, /Type Num already implements Show/)
 })
 

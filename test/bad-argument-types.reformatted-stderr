@@ -1,5 +1,5 @@
 Error: Line 5, col 1:
-  4 | f(2, 3)
+  4 | let _ = f(2, 3)
 > 5 | f(3)
       ^~~~
   6 | f(3, "hello")

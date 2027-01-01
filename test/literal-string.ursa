@@ -1,4 +1,4 @@
-r"hello
+let _ = r"hello
 "
-r#"hello"#
+let _ = r#"hello"#
 r##"hello"##

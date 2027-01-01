@@ -40,6 +40,9 @@
 // * The elements of a list literal, and the keys and the values of a map
 //   literal, must all have the same type; if they do not, that type is
 //   `Any`.
+// * Unless the checker is in relaxed mode, a statement may not have a value: its
+//   type must be `Void`. A value is discarded with `let _ = ...`. The value of an
+//   `if` or `match` used as a statement is an exception.
 // * Unless the checker is in relaxed mode, no expression whose value is
 //   used may have a type that involves `Any`, or a type that cannot be
 //   inferred. Function types are not checked, as the results of calls
@@ -170,6 +173,10 @@ export function typeEquals(
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+function isWithin(inner: Interval, outer: Interval): boolean {
+  return inner.startIdx >= outer.startIdx && inner.endIdx <= outer.endIdx
 }
 
 // Types that unify with any type without constraining it.
@@ -628,6 +635,9 @@ class TypeChecker {
 
   // Expressions whose value is discarded.
   unused = new Set<ArkExp>()
+
+  // Statements, whose values should be `void'.
+  statements: ArkExp[] = []
 
   // Why the checker gave some expressions the type Any.
   anyReasons = new Map<ArkExp, string>()
@@ -2033,6 +2043,12 @@ class TypeChecker {
     return ty
   }
 
+  // Infer the type of a statement.
+  inferStatement(exp: ArkExp): ArkType {
+    this.statements.push(exp)
+    return this.infer(exp, false)
+  }
+
   doInfer(exp: ArkExp, used: boolean, expected?: ArkType): ArkType {
     if (exp instanceof ArkGlobal && exp.type instanceof ArkFnType) {
       // Each use of a generic function has its own type arguments.
@@ -2120,7 +2136,7 @@ class TypeChecker {
       }
       // A generator's body's value is not returned.
       const bodyType = this.given(this.facts, () => (exp instanceof ArkGenerator
-        ? this.infer(exp.body, false)
+        ? this.inferStatement(exp.body)
         : this.infer(exp.body, true, exp.returnType)))
       if (exp instanceof ArkGenerator) {
         // A generator whose `yield' expressions' values are not used is
@@ -2249,7 +2265,7 @@ class TypeChecker {
       if (!ok) {
         this.error('Type error in assignment', exp.sourceLoc)
       }
-      return ty
+      return ArkVoidTraitType
     } else if (exp instanceof ArkImpl) {
       this.infer(exp.descriptor)
       // The conditions of an impl of a trait must imply those of the impls
@@ -2405,7 +2421,7 @@ class TypeChecker {
       return this.infer(exp.body, used, expected)
     } else if (exp instanceof ArkSequence) {
       const last = exp.exps.length - 1
-      const types = exp.exps.map((e, i) => (i === last ? this.infer(e, used, expected) : this.infer(e, false)))
+      const types = exp.exps.map((e, i) => (i === last ? this.infer(e, used, expected) : this.inferStatement(e)))
       return types.length === 0 ? ArkVoidTraitType : types[types.length - 1]
     } else if (exp instanceof ArkIf) {
       const condType = this.infer(exp.cond)
@@ -2457,7 +2473,7 @@ class TypeChecker {
     } else if (exp instanceof ArkLoop) {
       const loop = {type: this.newVar() as ArkType, broken: false}
       this.loops.set(exp, loop)
-      this.given(this.facts, () => this.infer(exp.body, false))
+      this.given(this.facts, () => this.inferStatement(exp.body))
       return loop.broken ? loop.type : ArkNonterminatingType
     }
     /* c8 ignore next 2 -- All kinds of expression are dealt with above. */
@@ -2530,6 +2546,27 @@ class TypeChecker {
     return {expected: (sameParams ? rename : inImpl)(traitType) as ArkFnType, sameParams}
   }
 
+  // Report statements that discard a value. Those whose types are not known
+  // could not be stored in a variable either, so are not reported, and nor are
+  // those that contain other errors.
+  checkStatements() {
+    const errorLocs = this.errors.map((e) => e.source).filter((l) => l !== undefined)
+    for (const statement of this.statements) {
+      let exp = statement
+      for (let part = resultPart(exp); part !== exp; part = resultPart(exp)) {
+        exp = part
+      }
+      const ty = prune(exp.type)
+      const hasValue = ty !== ArkVoidTraitType && ty !== ArkNonterminatingType && !isDynamic(ty)
+        && !isBindable(ty)
+      const loc = exp.sourceLoc
+      if (hasValue && !(exp instanceof ArkIf || exp instanceof ArkMatch) && loc !== undefined
+        && errorLocs.every((l) => !isWithin(l, loc))) {
+        this.error(`This statement discards a value of type ${typeName(ty)}: use \`let _ = ...' to discard it`, loc)
+      }
+    }
+  }
+
   // How a type involves Any, other than in function types: 'any' if it
   // contains Any, 'unknown' if it contains a type
   // variable that is unbound and not polymorphic, or undefined if neither.
@@ -2565,19 +2602,17 @@ class TypeChecker {
         found.push({exp, kind})
       }
     }
-    const within = (inner: Interval, outer: Interval) => inner.startIdx >= outer.startIdx
-      && inner.endIdx <= outer.endIdx
     const reported = new Set<ArkExp>()
     const errorLocs = this.errors.map((e) => e.source).filter((l) => l !== undefined)
     for (const [i, {exp, kind}] of found.entries()) {
       const loc = exp.sourceLoc!
       // Don't report the consequences of other errors.
-      if (errorLocs.some((l) => within(l, loc))) {
+      if (errorLocs.some((l) => isWithin(l, loc))) {
         continue
       }
       // Expressions are found children first, so any inner expression is an
       // earlier one.
-      const hasInner = found.slice(0, i).some((other) => within(other.exp.sourceLoc!, loc))
+      const hasInner = found.slice(0, i).some((other) => isWithin(other.exp.sourceLoc!, loc))
       // A variable's type, and the type of a `let` or sequence, which is that
       // of its body or last expression, come from elsewhere.
       const passedOn = exp instanceof ArkNamedLoc || exp instanceof ArkLet
@@ -2658,6 +2693,9 @@ export function typecheck(
     }
     return false
   })
+  if (!relaxed) {
+    checker.checkStatements()
+  }
   checker.resolveTypes()
   return checker.errors
 }

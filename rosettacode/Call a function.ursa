@@ -7,8 +7,9 @@ let add = fn(a: Num, b: Num): Num { a + b }
 print(hello())
 print(add(1, 2), "[" + "x".padStart(3) + "]")
 
-// A call can be a statement by itself. The value is then ignored.
-add(1, 2)
+// A call can be a statement by itself, if it has no value. Otherwise, the value
+// must be discarded explicitly.
+let _ = add(1, 2)
 
 // A function is a value, so it can be an argument, or be called where it is
 // written.

@@ -78,7 +78,8 @@
                   "type": "SumExp_plus"
                 },
                 "type": "Assignment_ass"
-              }
+              },
+              "tot"
             ],
             "type": "Fn"
           }
@@ -102,20 +103,34 @@
       "type": "Let"
     }
   ],
-  {
-    "0": "x",
-    "3": [
-      "5"
-    ],
-    "type": "PostfixExp_call"
-  },
-  {
-    "0": "fac",
-    "3": [
-      "3"
-    ],
-    "type": "PostfixExp_call"
-  },
+  [
+    {
+      "1": "_",
+      "2": null,
+      "3": {
+        "0": "x",
+        "3": [
+          "5"
+        ],
+        "type": "PostfixExp_call"
+      },
+      "type": "Let"
+    }
+  ],
+  [
+    {
+      "1": "_",
+      "2": null,
+      "3": {
+        "0": "fac",
+        "3": [
+          "3"
+        ],
+        "type": "PostfixExp_call"
+      },
+      "type": "Let"
+    }
+  ],
   {
     "0": "print",
     "3": [

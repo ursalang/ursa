@@ -2,7 +2,7 @@ let powerSet = fn<T>(set: List<T>): List<List<T>> {
     let subsets: List<List<T>> = [[]]
     for item in set.iter() {
         // Add a copy of every subset so far, with the item in it.
-        for subset in subsets.slice().iter() { subsets.push(subset.slice().push(item)) }
+        for subset in subsets.slice().iter() { subsets.push(subset + [item]) }
     }
     subsets
 }

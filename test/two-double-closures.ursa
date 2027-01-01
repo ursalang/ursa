@@ -3,9 +3,11 @@ let newAccums = fn(): List<fn(x: Num): Num> {
   let l = [
     fn(x: Num): Num {
       tot := tot + x
+      tot
     },
     fn(x: Num): Num {
       tot := tot + x
+      tot
     },
   ]
   tot := 2

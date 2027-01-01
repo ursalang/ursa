@@ -573,8 +573,8 @@ ArkListTraitType.methods = new Map([
   // `pop' is added below, as it needs Option.
   ['len', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkNumberTraitType))],
   ['get', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType)], ListElemType))],
-  ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkSelfType))],
-  ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkSelfType))],
+  ['set', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', ArkNumberTraitType), new ArkTypedId('val', ListElemType)], ArkVoidTraitType))],
+  ['push', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('item', ListElemType)], ArkVoidTraitType))],
   ['slice', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('from', ArkNumberTraitType), new ArkTypedId('to', ArkNumberTraitType)], ArkSelfType), false, 2)],
   ['sorted', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType)], ArkSelfType))],
   // FIXME: This should only work for List<Str>
@@ -621,9 +621,9 @@ ArkMapTraitType.methods = new Map([
   // `get' is added below, as it needs Option.
   ['set', new ArkMethodType(new ArkFnType(
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType), new ArkTypedId('val', MapValueType)],
-    ArkSelfType,
+    ArkVoidTraitType,
   ))],
-  ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkSelfType))],
+  ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkVoidTraitType))],
   ['has', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('index', MapKeyType)], ArkBooleanTraitType))],
 ])
 ArkMapTraitType.superTraits = new Set([ArkStructTraitType])
@@ -803,7 +803,7 @@ ArkDirTraitType.methods = new Map([
   ['dir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['set', new ArkMethodType(new ArkFnType(
     [new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', DirValueType)],
-    ArkSelfType,
+    ArkVoidTraitType,
   ))],
   ['mkdir', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkSelfType))],
   ['delete', new ArkMethodType(new ArkFnType([new ArkTypedId('self', ArkSelfType), new ArkTypedId('name', ArkStringTraitType)], ArkBooleanTraitType))],
@@ -897,10 +897,10 @@ export class ArkDir extends ArkStructBase {
       ['dir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => new ArkDir(thisVal.dir.getDir(name.val)))],
       ['set', new NativeFn(
         [new ArkTypedId('name', ArkStringTraitType), new ArkTypedId('val', ArkDirValueType)],
-        ArkDirTraitType,
+        ArkVoidTraitType,
         (thisVal: ArkDir, name: ArkStringVal, val: ArkVal) => {
           thisVal.dir.set(name.val, valueTreeFromArk(val))
-          return thisVal
+          return ArkVoid()
         },
       )],
       ['mkdir', new NativeFn([new ArkTypedId('name', ArkStringTraitType)], ArkDirTraitType, (thisVal: ArkDir, name: ArkStringVal) => {

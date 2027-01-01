@@ -17,7 +17,7 @@ let solutions = gen(size: Num, queens: List<Num>): List<Num> {
     }
     for col in range(size) {
         if isSafe(queens, col) {
-            for solution in solutions(size, queens.slice().push(col)) { yield solution }
+            for solution in solutions(size, queens + [col]) { yield solution }
         }
     }
 }

@@ -1,5 +1,5 @@
 for directory in [".", "/"].iter() {
     let dir = fs(directory)
-    dir.delete("input.txt")
-    dir.delete("docs")
+    let _ = dir.delete("input.txt")
+    let _ = dir.delete("docs")
 }

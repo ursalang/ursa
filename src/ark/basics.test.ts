@@ -274,7 +274,7 @@ testGroup('Lists', [
   ['["list",1,2,3]', [1, 2, 3], ArkListTraitType],
   ['["invoke",["list",1,2,3],"len"]', 3, ArkNumberTraitType],
   ['["invoke",["list",4,5,6],"get",1]', 5, ArkNumberTraitType],
-  ['["invoke",["list",4,5,6],"set",1,2]', [4, 2, 6], ArkListTraitType],
+  ['["let",[["const","l","List",["list",4,5,6]]],["seq",["invoke","l","set",1,2],"l"]]', [4, 2, 6], ArkListTraitType],
 ])
 
 testGroup('Maps', [

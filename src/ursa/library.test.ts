@@ -99,13 +99,13 @@ testRelaxedGroup('Methods of values whose type is not known', [
 testGroup('Random numbers', [
   // The same seed always gives the same numbers.
   ['randomSeed(1); random()', 0.568_605_995_462_126_1, Float],
-  ['randomSeed(1); random(); [randomInt(6), randomInt(2 ** 70)]', [4, '51733854305630886509'], listOf(Num)],
+  ['randomSeed(1); let _ = random(); [randomInt(6), randomInt(2 ** 70)]', [4, '51733854305630886509'], listOf(Num)],
   ['randomSeed(-1); let x = random(); randomSeed(-1); x == random()', true, Bool],
   ['randomSeed(1); [1, 2, 3, 4, 5, 6].shuffle()', [2, 4, 6, 5, 1, 3], listOf(Num)],
   ['let l = [1, 2, 3, 4, 5]; let m = l.shuffle(); l + m.sorted()', [1, 2, 3, 4, 5, 1, 2, 3, 4, 5], listOf(Num)],
   ['let counts = repeat(3, 0); for i in range(3000) { let n = randomInt(3); counts.set(n, counts.get(n) + 1) }; counts.filter(fn(n) { n > 800 }).len()', 3, Num],
   ['[randomInt(1), randomInt(2 ** 32) / 2 ** 32, randomInt(2 ** 64) / 2 ** 64].filter(fn(x) { x >= 0 and x < 1 }).len()', 3, Num],
-  ['let f = random; let g = randomInt; let h = randomSeed; h(1); f(); g(6)', 4, Num],
+  ['let f = random; let g = randomInt; let h = randomSeed; h(1); let _ = f(); g(6)', 4, Num],
 ])
 
 for (const [source, message] of [
@@ -131,7 +131,7 @@ for (const [source, message] of [
 }
 
 test('Each use of a generic function in the library has its own type', (t) => {
-  t.notThrows(() => compile('repeat(1, true); repeat(1, "a"); let f = fn(g: fn(n: Num, x: Num): List<Num>): List<Num> { g(1, 2) }; f(repeat)'))
+  t.notThrows(() => compile('let _ = repeat(1, true); let _ = repeat(1, "a"); let f = fn(g: fn(n: Num, x: Num): List<Num>): List<Num> { g(1, 2) }; f(repeat)'))
 })
 
 test('The type of a built-in type has no other functions', (t) => {
@@ -147,7 +147,7 @@ test('Standard input: read lines', async (t) => {
 
 test('Standard input: read everything', async (t) => {
   const input = 'a\n'.repeat(100_000)
-  const {stdout} = await run(['eval', 'readLine(); print(readAll().len()); print(readAll().len(), readLine() is None)'], {input})
+  const {stdout} = await run(['eval', 'let _ = readLine(); print(readAll().len()); print(readAll().len(), readLine() is None)'], {input})
   t.is(stdout, '199998\n0 true')
 })
 
@@ -174,7 +174,7 @@ test('Standard input: a line that comes in parts, while other tasks run', async 
 })
 
 test('Standard input: the program ends although a task is waiting for more', async (t) => {
-  const program = run(['eval', 'launch { readLine() }; print(readLine().unwrapOr("")); launch { readLine() }; sleep(10); print("end")'], {})
+  const program = run(['eval', 'let _ = launch { readLine() }; print(readLine().unwrapOr("")); let _ = launch { readLine() }; sleep(10); print("end")'], {})
   program.stdin!.write('a\nb\n')
   // Standard input is still open.
   const {stdout} = await program
@@ -182,7 +182,7 @@ test('Standard input: the program ends although a task is waiting for more', asy
 })
 
 test('Standard input: the program ends although a task is reading the rest', async (t) => {
-  const program = run(['eval', 'launch { readAll() }; sleep(10); print("end")'], {})
+  const program = run(['eval', 'let _ = launch { readAll() }; sleep(10); print("end")'], {})
   program.stdin!.write('a')
   // Standard input is still open.
   const {stdout} = await program

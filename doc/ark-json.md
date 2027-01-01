@@ -89,7 +89,7 @@ the order in which they are written.
 | Form | Meaning |
 | --- | --- |
 | `["let", [[kind, name, t, e], …], body]` | Declare variables, then evaluate `body`, whose value is that of the `let`. The kind is `"const"` or `"var"`. |
-| `["set", target, e]` | Assign the value of *e*, which is also the value of the `set`. The target is the name of a `"var"`, or a `prop` |
+| `["set", target, e]` | Assign the value of *e*. The value of the `set` is `void`. The target is the name of a `"var"`, or a `prop` |
 
 A variable can be used in all the initial values of its `let`, so that functions
 can call each other, as well as in the body. The initial values are evaluated in

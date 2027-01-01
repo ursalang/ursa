@@ -10,6 +10,6 @@ let f = fn(initial: Num): fn(y: Num): Num {
 
 let foo = f(42)
 let result1 = foo(0)
-foo(41)
+let _ = foo(41)
 let result2 = foo(0)
 [result1, result2]

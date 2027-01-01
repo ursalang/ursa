@@ -1898,7 +1898,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
     //   loop {
     //     match $next(void) {
     //       Step.Done => break
-    //       Step.Yielded {x = value; $gen = next} => { $next := $gen; body }
+    //       Step.Yielded {x = value; $gen = next} => { $next := $gen; body; void }
     //     }
     //   }
     const a = this.args.a
@@ -1928,6 +1928,7 @@ semantics.addOperation<ArkExp>('toExp(a)', {
       new ArkSequence([
         new ArkSet(symRef(bodyEnv, '$next'), symRef(bodyEnv, '$gen')),
         body.toExp({...a, env: bodyEnv, outerLoop: loop}),
+        new ArkLiteral(ArkVoid()),
       ]),
       this.source,
     )

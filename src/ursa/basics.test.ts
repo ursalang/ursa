@@ -61,8 +61,8 @@ testGroup('Globals', [
 
 testGroup('Sequences', [
   ['{ pi }', Math.PI, ArkFloatTraitType],
-  ['{ pi; 3+4 }', 7, ArkNumberTraitType],
-  ['{ pi; 3+4; }', 7, ArkNumberTraitType],
+  ['{ let _ = pi; 3+4 }', 7, ArkNumberTraitType],
+  ['{ void; 3+4; }', 7, ArkNumberTraitType],
 ])
 
 test('Assignment errors', (t) => {
@@ -85,7 +85,8 @@ Bad lvalue`)
 })
 
 testGroup('Assignment', [
-  ['var a = 0; a := 3', 3, ArkNumberTraitType],
+  ['var a = 0; a := 3; a', 3, ArkNumberTraitType],
+  ['var a = 0; a := 3', undefined, ArkVoidTraitType],
 ])
 
 testGroup('Conditionals', [
@@ -225,13 +226,13 @@ testGroup('Type inference', [
   ['let add = fn(a, b: Num) {a + b}; add(1, 2)', 3, ArkNumberTraitType],
   ['let add = fn(a, b): Str {a + b}; add("a", "b")', 'ab', ArkStringTraitType],
   ['let f = fn(a, b) {let c = a + b; c * 2}; f(1, 2)', 6, ArkNumberTraitType],
-  ['let id = fn(x) {x}; id(1); id("a")', 'a', ArkStringTraitType],
+  ['let id = fn(x) {x}; let _ = id(1); id("a")', 'a', ArkStringTraitType],
   ['let fac = fn(n) { if n == 0 {1} else {n * fac(n - 1)} }; fac(4)', 24, ArkNumberTraitType],
   ['let e = fn(n) { if n == 0 {true} else {o(n - 1)} } and let o = fn(n) { if n == 0 {false} else {e(n - 1)} }; o(3)', true, ArkBooleanTraitType],
   ['let twice = fn(f, x) {f(f(x))}; twice(fn(n) {n * 2}, 3)', 12, ArkNumberTraitType],
   ['let apply = fn<T>(f: fn(x: T): T, x: T): T {f(x)}; apply(fn(s) {s}, "a")', 'a', ArkStringTraitType],
   ['let f = fn(b) {not b}; f(true)', false, ArkBooleanTraitType],
-  ['let f = fn(l) {l.push(1)}; f([]).len()', 1, ArkNumberTraitType],
+  ['let f = fn(l) {l.push(1); l}; f([]).len()', 1, ArkNumberTraitType],
   ['let f = fn() { return 3 }; f()', 3, ArkNumberTraitType],
   ['let f = fn(x) { if x {return 1}; 2 }; f(false)', 2, ArkNumberTraitType],
   ['var x = 0; if true {x := 1} else {print("a")}; x', 1, ArkNumberTraitType],
@@ -246,8 +247,8 @@ testGroup('Generators', [
   ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { value } => value }', 1, ArkNumberTraitType],
   ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
   ['let g = gen(): Num { yield 1 }; match g() { Done => 0; Yielded { next } => match next(void) { Done => 2; Yielded { value } => value } }', 2, ArkNumberTraitType],
-  ['let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => 0; Yielded { next } => { next(); match next() { Done => 0; Yielded { value } => value } } }', 2, ArkNumberTraitType],
-  ['let g = gen(): Step<Num, Num> { var t = 0; loop { t := t + (yield t) } }; match g() { Done => 0; Yielded { next } => { next(5); match next(1) { Done => 0; Yielded { value } => value } } }', 1, ArkNumberTraitType],
+  ['let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => 0; Yielded { next } => { let _ = next(); match next() { Done => 0; Yielded { value } => value } } }', 2, ArkNumberTraitType],
+  ['let g = gen(): Step<Num, Num> { var t = 0; loop { t := t + (yield t) } }; match g() { Done => 0; Yielded { next } => { let _ = next(5); match next(1) { Done => 0; Yielded { value } => value } } }', 1, ArkNumberTraitType],
   ['let g = gen() { yield "a" }; match g() { Done => ""; Yielded { value } => value }', 'a', ArkStringTraitType],
   ['let first = fn(g: Gen<Void, Num>): Num { match g(void) { Done => 0; Yielded { value } => value } }; first(fn(x: Void): Step<Void, Num> { gen(): Num { yield 3 }() })', 3, ArkNumberTraitType],
   ['let f = fn(g: gen(n: Num): Num): Step<Void, Num> { g(1) }; var t = 0; for x in f(gen(n: Num): Num { yield n; yield n }) { t := t + x }; t', 2, ArkNumberTraitType],
@@ -260,9 +261,9 @@ testGroup('Generic types', [
   ['let l = []; l.push("a"); l.get(0)', 'a', ArkStringTraitType],
   ['let m = {}; m.set("a", 1); m.get("a").unwrapOr(0) + 1', 2, ArkNumberTraitType],
   ['let f = fn(l: List<Num>) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
-  ['let first = fn<T>(l: List<T>): T {l.get(0)}; first([1]); first(["a"])', 'a', ArkStringTraitType],
+  ['let first = fn<T>(l: List<T>): T {l.get(0)}; let _ = first([1]); first(["a"])', 'a', ArkStringTraitType],
   ['let nth = fn<T>(l: List<T>, i: Num): T {l.get(i)}; nth(["a", "b"], 1)', 'b', ArkStringTraitType],
-  ['let f = fn(l) {l.push(1)}; f([]).get(0) + 1', 2, ArkNumberTraitType],
+  ['let f = fn(l) {l.push(1); l}; f([]).get(0) + 1', 2, ArkNumberTraitType],
   ['"a b".split(" ").get(1)', 'b', ArkStringTraitType],
   ['var t = 0; for x in [1, 2].iter() { t := t + x }; t', 3, ArkNumberTraitType],
   ['var t = 0; for v in {"a": 1, "b": 2}.values() { t := t + v }; t', 3, ArkNumberTraitType],
@@ -277,7 +278,7 @@ testGroup('Trait bounds', [
   ['let f = fn<T: Num>(x: T): Num {x + 1}; f(2)', 3, ArkNumberTraitType],
   ['let f = fn<T: List>(l: T) {l.len()}; f([1]) + f(["a", "b"])', 3, ArkNumberTraitType],
   ['let f = fn<T: List<Num>>(l: T) {l.get(0) + 1}; f([1])', 2, ArkNumberTraitType],
-  ['let f = fn<T, L: List<T>>(l: L): T {l.get(0)}; f([1]); f(["a"])', 'a', ArkStringTraitType],
+  ['let f = fn<T, L: List<T>>(l: L): T {l.get(0)}; let _ = f([1]); f(["a"])', 'a', ArkStringTraitType],
   ['let f = fn<T>(x: T, y: T) {x == y}; f(1, 1)', true, ArkBooleanTraitType],
 ])
 
@@ -343,7 +344,7 @@ test('Inferred generic types', (t) => {
   t.is(typeName(compile('{"a": 1}').type), 'Map<Str, Num>')
   t.is(typeName(compile('[1, "a"]', undefined, undefined, relaxed).type), 'List<Any>')
   t.is(typeName(compile('{"a": 1, 3: 4}', undefined, undefined, relaxed).type), 'Map<Any, Num>')
-  t.is(typeName(compile('let f = fn(l) {l.push(1)}; f').type), 'fn(l: List<Num>): List<Num>')
+  t.is(typeName(compile('let f = fn(l) {l.push(1); l}; f').type), 'fn(l: List<Num>): List<Num>')
   t.is(typeName(compile('let f = fn(l: List) {l.get(0) + 1}; f').type), 'fn(l: List<Num>): Num')
   t.is(typeName(compile('let f = fn(x) {[x, 1, "a"]}; f', undefined, undefined, relaxed).type), 'fn(x: Any): List<Any>')
 })
@@ -568,7 +569,8 @@ Duplicate parameters in list`)
 testGroup('Lists', [
   ['[1, 2, 3]', [1, 2, 3], ArkListTraitType],
   ['[1, 2, 3].len()', 3, ArkNumberTraitType],
-  ['[1, 2].push(3).len()', 3, ArkNumberTraitType],
+  ['let l = [1, 2]; l.push(3); l.len()', 3, ArkNumberTraitType],
+  ['[1, 2].push(3)', undefined, ArkVoidTraitType],
   ['[1, 2, 3].get(1)', 2, ArkNumberTraitType],
   ['let l = [1, 2, 3]; l.set(1, 4); l', [1, 4, 3], ArkListTraitType],
   ['let x = [1]; x == x', true, ArkBooleanTraitType],
@@ -1020,7 +1022,7 @@ testGroup('Type parameters in the bodies of generic functions', [
   ['let f = fn<T: Num>(x: T): T {x + 1}; f(2)', 3, ArkNumberTraitType],
   ['let f = fn<T: List<Num>>(x: T): Num {x.get(0) + x.len()}; f([1])', 2, ArkNumberTraitType],
   // Recursion, and functions within generic functions.
-  ['let rec = fn<T>(x: T, n: Num): T { if n == 0 {x} else {rec(x, n - 1)} }; rec(1, 2); rec("a", 3)', 'a', ArkStringTraitType],
+  ['let rec = fn<T>(x: T, n: Num): T { if n == 0 {x} else {rec(x, n - 1)} }; let _ = rec(1, 2); rec("a", 3)', 'a', ArkStringTraitType],
   ['let f = fn<T>(x: T): Num { let g = fn<U>(u: U, t: T): U {u}; g(1, x) + g("a", x).len() }; f(true)', 2, ArkNumberTraitType],
   // A generic function used without a `let'.
   ['(fn<T>(x: T): T {x})(4)', 4, ArkNumberTraitType],
@@ -1033,7 +1035,7 @@ testGroup('Mutually recursive generic functions', [
   ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} } and let b = fn<U>(y: U, n: Num): U { if n == 0 {y} else {a(y, n - 1)} }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
   ['let a = fn<T>(x: T, n: Num): Num { if n == 0 {0} else {b([x], n - 1) + 1} } and let b = fn<T>(x: T, n: Num): Num { if n == 0 {0} else {a("a", n - 1) + a(true, n - 1)} }; a(1, 3)', 3, ArkNumberTraitType],
   // One is not generic.
-  ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(n - 1); x} } and let b = fn(n: Num): Num { a(n, 0) + a("a", 0).len() }; b(1) + a("a", 1).len()', 3, ArkNumberTraitType],
+  ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {let _ = b(n - 1); x} } and let b = fn(n: Num): Num { a(n, 0) + a("a", 0).len() }; b(1) + a("a", 1).len()', 3, ArkNumberTraitType],
   // The result type of one is inferred, whichever comes first.
   ['let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} } and let b = fn<T>(x: T, n: Num) { a(x, n) }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
   ['let b = fn<T>(x: T, n: Num) { a(x, n) } and let a = fn<T>(x: T, n: Num): T { if n == 0 {x} else {b(x, n - 1)} }; a(1, 3) + b("hi", 2).len()', 3, ArkNumberTraitType],
@@ -1070,9 +1072,9 @@ Line 1, col 80:
 
 Type of function body does not match function return type`)
 
-testCompileError('Mutually recursive generic function used before its return type is known', 'let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { a(y); y }', `\
+testCompileError('Mutually recursive generic function used before its return type is known', 'let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { let _ = a(y); y }', `\
 Line 1, col 23:
-> 1 | let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { a(y); y }
+> 1 | let a = fn<T>(x: T) { b(x); x } and let b = fn<U>(y: U) { let _ = a(y); y }
                             ^
 
 Cannot infer the type of \`b' for its use here: declare the types of its parameters and its return type`)
@@ -1881,8 +1883,8 @@ testGroup('Associated functions of type parameters', [
   [`${defaults}let orElse = fn<T: Default>(o: Option<T>): T { match o { Some { value } => value; None => T.default() } }; let m = {"a": 1}; [orElse(m.get("a")), orElse(m.get("b"))]`, [1, 7], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // One generic function may call another, or itself.
   [`${defaults}${make}let two = fn<U: Default>(): List<U> { [make(), make()] }; two().get(0) + 1`, 8, ArkNumberTraitType],
-  [`${defaults}let rep = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { rep(n - 1).push(T.default()) } }; rep(3).get(2) + 1`, 8, ArkNumberTraitType],
-  [`${defaults}let a = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { b(n - 1).push(T.default()) } } and let b = fn<U: Default>(n: Num): List<U> { if n == 0 { [] } else { a(n - 1).push(U.default()) } }; [a(3).get(2) + 1, b(2).get(1) + "a".len()]`, [8, 8], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  [`${defaults}let rep = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { rep(n - 1) + [T.default()] } }; rep(3).get(2) + 1`, 8, ArkNumberTraitType],
+  [`${defaults}let a = fn<T: Default>(n: Num): List<T> { if n == 0 { [] } else { b(n - 1) + [T.default()] } } and let b = fn<U: Default>(n: Num): List<U> { if n == 0 { [] } else { a(n - 1) + [U.default()] } }; [a(3).get(2) + 1, b(2).get(1) + "a".len()]`, [8, 8], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   // A generic function may be used as a value.
   [`${defaults}${make}let two = fn(f: fn(): P) { f().x + f().x }; two(make)`, 6, ArkNumberTraitType],
   [`${defaults}fn<T: Default>(x: T): T { T.default() }(4)`, 7, ArkNumberTraitType],
@@ -1998,7 +2000,7 @@ testGroup('Enums', [
   [`${shape}let e = Shape.Empty; [e == Shape.Empty, e != Shape.Empty]`, [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
   [`${shape}let c = Shape.Circle {radius = 1}; [c == c, c == Shape.Circle {radius = 1}]`, [true, false], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
   // Enums are scoped like structs.
-  [`${shape}let f = fn() { enum Shape { A; B }; Shape.A }; f(); Shape.Circle {radius = 1}`, {radius: 1}, ArkAnyType],
+  [`${shape}let f = fn() { enum Shape { A; B }; Shape.A }; let _ = f(); Shape.Circle {radius = 1}`, {radius: 1}, ArkAnyType],
   // An enum name does not clash with a variable name.
   [`${shape}let Shape = 3; Shape.Circle {radius = Shape}`, {radius: 3}, ArkAnyType],
   // Recursive enums.
@@ -2437,10 +2439,10 @@ testGroup('if without else', [
 
 testGroup('Evaluation order', [
   // Operands, receivers, functions and arguments are evaluated left to right.
-  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; f(1) + f(2) * f(3); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; f(1) < f(2); f(3) == f(4); l', [0, 1, 2, 3, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): List<Num> { f(n); [n] }; g(1).push(f(2)).push(f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): fn(a: Num, b: Num): Num { f(n); fn(a: Num, b: Num): Num { a } }; g(1)(f(2), f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let _ = f(1) + f(2) * f(3); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let _ = f(1) < f(2); let _ = f(3) == f(4); l', [0, 1, 2, 3, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): List<Num> { let _ = f(n); [n] }; g(1).push(f(2)); g(3).set(f(0), f(4)); l', [0, 1, 2, 3, 0, 4], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['let l = [0]; let f = fn(n: Num): Num { l.push(n); n }; let g = fn(n: Num): fn(a: Num, b: Num): Num { let _ = f(n); fn(a: Num, b: Num): Num { a } }; let _ = g(1)(f(2), f(3)); l', [0, 1, 2, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['let l = [1, 2, 3]; l.pop().unwrapOr(0) - l.pop().unwrapOr(0)', 1, ArkNumberTraitType],
   ['var x = 1; x + { x := 5; x }', 6, ArkNumberTraitType],
   ['var x = 1; let f = fn() { x := 5; x }; x + f()', 6, ArkNumberTraitType],
@@ -2449,10 +2451,10 @@ testGroup('Evaluation order', [
 testGroup('Built-in methods', [
   ['"abc".get(1)', 'b', ArkStringTraitType],
   ['"abc".len()', 3, ArkNumberTraitType],
-  ['var l = [1, 2, 3]; l.pop(); l', [1, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
+  ['var l = [1, 2, 3]; let _ = l.pop(); l', [1, 2], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['[1, 2, 3].pop().unwrapOr(0)', 3, ArkNumberTraitType],
   ['let l = [1, 2, 3]; let a = l.pop().unwrapOr(0); let b = l.pop().unwrapOr(0); [a, b, l.len()]', [3, 2, 1], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
-  ['let l = [1]; l.pop(); l.pop() is None', true, ArkBooleanTraitType],
+  ['let l = [1]; let _ = l.pop(); l.pop() is None', true, ArkBooleanTraitType],
   ['let l = [1]; l.set(1, 3); l', [1, 3], new ArkInstantiatedType(ArkListTraitType, [ArkNumberTraitType])],
   ['let m = {"a": 1}; [m.get("a") is Some, m.get("b") is None]', [true, true], new ArkInstantiatedType(ArkListTraitType, [ArkBooleanTraitType])],
   ['let m = {"a": 1}; let v = m.get("a"); if v is Some { v.value + 1 } else { 0 }', 2, ArkNumberTraitType],
@@ -2614,10 +2616,10 @@ Line 1, col 18:
 
 Gen takes 2 type arguments, but was given 1`)
 
-testCompileError('Resuming a generator that is sent numbers without an argument', 'let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }', `\
-Line 1, col 93:
-> 1 | let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }
-                                                                                                  ^~~~~~
+testCompileError('Resuming a generator that is sent numbers without an argument', 'let g = gen(): Step<Num, Num> { let _ = yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }', `\
+Line 1, col 101:
+> 1 | let g = gen(): Step<Num, Num> { let _ = yield 1 }; match g() { Done => 0; Yielded { next } => match next() { Done => 0; Yielded { value } => value } }
+                                                                                                          ^~~~~~
 
 Function with 1 parameters passed 0 arguments`)
 
@@ -2628,10 +2630,10 @@ Line 1, col 83:
 
 Expecting Void found Num`)
 
-testCompileError('Resuming a generator with an argument of the wrong type', 'let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }', `\
-Line 1, col 94:
-> 1 | let g = gen(): Step<Num, Num> { yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }
-                                                                                                   ^~~
+testCompileError('Resuming a generator with an argument of the wrong type', 'let g = gen(): Step<Num, Num> { let _ = yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }', `\
+Line 1, col 102:
+> 1 | let g = gen(): Step<Num, Num> { let _ = yield 1 }; match g() { Done => 0; Yielded { next } => { next("a"); 1 } }
+                                                                                                           ^~~
 
 Expecting Num found Str`)
 
@@ -2734,7 +2736,7 @@ Line 1, col 47:
 Foo is not an enum`)
 
 test('A step of a generator can be resumed more than once', async (t) => {
-  const exp = compile('let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => g(); Yielded { next } => { next(); next() } }')
+  const exp = compile('let g = gen(): Num { var i = 0; loop { i := i + 1; yield i } }; match g() { Done => g(); Yielded { next } => { let _ = next(); next() } }')
   const step = await runWasm(arkToWasm(exp)) as ArkStruct
   t.is((step.get('value') as ArkNumberVal).val, 2n)
 })
@@ -3084,7 +3086,7 @@ testGroup('Type aliases', [
   ['struct S { type: Num }; let type = S {type = 1}; type.type', 1, ArkNumberTraitType],
   // A block that ends with an alias has no value.
   ['typealias A = Num', undefined, ArkVoidTraitType],
-  ['1; { typealias A = Num }', undefined, ArkVoidTraitType],
+  ['let _ = 1; { typealias A = Num }', undefined, ArkVoidTraitType],
 ])
 
 testGroup('Type aliases in expressions', [
@@ -3295,3 +3297,58 @@ Expecting Num found Str`)
 test('typealias used as a name', (t) => {
   t.throws(() => compile('let typealias = 1; typealias'), {message: /Expected an identifier/v})
 })
+
+// Test that the statement `statement', whose last use in `source' is followed by
+// `;' or ` }', is an error because it discards a value of type `type', but only
+// in strict mode.
+function testDiscarded(title: string, source: string, statement: string, type: string) {
+  const index = Math.max(...[';', ' }'].map((end) => source.lastIndexOf(statement + end)))
+  testCompileError(`Discarded value: ${title}`, source, `\
+Line 1, col ${index + 1}:
+> 1 | ${source}
+      ${' '.repeat(index)}^${'~'.repeat(statement.length - 1)}
+
+This statement discards a value of type ${type}: use \`let _ = ...' to discard it`, true)
+}
+
+testDiscarded('literal', '1; void', '1', 'Num')
+testDiscarded('call', 'let f = fn(): Num { 1 }; f(); 2', 'f()', 'Num')
+testDiscarded('end of a block', 'let g = fn(): Str { "a" }; { let x = 1; g() }; 2', 'g()', 'Str')
+testDiscarded('body of loop', 'let l = [1]; loop { if l.len() == 0 { break }; l.pop() }', 'l.pop()', 'Option<Num>')
+testDiscarded('body of for', 'let l = [1]; for i in range(1) { l.pop() }', 'l.pop()', 'Option<Num>')
+testDiscarded('body of a generator', 'gen(): Num { yield 1; [1] }', '[1]', 'List<Num>')
+testDiscarded('value sent to a generator', 'gen(): Step<Num, Num> { yield 1; void }', 'yield 1', 'Num')
+testDiscarded('result of a loop', 'loop { break 1 }; 2', 'loop { break 1 }', 'Num')
+testDiscarded('launch', 'launch { 1 }; 2', 'launch { 1 }', 'Operation<Num>')
+testDiscarded('type parameter', 'fn<T>(x: T): Num { x; 1 }', 'x', 'T')
+testDiscarded('and', 'true and false; 1', 'true and false', 'Bool')
+
+testGroup('Statements', [
+  // The value of an `if' or `match' used as a statement is dropped.
+  ['let l = [1, 2]; if true { l.pop() }; l', [1], ArkListTraitType],
+  ['let l = [1, 2]; if true { l.pop() } else { 3 }; l', [1], ArkListTraitType],
+  ['let l = [1, 2]; for i in range(2) { if i == 0 { l.pop() } }; l', [1], ArkListTraitType],
+  ['let l = [1, 2]; match l.pop() { Some { value } => value; None => "a" }; l', [1], ArkListTraitType],
+  // Values that are discarded explicitly.
+  ['let l = [1, 2, 3]; let _ = l.pop(); let _ = l.pop(); l', [1], ArkListTraitType],
+  ['let l = [1, 2]; for i in range(1) { let _ = l.pop() }; l', [1], ArkListTraitType],
+  // Statements that have no value.
+  ['let l = [1]; l.push(2); l.set(0, 3); l', [3, 2], ArkListTraitType],
+  ['let m = {1: 2}; m.set(3, 4); m.delete(1); [m.has(1), m.has(3)]', [false, true], ArkListTraitType],
+  ['struct P { var x: Num }; let p = P {x = 1}; p.x := 2; p.x', 2, ArkNumberTraitType],
+  ['{1: 2}.delete(1)', undefined, ArkVoidTraitType],
+  // A function that never returns.
+  ['let f = fn(n: Num) { if n == 0 { [1].get(n) }; f(n - 1) }; let g = fn() { f(0); 1 }; 2', 2, ArkNumberTraitType],
+])
+
+testCompileError('The value of an assignment is void', 'var x = 1; let y: Num = {x := 2}', `\
+Line 1, col 26:
+> 1 | var x = 1; let y: Num = {x := 2}
+                               ^~~~~~
+
+Expecting Num found Void`)
+
+testRelaxedGroup('Discarded values in relaxed mode', [
+  ['1; 2', 2, ArkNumberTraitType],
+  ['let f = fn(l: Any): Any { l.push(1); l.set(0, 2) }; f([])', undefined, ArkVoidTraitType],
+])

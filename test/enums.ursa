@@ -49,7 +49,7 @@ let toList = fn(t: Tree<Num>, l: List<Num>): List<Num> {
     match t {
         Leaf => l
         Node { left; value; right } => {
-            toList(left, l)
+            let _ = toList(left, l)
             l.push(value)
             toList(right, l)
         }

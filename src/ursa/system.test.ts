@@ -164,9 +164,9 @@ test('Dir.rename', async (t) => {
 
 for (const [source, message] of [
   ['d.lines("a")', /a' does not exist$/],
-  ['d.mkdir("a"); d.lines("a")', /a' is not a file$/],
+  ['let _ = d.mkdir("a"); d.lines("a")', /a' is not a file$/],
   ['d.rename("a", "b")', /a' does not exist$/],
-  ['d.mkdir("a"); d.rename("a", "../b")', /file name `..\/b' contains an invalid character$/],
+  ['let _ = d.mkdir("a"); d.rename("a", "../b")', /file name `..\/b' contains an invalid character$/],
 ] as Array<[string, RegExp]>) {
   test(`Dir error: ${source}`, async (t) => {
     const {stderr} = await inTempDir(source, {reject: false})

@@ -37,10 +37,10 @@ testGroup('Continuations: reset and shift', [
   ['reset(fn(p) { p.shift(fn(k) { k("a") + k("b") }) + "c" })', 'acbc', Str],
   ['reset(fn(p) { if p.shift(fn(k) { k(true) + k(false) }) { 1 } else { 20 } })', 21, Num],
   ['reset(fn(p) { p.shift(fn(k) { k(1.5.toFloat()) }) + 0.5 })', 2, ArkFloatTraitType],
-  ['reset(fn(p) { p.shift(fn(k) { k(void); k(void) }); 3 })', 3, Num],
+  ['reset(fn(p) { p.shift(fn(k) { let _ = k(void); k(void) }); 3 })', 3, Num],
   ['reset(fn(p) { p.shift(fn(k) { k([1, 2]) }).len() })', 2, Num],
   ['let r = reset; r(fn(p) { p.shift(fn(k) { k(1) + 1 }) })', 2, Num],
-  ['var n = 0; reset(fn(p: Prompt<Void>) { p.shift(fn(k: fn(x: Num): Void) { n := 1; void }); n := 2; void }); n', 1, Num],
+  ['var n = 0; reset(fn(p: Prompt<Void>) { let _ = p.shift(fn(k: fn(x: Num): Void) { n := 1; void }); n := 2; void }); n', 1, Num],
   // The body of a `shift' can call `shift' again.
   ['reset(fn(p) { 1 + p.shift(fn(k) { 10 * p.shift(fn(j) { j(k(1)) + 5 }) }) })', 25, Num],
   // The continuation has its own `reset'.
@@ -55,7 +55,7 @@ testGroup('Continuations: types of number', [
   // Variables with each representation are kept.
   [`let f = fn(p: Prompt<List<Num>>): List<Num> {
       let a: Int8 = 100; let b: UInt64 = 18446744073709551615; let c: Float32 = 0.5; let z = 1 + 2i
-      let x = a + p.shift(fn(k: fn(x: Int8): List<Num>) { k(1); k(2) })
+      let x = a + p.shift(fn(k: fn(x: Int8): List<Num>) { let _ = k(1); k(2) })
       let y = c * p.shift(fn(k: fn(x: Float32): List<Num>) { k(2) })
       let w = z * p.shift(fn(k: fn(x: Complex<Num>): List<Num>) { k(1i) })
       [x.toNum(), y.toNum(), w.re, w.im, if b == 18446744073709551615 { 1 } else { 0 }]
@@ -89,14 +89,14 @@ testGroup('Continuations: order of evaluation', [
 
 testGroup('Continuations: loops and variables', [
   [`${log}reset(fn(p) { var t = 0; for i in range(4) { if i == 2 { continue }; t := t + ask(p, i) }; t })`, 40, Num],
-  [`${log}reset(fn(p) { var i = 0; loop { i := i + 1; if ask(p, i) == 30 { break i }; ask(p, 0) } })`, 3, Num],
+  [`${log}reset(fn(p) { var i = 0; loop { i := i + 1; if ask(p, i) == 30 { break i }; let _ = ask(p, 0) } })`, 3, Num],
   [`${log}let f = fn(p: Prompt<Num>): Num { loop { loop { if ask(p, 1) == 10 { return 7 } } } }; reset(fn(p) { f(p) + 1 })`, 8, Num],
   // Each resumption has its own copy of the variables.
   [`${choose}reset(fn(p) { var n = 0; for i in range(3) { n := n * 10 + choose(p, [1, 2]) }; [n] })`, [111, 112, 121, 122, 211, 212, 221, 222], listOf(Num)],
   [`${choose}let f = fn(p: Prompt<List<Num>>, n: Num): Num { var a = n; a := a + choose(p, [1, 2]); a := a * choose(p, [1, 10]); a }
     reset(fn(p) { [f(p, 5)] })`, [6, 60, 7, 70], listOf(Num)],
   // A variable outside the `reset' is not part of the continuation.
-  [`${choose}var n = 0; reset(fn(p) { choose(p, [1, 2, 3]); n := n + 1; [n] })`, [1, 2, 3], listOf(Num)],
+  [`${choose}var n = 0; reset(fn(p) { let _ = choose(p, [1, 2, 3]); n := n + 1; [n] })`, [1, 2, 3], listOf(Num)],
   // A `shift' whose function ends by resuming the continuation does not need more stack.
   ['reset(fn(p) { var t = 0; for i in range(100000) { t := t + p.shift(fn(k) { k(1) }) }; t })', 100_000, Num],
   // The same, when it is in a function called by that function, or goes past another `reset'.
@@ -105,7 +105,7 @@ testGroup('Continuations: loops and variables', [
   // A captured variable matters only if it is in scope, and the function is resumed twice.
   ['reset(fn(p) { var n = 1; let f = fn() { n := n + 1 }; f(); p.shift(fn(k) { k(void) }); f(); n })', 3, Num],
   [`${choose}reset(fn(p) { let a = { var n = 1; let f = fn() { n := n + 1 }; f(); n }; [a + choose(p, [1, 2])] })`, [3, 4], listOf(Num)],
-  [`${choose}reset(fn(p) { let n = choose(p, [1, 2]); let f = fn(): Num { n }; choose(p, [0, 0]); [f()] })`, [1, 1, 2, 2], listOf(Num)],
+  [`${choose}reset(fn(p) { let n = choose(p, [1, 2]); let f = fn(): Num { n }; let _ = choose(p, [0, 0]); [f()] })`, [1, 1, 2, 2], listOf(Num)],
 ])
 
 testGroup('Continuations: functions', [
@@ -174,7 +174,7 @@ testGroup('Continuations: lists', [
   [`${choose}reset(fn(p) { [[1, 2].map(fn(n) { (n * choose(p, [1, 5])).toString() }).join(" ")] })`, ['1 2', '1 10', '5 2', '5 10'], listOf(Str)],
   [`${choose}reset(fn(p) { [[1, 2].filter(fn(n) { choose(p, [true, false]) }).len()] })`, [2, 1, 1, 0], listOf(Num)],
   [`${choose}let l: List<Num> = []; reset(fn(p) { [l.map(fn(n) { choose(p, [n]) }).len(), l.filter(fn(n) { choose(p, [true]) }).len()] })`, [0, 0], listOf(Num)],
-  [`${log}reset(fn(p) { let l = [1.5.toFloat(), 2.toFloat()].map(fn(x) { ask(p, 1); x + x }); (l.get(0) + l.get(1)).floor().toString().len() })`, 1, Num],
+  [`${log}reset(fn(p) { let l = [1.5.toFloat(), 2.toFloat()].map(fn(x) { let _ = ask(p, 1); x + x }); (l.get(0) + l.get(1)).floor().toString().len() })`, 1, Num],
 ])
 
 testGroup('Continuations: tasks', [

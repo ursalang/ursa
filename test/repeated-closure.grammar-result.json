@@ -41,7 +41,8 @@
               "type": "SumExp_plus"
             },
             "type": "Assignment_ass"
-          }
+          },
+          "tot"
         ],
         "type": "Fn"
       },

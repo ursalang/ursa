@@ -14,7 +14,8 @@ print(numbers.pop().unwrapOr(0))
 
 // An empty list needs a type.
 let words: List<Str> = []
-words.push("hello").push("world")
+words.push("hello")
+words.push("world")
 print(words.join(" "))
 
 // Copy part of a list.

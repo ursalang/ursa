@@ -104,7 +104,7 @@ testGroup('The type of a number is inferred from its uses', [
 
 testGroup('Lists and maps of Floats', [
   [`${x}let l = [x]; l.push(1); l.set(0, 3); l.push(x); l.sorted()`, [1, 2, 3], listOf(Float)],
-  [`${x}let m = {x: "a"}; [m.has(2), m.has(3), m.set(0, "b").has(-0 * x)]`, [true, false, true], listOf(Bool)],
+  [`${x}let m = {x: "a"}; m.set(0, "b"); [m.has(2), m.has(3), m.has(-0 * x)]`, [true, false, true], listOf(Bool)],
   [`${x}let m = {x: "a"}; var t: Float = 0; for k in m.keys() { t := t + k }; t`, 2, Float],
 ])
 
@@ -112,7 +112,7 @@ testRelaxedGroup('Num and Float: values whose type is not known', [
   // A Num and a Float are not equal.
   ['let f = fn(a: Any, b: Any): Bool { a == b }; [f(1, 1), f(1, 1.toFloat()), f(1.toFloat(), 1.toFloat())]', [true, false, true], listOf(Bool)],
   ['let f = fn(a: Any): Any { a * a }; [f(3), f(1.5.toFloat())]', [9, 2.25], listOf(ArkAnyType)],
-  [`${x}let m: Map<Any, Str> = {}; m.set(2, "a").set(x, "b"); [m.get(2).unwrapOr(""), m.get(x).unwrapOr("")]`, ['a', 'b'], listOf(Str)],
+  [`${x}let m: Map<Any, Str> = {}; m.set(2, "a"); m.set(x, "b"); [m.get(2).unwrapOr(""), m.get(x).unwrapOr("")]`, ['a', 'b'], listOf(Str)],
   ['let f = fn(a: Any): Any { a.toFloat() }; f(3)', 3, ArkAnyType],
   // A Float can be passed to JavaScript, in a list or map too.
   [`${x}use js.structuredClone; structuredClone({x: [x]})`, new Map([[2, [2]]]), ArkAnyType],

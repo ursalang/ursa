@@ -38,7 +38,7 @@ test('A temporary directory is deleted at the end of the program', async (t) => 
 
 test('A temporary directory is deleted after an error', async (t) => {
   const root = tempRoot(t)
-  const {stderr, exitCode} = await eval_(root, 'tempDir(); launch {tempDir(); sleep(1000000)}; [1].get(3)', {reject: false})
+  const {stderr, exitCode} = await eval_(root, 'let _ = tempDir(); let _ = launch {let _ = tempDir(); sleep(1000000)}; [1].get(3)', {reject: false})
   t.regex(stderr as string, /no element at index 3/)
   t.is(exitCode, 1)
   t.deepEqual(fs.readdirSync(root), [])
@@ -53,7 +53,7 @@ test('A temporary directory is deleted when its task is stopped', async (t) => {
     n
   }
   let task = launch {
-    launch {tempDir(); sleep(1000000)}
+    let _ = launch {let _ = tempDir(); sleep(1000000)}
     print(count())
   }
   await task
@@ -107,7 +107,7 @@ for (const [when, source] of [['waits', 'sleep(1000000)'], ['computes', 'loop {}
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGKILL'] as const) {
     test(`Temporary directories are deleted when ${signal} stops a program while it ${when}`, async (t) => {
       const root = tempRoot(t)
-      const proc = eval_(root, `tempDir().mkdir("a"); launch {tempDir(); sleep(1000000)}; print("ready"); ${source}`, {reject: false})
+      const proc = eval_(root, `let _ = tempDir().mkdir("a"); let _ = launch {let _ = tempDir(); sleep(1000000)}; print("ready"); ${source}`, {reject: false})
       proc.stdout!.once('data', () => {
         t.is(fs.readdirSync(root).length, 2)
         proc.kill(signal)

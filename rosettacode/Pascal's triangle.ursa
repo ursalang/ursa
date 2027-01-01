@@ -7,7 +7,8 @@ let pascal = fn(n: Num): Void {
         print("")
         let next = [1]
         for j in range(i) { next.push(row.get(j) + row.get(j + 1)) }
-        row := next.push(1)
+        next.push(1)
+        row := next
     }
 }
 

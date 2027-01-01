@@ -4,9 +4,9 @@ root.set("hello", File { contents = "Hello, world!" })
 let files = {"a": File { contents = "abc" }, "z": File { contents = "xyz" }, "tmp": File { contents = "to be deleted" }}
 root.set("foo", Subdir { entries = files })
 let sub = root.dir("foo")
-sub.delete("tmp")
+let _ = sub.delete("tmp")
 root.mkdir("gone").set("x", File { contents = "y" })
-root.delete("gone")
+let _ = root.delete("gone")
 for name in root.dir("foo").keys() {
   print(name)
 }

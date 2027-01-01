@@ -834,7 +834,7 @@ export class Runtime {
       this.func('newList', {}, [anyref], {}, (a) => a`
         i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`),
       this.func('push', {...list, v: anyref}, [], {}, (a) => a`
-        ${theList} local.get $v ${this.listMethod('push', false)!.code} drop`),
+        ${theList} local.get $v call ${this.addListItem(false)} drop`),
       this.func('newBytes', list, [anyref], {}, () => asm`${theList} call ${this.bytesFromList()}`),
       this.lateFunc('newObject', {id: i32, ...list}, [anyref], {}, (a) => a`
         ${this.builtinVariants().flatMap((variant) => {
@@ -1733,6 +1733,23 @@ export class Runtime {
       end`)
   }
 
+  // Set the item $i of the list $l to $v, which is a Float if `ofFloats'.
+  private setItem(a: Assembler, ofFloats: boolean): Code {
+    const set = a`local.get $l local.get $i local.get $v ${this.convert(ofFloats ? 'Float' : 'Any', 'Any')} call ${this.setListItem()}`
+    return ofFloats
+      ? a`${this.isFloats(a)} if void ${this.floats(a)} local.get $i local.get $v array.set ${this.floatsType} else ${set} end`
+      : set
+  }
+
+  // Add an item to the end of a list, and return the list.
+  addListItem(ofFloats: boolean): Func {
+    const {listRef: list} = this
+    return this.func(`List.push${ofFloats ? ' of Floats' : ''}`, {l: list, v: ofFloats ? f64 : anyref}, [list], {i: i32}, (a) => a`
+      local.get $l call ${this.extendList()} local.set $i
+      ${this.setItem(a, ofFloats)}
+      local.get $l`)
+  }
+
   private listMethod(name: string, ofFloats: boolean): BuiltinMethod | undefined {
     const {listRef: list} = this
     const item: Rep = ofFloats ? 'Float' : 'Any'
@@ -1740,14 +1757,7 @@ export class Runtime {
     const suffix = ofFloats ? ' of Floats' : ''
     const index = (a: Assembler, method: string, end: Code) => a`
       local.get $n ${end} call ${this.checkIndex(method)}`
-    // Set the item $i to $v.
-    const setItem = (a: Assembler) => {
-      const set = a`local.get $l local.get $i local.get $v ${this.convert(item, 'Any')} call ${this.setListItem()}`
-      return ofFloats
-        ? a`${this.isFloats(a)} if void ${this.floats(a)} local.get $i local.get $v array.set ${this.floatsType} else ${set} end`
-        : set
-    }
-    const push = name === 'push' ? [] : this.listMethod('push', false)!.code
+    const push = asm`call ${this.addListItem(false)}`
     const newList = asm`i32.const 0 array.new_default ${this.itemsType} i32.const 0 struct.new ${this.listType}`
     switch (name) {
       case 'len':
@@ -1761,17 +1771,13 @@ export class Runtime {
           local.get $l local.get $i call ${this.listItem()} ${this.convert('Any', item)}`)}`, ['Num'])
       case 'set':
         // Setting the element after the last extends the list.
-        return binary('List', asm`call ${this.func(`List.set${suffix}`, {l: list, n: anyref, v: itemType}, [list], {i: i32}, (a) => a`
+        return binary('Void', asm`call ${this.func(`List.set${suffix}`, {l: list, n: anyref, v: itemType}, [], {i: i32}, (a) => a`
           ${index(a, 'set', a`local.get $l ${this.listLength()} i32.const 1 i32.add`)}
           local.tee $i local.get $l ${this.listLength()} i32.eq
           if void local.get $l call ${this.extendList()} drop end
-          ${setItem(a)}
-          local.get $l`)}`, ['Num', item])
+          ${this.setItem(a, ofFloats)}`)}`, ['Num', item])
       case 'push':
-        return binary('List', asm`call ${this.func(`List.push${suffix}`, {l: list, v: itemType}, [list], {i: i32}, (a) => a`
-          local.get $l call ${this.extendList()} local.set $i
-          ${setItem(a)}
-          local.get $l`)}`, [item])
+        return binary('Void', asm`call ${this.addListItem(ofFloats)} drop`, [item])
       case 'pop':
         return unary(this.repOf(globalTypes.get('Option')!), asm`call ${this.func('List.pop', {l: list}, [this.objectRef], {i: i32}, (a) => a`
           local.get $l ${this.listLength()} i32.const 1 i32.sub local.tee $i i32.const 0 i32.lt_s
@@ -2007,7 +2013,15 @@ export class Runtime {
       local.get $items local.get $items array.len struct.new ${this.listType}`)} ${this.listIter()}`
   }
 
-  mapMethod(name: string): BuiltinMethod | undefined {
+  // Set an item of a map, and return the map.
+  setMapItem(): Func {
+    return this.func('Map.set', {m: externref, k: anyref, v: anyref}, [externref], {}, (a) => a`
+      local.get $m local.get $k call ${this.toKey()}
+      local.get $v call ${this.imported('map', 'set', [externref, externref, anyref], [])}
+      local.get $m`)
+  }
+
+  private mapMethod(name: string): BuiltinMethod | undefined {
     const key = (a: Assembler) => a`local.get $m local.get $k call ${this.toKey()}`
     const value = (a: Assembler) => a`local.get $m local.get $k call ${this.mapGetValue()}`
     const step = this.repOf(ArkStepType)
@@ -2025,13 +2039,10 @@ export class Runtime {
             end`,
         )}`, ['Any'])
       case 'set':
-        return binary('Map', asm`call ${this.func('Map.set', {m: externref, k: anyref, v: anyref}, [externref], {}, (a) => a`
-          ${key(a)} local.get $v call ${this.imported('map', 'set', [externref, externref, anyref], [])}
-          local.get $m`)}`, ['Any', 'Any'])
+        return binary('Void', asm`call ${this.setMapItem()} drop`, ['Any', 'Any'])
       case 'delete':
-        return binary('Map', asm`call ${this.func('Map.delete', {m: externref, k: anyref}, [externref], {}, (a) => a`
-          ${key(a)} call ${this.imported('map', 'delete', [externref, externref], [])}
-          local.get $m`)}`, ['Any'])
+        return binary('Void', asm`call ${this.func('Map.delete', {m: externref, k: anyref}, [], {}, (a) => a`
+          ${key(a)} call ${this.imported('map', 'delete', [externref, externref], [])}`)}`, ['Any'])
       case 'has':
         return binary('Bool', asm`call ${this.toKey()} call ${this.imported('map', 'has', [externref, externref], [i32])}`, ['Any'])
       case 'iter':
