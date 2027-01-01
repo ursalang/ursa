@@ -7,7 +7,7 @@ import {type Interval} from 'ohm-js'
 
 import {
   ArkArithTraitType, ArkBooleanTraitType, ArkBytesTraitType, ArkDirTraitType, ArkEqTraitType, ArkFloat32TraitType, ArkFloatTraitType, ArkListTraitType, ArkMapTraitType,
-  ArkNumberTraitType, ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes, intTypes,
+  ArkNumberTraitType, ArkPromptTraitType, ArkStepType, ArkStringTraitType, ArkStructTraitType, ArkVoidTraitType, builtinDescriptors, globalTypes, intTypes,
 } from '../data.js'
 import {ArkCompilerError} from '../error.js'
 import {type IntName, intNames, isIntName} from '../sized.js'
@@ -16,6 +16,7 @@ import {
   type ArkType, ArkUnknownType, prune, typeName,
 } from '../type.js'
 import {boxedFalse, boxedVoid, kinds} from './constants.js'
+import {Continuations} from './continuations.js'
 import {
   anyref, arrayref, type Assembler, assembler, type Code, externref, f32, f64, type Func, funcref, type Global, i32,
   i64, i8, ModuleBuilder, nonNullExtern, refNull, type ValType,
@@ -212,31 +213,33 @@ export class Runtime {
 
   // A closure: a struct whose first field is a function with the type given by
   // `codeType'. The closure of a function with captures has a subtype, with a
-  // field for each capture.
-  readonly closureType = this.module.structType([{type: funcref}])
+  // field for each capture. In a program that uses continuations, the second
+  // field is the suspendable version of the function, which has the same type, or
+  // null if it can't be suspended: see `Continuations'.
+  readonly closureFields: {type: ValType}[]
 
-  readonly closureRef = refNull(this.closureType)
+  readonly closureType: number
+
+  readonly closureRef: ValType
 
   // A descriptor: an id, which is 0 except for the descriptors of structs and
   // variants; the closures of its methods; and its other members, such as
   // associated functions. The latter are in arrays, indexed by the numbers
   // given to their names by `methodIndex' and `memberIndex'.
-  readonly methodsType = this.module.arrayType(this.closureRef)
+  readonly methodsType: number
 
   readonly membersType = this.module.arrayType(anyref)
 
-  readonly descriptorType = this.module.structType(
-    [{type: i32}, {type: refNull(this.methodsType)}, {type: refNull(this.membersType)}],
-  )
+  readonly descriptorType: number
 
-  readonly descriptorRef = refNull(this.descriptorType)
+  readonly descriptorRef: ValType
 
   // An object: the value of a struct or enum. Its first field is its
   // descriptor. Each struct, or variant of an enum, has a subtype, with a field
   // for each member.
-  readonly objectType = this.module.structType([{type: this.descriptorRef}])
+  readonly objectType: number
 
-  readonly objectRef = refNull(this.objectType)
+  readonly objectRef: ValType
 
   // A list: the array that holds its items, which may be longer than the list;
   // and its length. If every item so far is a Float, the array may be of f64s;
@@ -268,7 +271,7 @@ export class Runtime {
 
   // The closure of a function of the host: its first field is null, and its
   // second is the function.
-  private readonly hostClosureType = this.module.structType([{type: funcref}, {type: anyref}], this.closureType)
+  private readonly hostClosureType: number
 
   // The current task: see `callHost'.
   private readonly currentTask: Global
@@ -299,7 +302,22 @@ export class Runtime {
 
   private readonly memberCountBefore: number
 
-  constructor(private readonly shared: SharedState) {
+  // Undefined if the program does not use continuations.
+  readonly continuations: Continuations | undefined
+
+  constructor(private readonly shared: SharedState, usesContinuations: boolean) {
+    this.closureFields = Array.from({length: usesContinuations ? 2 : 1}, () => ({type: funcref}))
+    this.closureType = this.module.structType(this.closureFields)
+    this.closureRef = refNull(this.closureType)
+    this.methodsType = this.module.arrayType(this.closureRef)
+    this.descriptorType = this.module.structType(
+      [{type: i32}, {type: refNull(this.methodsType)}, {type: refNull(this.membersType)}],
+    )
+    this.descriptorRef = refNull(this.descriptorType)
+    this.objectType = this.module.structType([{type: this.descriptorRef}])
+    this.objectRef = refNull(this.objectType)
+    this.hostClosureType = this.module.structType([...this.closureFields, {type: anyref}], this.closureType)
+    this.continuations = usesContinuations ? new Continuations(this) : undefined
     this.methodCountBefore = shared.methodIndices.size
     this.memberCountBefore = shared.memberIndices.size
     this.usedSized = new Set(shared.isSession ? sizedReps : [])
@@ -390,6 +408,19 @@ export class Runtime {
   // Convert the value on the stack to pass it to JavaScript.
   toJs(rep: Rep): Code {
     return rep === 'Num' ? asm`call ${this.numbers.toHost()}` : []
+  }
+
+  // The index of the first field of a closure after its functions.
+  get firstCapture(): number {
+    return this.closureFields.length
+  }
+
+  // Make a closure of the given functions. If there is no suspendable version, the
+  // function is one that can't be suspended.
+  newClosure(func: Func, suspendable?: Func, captures: Code = [], type = this.closureType): Code {
+    const second = suspendable === undefined ? asm`ref.null funcref` : asm`ref.func ${suspendable}`
+    return asm`
+      ref.func ${func} ${this.continuations === undefined ? [] : second} ${captures} struct.new ${type}`
   }
 
   // The type of the function in a closure: it takes the closure and boxed
@@ -630,17 +661,22 @@ export class Runtime {
   // The same, for a value that the modules of a session must share. Its name is
   // that of a global variable of Ark, so is not the same as any of the names
   // given to a session's variables.
-  private sharedConstant(name: string, type: ValType, init: () => Code): Global {
+  private sharedConstant(name: string, type: ValType, init: () => Code, isMutable = false): Global {
     let global = this.constants.get(name)
     if (global === undefined) {
       global = this.sessionGlobal(name)
       if (global === undefined) {
-        global = this.module.addGlobal({type, isMutable: false, init: init()})
+        global = this.module.addGlobal({type, isMutable, init: init()})
         this.exportedGlobals.set(name, global)
       }
       this.constants.set(name, global)
     }
     return global
+  }
+
+  // The same, for a variable that starts as null.
+  sharedVariable(name: string, type: ValType): Global {
+    return this.sharedConstant(name, type, () => asm`ref.null ${type.length > 1 ? type.slice(1) : type}`, true)
   }
 
   // Import a global that was exported by an earlier module of a session.
@@ -692,7 +728,7 @@ export class Runtime {
   }
 
   private hostClosure(fn: Code): Code {
-    return asm`ref.null funcref ${fn} struct.new ${this.hostClosureType}`
+    return asm`${this.closureFields.flatMap(() => asm`ref.null funcref`)} ${fn} struct.new ${this.hostClosureType}`
   }
 
   private isHostObject(): Func {
@@ -705,11 +741,15 @@ export class Runtime {
   // errors, as then they would have no traceback; `result' does that.
   private callHost(func: Func, args: Code): Code {
     const task = this.currentTask
+    const context = this.continuations?.context
     return asm`
-      global.get ${task}
+      global.get ${task} ${context === undefined ? [] : asm`global.get ${context}`}
       global.get ${task} ${args} call ${func}
-      call ${this.func('resume task', {task: externref, outcome: externref}, [anyref], {}, (a) => a`
+      call ${this.func('resume task', {
+        task: externref, ...context && {context: context.type}, outcome: externref,
+      }, [anyref], {}, (a) => a`
         local.get $task global.set ${task}
+        ${context === undefined ? [] : a`local.get $context global.set ${context}`}
         local.get $outcome call ${this.host('result', [externref], [anyref])}`)}`
   }
 
@@ -746,19 +786,17 @@ export class Runtime {
   }
 
   // Call any closure with a list of arguments. Extra arguments are ignored,
-  // and missing ones are `void'.
-  apply(): Func {
-    return this.lateFunc('apply', {c: this.closureRef, l: this.listRef}, [anyref], {}, (a) => {
-      const code = a`local.get $c struct.get ${this.closureType} 0`
-      const callHost = this.usesHost
-        ? a`
-          ${code} ref.is_null
-          if void
-            ${this.callHost(
-              this.host('call', [externref, anyref, this.listRef], [externref]),
-              a`local.get $c ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} 1 local.get $l`,
-            )} return
-          end`
+  // and missing ones are `void'. If the function that calls the closure can be
+  // suspended, use the closure's suspendable version, if it has one.
+  apply(isSuspendable = false): Func {
+    return this.lateFunc(isSuspendable ? 'apply (suspendable)' : 'apply', {c: this.closureRef, l: this.listRef}, [anyref], {}, (a) => {
+      const code = a`local.get $c struct.get ${this.closureType} ${isSuspendable ? 1 : 0}`
+      const hostFn = a`local.get $c ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} ${this.firstCapture}`
+      const callNull = isSuspendable
+        ? a`local.get $c local.get $l call ${this.apply()}`
+        : this.callHost(this.host('call', [externref, anyref, this.listRef], [externref]), a`${hostFn} local.get $l`)
+      const callHost = isSuspendable || this.usesHost
+        ? a`${code} ref.is_null if void ${callNull} return end`
         : []
       const item = this.func('argument', {l: this.listRef, i: i32}, [anyref], {}, (a) => a`
         local.get $i local.get $l ${this.listLength()} i32.lt_s
@@ -813,9 +851,10 @@ export class Runtime {
       // If a value is a closure of a function of the host, get the function.
       this.func('hostFunction', {v: anyref}, [anyref], {}, (a) => a`
         local.get $v ref.cast ${this.closureType} struct.get ${this.closureType} 0 ref.is_null
-        if anyref local.get $v ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} 1 else ref.null any end`),
+        if anyref local.get $v ref.cast ${this.hostClosureType} struct.get ${this.hostClosureType} ${this.firstCapture} else ref.null any end`),
       this.func('run', {task: externref, c: anyref, l: anyref}, [anyref], {}, (a) => a`
         local.get $task global.set ${this.currentTask}
+        ${this.continuations === undefined ? [] : a`${this.continuations.noContext()} global.set ${this.continuations.context}`}
         local.get $c ref.cast ${this.closureType} local.get $l ref.cast ${this.listType} call ${this.apply()}`),
     ]
   }
@@ -1042,6 +1081,7 @@ export class Runtime {
       [this.boxedFloatType, ArkFloatTraitType],
       [this.listType, ArkListTraitType],
       [this.bytesType, ArkBytesTraitType],
+      ...this.continuations === undefined ? [] : [[this.continuations.promptType, ArkPromptTraitType] as [number, ArkType]],
     ]
     return this.lateFunc('descriptor of', {v: anyref}, [this.descriptorRef], {}, (a) => a`
       local.get $v ref.test ${this.objectType}
@@ -1245,7 +1285,7 @@ export class Runtime {
       }, (func) => {
         func.code = asm`local.get 1 ${this.convert('Any', 'Float')} ${code} ${this.convert('Float', 'Any')}`
       })
-      return asm`ref.func ${func} struct.new ${this.closureType}`
+      return this.newClosure(func)
     })}`
   }
 
@@ -1605,7 +1645,7 @@ export class Runtime {
   }
 
   // Get an item, boxed, given its index.
-  private listItem(): Func {
+  listItem(): Func {
     return this.func('item of list', {l: this.listRef, i: i32}, [anyref], {}, (a) => a`
       ${this.isFloats(a)}
       if anyref ${this.floats(a)} local.get $i array.get ${this.floatsType} ${this.convert('Float', 'Any')}
@@ -1676,19 +1716,19 @@ export class Runtime {
 
   // The Step of an iterator over a list, at an index.
   private listStep(): Func {
-    const closureType = this.module.structType([{type: funcref}, {type: this.listRef}, {type: i32}], this.closureType)
+    const closureType = this.module.structType([...this.closureFields, {type: this.listRef}, {type: i32}], this.closureType)
     const next = (): Func => this.helper('next item of list', {
       name: 'next item of list', type: this.codeType(1), locals: [], code: [],
     }, (func) => {
-      const field = (i: number) => asm`local.get 0 ref.cast ${closureType} struct.get ${closureType} ${i}`
-      func.code = asm`${field(1)} ${field(2)} call ${this.listStep()}`
+      const field = (i: number) => asm`local.get 0 ref.cast ${closureType} struct.get ${closureType} ${this.firstCapture + i}`
+      func.code = asm`${field(0)} ${field(1)} call ${this.listStep()}`
     })
     return this.func('step of list', {l: this.listRef, i: i32}, [this.objectRef], {}, (a) => a`
       local.get $i local.get $l ${this.listLength()} i32.ge_s
       if ${this.objectRef} ${this.newBuiltin('Step', 'Done')}
       else ${this.newBuiltin('Step', 'Yielded', a`
         local.get $l local.get $i call ${this.listItem()}
-        ref.func ${next()} local.get $l local.get $i i32.const 1 i32.add struct.new ${closureType}`)}
+        ${this.newClosure(next(), undefined, a`local.get $l local.get $i i32.const 1 i32.add`, closureType)}`)}
       end`)
   }
 
@@ -1810,20 +1850,20 @@ export class Runtime {
   }
 
   // Call a closure in a built-in method. Its arguments, and its result, are boxed.
-  private callClosure(arity: number): Func {
+  callClosure(arity: number, isSuspendable = false): Func {
     const type = this.codeType(arity)
     const params = Array.from({length: arity}, (_, i) => `x${i}`)
-    return this.func(`call closure ${arity}`, {
+    return this.func(`call closure ${arity}${isSuspendable ? ' (suspendable)' : ''}`, {
       c: this.closureRef, ...Object.fromEntries(params.map((name) => [name, anyref])),
     }, [anyref], {}, (a) => {
       const args = params.flatMap((_, i) => a`local.get ${i + 1}`)
-      const code = a`local.get $c struct.get ${this.closureType} 0`
+      const code = a`local.get $c struct.get ${this.closureType} ${isSuspendable ? 1 : 0}`
       return a`
         ${code} ref.test ${type}
         if anyref local.get $c ${args} ${code} ref.cast ${type} call_ref ${type}
         else
           local.get $c ${args} array.new_fixed ${this.itemsType} ${arity} i32.const ${arity} struct.new ${this.listType}
-          call ${this.apply()}
+          call ${this.apply(isSuspendable)}
         end`
     })
   }
@@ -2029,6 +2069,7 @@ export class Runtime {
         ${is(a, this.bytesType, kinds.Bytes)}
         ${is(a, this.listType, kinds.List)} ${is(a, this.objectType, kinds.object)}
         ${is(a, this.closureType, kinds.closure)}
+        ${this.continuations === undefined ? [] : is(a, this.continuations.promptType, kinds.prompt)}
         i32.const ${kinds.descriptor}`),
       this.func('toNum', v, [externref], {}, (a) => a`local.get $v call ${this.numbers.toHost()}`),
       this.func('toFloat', v, [f64], {}, (a) => a`local.get $v ${this.convert('Any', 'Float')}`),
@@ -2096,7 +2137,7 @@ export class Runtime {
               ${[rep, ...params].flatMap((p, i) => asm`local.get ${i + 1} ${this.convert('Any', p)}`)}
               ${code} ${this.convert(result, 'Any')}`
           })
-          this.init.push(...this.setMethod(this.builtinDescriptor(ty), name, asm`ref.func ${func} struct.new ${this.closureType}`))
+          this.init.push(...this.setMethod(this.builtinDescriptor(ty), name, this.newClosure(func, this.suspendableMethod(name, ty))))
         }
       }
     }
@@ -2111,6 +2152,18 @@ export class Runtime {
       done.add(ty)
       addMethods(ty)
     }
+    if (this.continuations !== undefined && this.dynamicMethods.has('shift')) {
+      this.init.push(...this.setMethod(this.builtinDescriptor(ArkPromptTraitType), 'shift', this.continuations.shift()))
+    }
+  }
+
+  // The suspendable version of a built-in method that calls a function.
+  private suspendableMethod(name: string, ty: ArkType): Func | undefined {
+    return this.continuations !== undefined && ty === ArkListTraitType && (name === 'map' || name === 'filter')
+      ? this.func(`List.${name} (boxed, suspendable)`, {c: this.closureRef, l: anyref, f: anyref}, [anyref], {}, (a) => a`
+        local.get $l ${this.convert('Any', 'List')} local.get $f ${this.convert('Any', 'Fn')}
+        ${this.continuations!.listMethod(name).code}`)
+      : undefined
   }
 
   // Finish the code, and return the functions that JavaScript needs.

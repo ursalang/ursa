@@ -19,7 +19,7 @@ import {
   ArkFnType, ArkInstantiatedType, type ArkStructType, type ArkType, prune, typeName,
 } from '../type.js'
 import {
-  anyref, assembler, type Branch, type Code, emptyBlock, f32, f64, type Func, funcref, type Global, i32, i64, Levels, type ModuleBuilder, refNull,
+  anyref, assembler, type Branch, type Code, emptyBlock, externref, f32, f64, type Func, funcref, type Global, i32, i64, Levels, type ModuleBuilder, refNull,
   type SourcePositions, type ValType,
 } from './encoder.js'
 import {
@@ -99,18 +99,21 @@ type FnState = {
   blocks: Block[]
   // For a function that can be suspended, how to do so.
   machine: Machine | undefined
+  // The variables in scope that would be shared by copies of the function's state,
+  // as closures may have captured them.
+  shared: Variable[]
   // A call after which the function has nothing to do but return its value.
   tailCall: ArkExp | undefined
 }
 
 type Block = {
-  kind: ArkLoop | 'continue' | 'if' | 'suspend'
+  kind: ArkLoop | 'continue' | 'if' | 'yield' | 'suspend'
   // The number of levels around the block: see `Levels'.
   level: number
 }
 
 // The state of the code generator for a function that is compiled to a state
-// machine: a generator.
+// machine: a generator, or the suspendable version of a function.
 type Machine = {
   levels: Levels
   // The locals, other than those that hold variables, whose values are needed
@@ -118,9 +121,11 @@ type Machine = {
   saved: number[]
   // The local that holds the value with which the function is resumed.
   input: number
-  // The local that holds the value which the function gives when it is
-  // suspended.
-  output: number
+  // For a generator, the local that holds the value it yields.
+  output: number | undefined
+  // For a function that may be suspended by a call, the local that holds the name of a
+  // variable because of which it can only be resumed once, or null.
+  sharedVariable: number | undefined
 }
 
 const asm = assembler([])
@@ -164,7 +169,7 @@ function defaultValue(type: ValType): Code {
 
 function newState(info: FnInfo, func: Func, paramCount: number): FnState {
   return {
-    info, func, paramCount, closureLocal: undefined, locals: new Map(), blocks: [], machine: undefined, tailCall: undefined,
+    info, func, paramCount, closureLocal: undefined, locals: new Map(), blocks: [], machine: undefined, shared: [], tailCall: undefined,
   }
 }
 
@@ -200,7 +205,13 @@ class Generator {
 
   private readonly funcs = new Map<FnInfo, Func>()
 
-  private readonly wrappers = new Map<FnInfo, Func>()
+  // The suspendable versions of functions: see `Continuations'.
+  private readonly suspendableFuncs = new Map<FnInfo, Func>()
+
+  // The functions in closures. These have the names of the functions they call.
+  private readonly wrappers = new Map<Func, Func>()
+
+  private readonly generators = new Map<FnInfo, (initial: Code) => Code>()
 
   // The globals that hold variables, and the closures of static functions.
   private readonly variableGlobals = new Map<Variable, Global>()
@@ -210,9 +221,9 @@ class Generator {
   private state!: FnState
 
   constructor(private readonly program: ArkExp, private readonly session?: CompilerSession) {
-    this.runtime = new Runtime(session?.shared ?? new SharedState(false))
+    this.info = new ProgramInfo(program, session !== undefined, session?.declarations.copy())
+    this.runtime = new Runtime(session?.shared ?? new SharedState(false), this.info.usesContinuations)
     this.module = this.runtime.module
-    this.info = new ProgramInfo(program, session?.declarations.copy())
   }
 
   compile(): WasmProgram {
@@ -285,7 +296,7 @@ class Generator {
 
   private closureTypeOf(fn: FnInfo): number {
     return this.module.structType(
-      [{type: funcref}, ...this.capturesOf(fn).map((v) => ({type: this.storageType(v)}))],
+      [...this.runtime.closureFields, ...this.capturesOf(fn).map((v) => ({type: this.storageType(v)}))],
       this.runtime.closureType,
     )
   }
@@ -309,6 +320,12 @@ class Generator {
   }
 
   // Variables.
+
+  // The type of a local variable or parameter.
+  private typeOfLocal(local: number): ValType {
+    const {func, paramCount} = this.state
+    return local < paramCount ? this.module.paramTypes(func.type)[local] : func.locals[local - paramCount]
+  }
 
   private newLocal(type: ValType): number {
     const {func, paramCount} = this.state
@@ -346,7 +363,7 @@ class Generator {
     if (v.owner === info) {
       return asm`local.get ${this.localOf(v)}`
     }
-    const index = this.capturesOf(info).indexOf(v) + 1
+    const index = this.capturesOf(info).indexOf(v) + this.runtime.firstCapture
     return asm`local.get ${closureLocal!} struct.get ${this.closureTypeOf(info)} ${index}`
   }
 
@@ -403,6 +420,12 @@ class Generator {
   }
 
   private fnBody(fn: FnInfo): Code {
+    return [...this.startFn(fn), ...this.runtime.tick(), ...this.tailExp(fn.body)]
+  }
+
+  // Use the current function's parameters for those of `fn'. Returns code that gets
+  // the closure, if there is one.
+  private startFn(fn: FnInfo): Code {
     const code: Code = []
     let index = 0
     if (!fn.isStatic) {
@@ -417,7 +440,82 @@ class Generator {
         index += 1
       }
     }
-    return [...code, ...this.runtime.tick(), ...this.tailExp(fn.body)]
+    return code
+  }
+
+  // The locals that hold the state of the function being compiled, when it has been.
+  private savedLocals(): number[] {
+    const {closureLocal, locals, machine} = this.state
+    return [...new Set([...closureLocal === undefined ? [] : [closureLocal], ...machine!.saved, ...locals.values()])]
+  }
+
+  // The suspendable version of a function. For a generator, it has the same
+  // parameters as the normal version. Otherwise, it has two more: the frame that is being
+  // resumed, or null; and the value with which it is resumed.
+  private suspendableFunc(fn: FnInfo): Func {
+    let func = this.suspendableFuncs.get(fn)
+    if (func === undefined) {
+      const {module} = this
+      const continuations = this.runtime.continuations!
+      const {type} = this.fnFunc(fn)
+      const params = module.paramTypes(type)
+      const results = this.runtime.results(this.returnRep(fn))
+      const isGenerator = fn.exp instanceof ArkGenerator
+      func = {
+        name: fn.name,
+        type: isGenerator ? type : module.funcType([...params, continuations.frameRef, anyref], results),
+        locals: [],
+        code: [],
+      }
+      module.addFunction(func)
+      this.suspendableFuncs.set(fn, func)
+      const outerState = this.state
+      this.state = newState(fn, func, params.length + (isGenerator ? 0 : 2))
+      func.code = isGenerator ? this.generatorStart(fn) : this.suspendableBody(fn, func, params)
+      this.state = outerState
+    }
+    return func
+  }
+
+  private suspendableBody(fn: FnInfo, func: Func, params: ValType[]): Code {
+    const continuations = this.runtime.continuations!
+    const [frame, input] = [params.length, params.length + 1]
+    const target = this.newLocal(i32)
+    const levels = new Levels(target)
+    const sharedVariable = this.newLocal(externref)
+    this.state.machine = {
+      levels, saved: [], input, output: undefined, sharedVariable,
+    }
+    const start = this.startFn(fn)
+    const body = this.inBlock('suspend', () => levels.level(() => this.tailExp(fn.body)))
+
+    const saved = [target, ...this.savedLocals()]
+    const frameType = continuations.frameSubtype(saved.map((local) => this.typeOfLocal(local)))
+    const rep = this.returnRep(fn)
+    const step = continuations.stepFunc(fn.name, frameType, () => asm`
+      ${params.flatMap(defaultValue)} local.get 0 local.get 1 call ${func}
+      ${rep === 'Never' ? asm`ref.null any` : this.runtime.convert(rep, 'Any')}`)
+    return asm`
+      local.get ${frame} ref.is_null
+      if void ${start}
+      else ${saved.flatMap((local, i) => asm`
+        local.get ${frame} ref.cast ${frameType} struct.get ${frameType} ${continuations.firstStateField + i} local.set ${local}`)}
+      end
+      ${this.runtime.tick()}
+      block void ${body} return end
+      ${continuations.addFrame(frameType, step, asm`local.get ${sharedVariable}`, saved.flatMap((local) => asm`local.get ${local}`))}
+      ${this.runtime.results(rep).flatMap(defaultValue)}`
+  }
+
+  // The body of the function that starts a generator. In the normal version, if the
+  // generator may call `shift', there is no `reset' that it can go to.
+  private generatorBody(fn: FnInfo, func: Func): Code {
+    if (!fn.maySuspend) {
+      return this.generatorStart(fn)
+    }
+    const params = this.module.paramTypes(func.type)
+    const start = this.runtime.continuations!.isolate(fn.name, this.suspendableFunc(fn), params, this.runtime.objectRef)
+    return asm`${params.flatMap((_, i) => asm`local.get ${i}`)} call ${start}`
   }
 
   // A generator is a state machine: see `Levels'. Its state is held in a
@@ -425,9 +523,24 @@ class Generator {
   // returns. Its fields, after its code, are the number of the resumption
   // point, and the values of the generator's local variables. The state is never
   // changed, so it can be resumed any number of times.
-  private generatorBody(fn: FnInfo, func: Func): Code {
+  private generatorStart(fn: FnInfo): Code {
+    let start = this.generators.get(fn)
+    if (start === undefined) {
+      const outerState = this.state
+      start = this.generator(fn)
+      this.state = outerState
+      this.generators.set(fn, start)
+    }
+    const closure = fn.isStatic ? [] : asm`local.get 0 ref.cast ${this.closureTypeOf(fn)}`
+    return start(closure)
+  }
+
+  // Compile a generator. The function returned gives the code that makes its first
+  // state and runs it, given the code for its closure, if it has one.
+  private generator(fn: FnInfo): (closure: Code) => Code {
     const {module, runtime} = this
-    const {closureType} = runtime
+    const {closureType, continuations} = runtime
+    const suspends = fn.maySuspend ? continuations : undefined
     // The function that runs the generator from a given state, until it next
     // yields or ends, and returns a Step.
     const stepRep = this.returnRep(fn)
@@ -439,56 +552,110 @@ class Generator {
       name: fn.name, type: runtime.codeType(1), locals: [], code: asm`local.get 0 local.get 1 call ${step}`,
     }
     module.addFunction(resume)
+    const normalResume = suspends?.isolate(`resume ${fn.name}`, resume, [runtime.closureRef, anyref], anyref)
 
     this.state = newState(fn, step, 2)
     const target = this.newLocal(i32)
     const machine: Machine = {
-      levels: new Levels(target), saved: [], input: 1, output: this.newLocal(anyref),
+      levels: new Levels(target),
+      saved: [],
+      input: 1,
+      output: this.newLocal(anyref),
+      sharedVariable: suspends && this.newLocal(externref),
     }
     this.state.machine = machine
-    const {locals} = this.state
     if (!fn.isStatic) {
       this.state.closureLocal = this.newLocal(refNull(this.closureTypeOf(fn)))
-      machine.saved.push(this.state.closureLocal)
     }
+    const {closureLocal} = this.state
     const params = fn.params.filter((p) => !this.isEmpty(p))
     const paramLocals = params.map((p) => this.localOf(p))
     const done = runtime.newBuiltin('Step', 'Done')
-    const body = this.inBlock('suspend', () => machine.levels.level(() => this.expAs(fn.body, 'Void')))
+    const body = this.inBlock('yield', () => this.inBlock('suspend', () => machine.levels.level(() => this.expAs(fn.body, 'Void'))))
 
-    const saved = [...new Set([...machine.saved, ...locals.values()])]
-    const types = saved.map((local) => step.locals[local - 2])
-    const stateType = module.structType([{type: funcref}, {type: i32}, ...types.map((type) => ({type}))], closureType)
+    const saved = this.savedLocals()
+    const types = saved.map((local) => this.typeOfLocal(local))
+    const stateType = module.structType([...runtime.closureFields, {type: i32}, ...types.map((type) => ({type}))], closureType)
     const stateLocal = this.newLocal(refNull(stateType))
-    const newState_ = (values: Code) => asm`ref.func ${resume} ${values} struct.new ${stateType}`
+    const newState_ = (values: Code) => (normalResume === undefined
+      ? runtime.newClosure(resume, undefined, values, stateType)
+      : runtime.newClosure(normalResume, resume, values, stateType))
+    const currentState = newState_([target, ...saved].flatMap((local) => asm`local.get ${local}`))
+    // When a call suspends the generator, the frame just has its state.
+    const suspend = suspends && (() => {
+      const frameType = suspends.frameSubtype([runtime.closureRef])
+      return asm`
+        ${suspends.addFrame(
+        frameType,
+        suspends.stepFunc('resume generator', frameType, (state) => asm`
+            ${state(0)} local.get 1 ${state(0)} struct.get ${closureType} 1 ref.cast ${runtime.codeType(1)} call_ref ${runtime.codeType(1)}`),
+        asm`local.get ${machine.sharedVariable!}`,
+        currentState,
+      )}
+        ${runtime.results(stepRep).flatMap(defaultValue)} return`
+    })()
     step.code = asm`
-      local.get 0 ref.cast ${stateType} local.tee ${stateLocal} struct.get ${stateType} 1 local.set ${target}
-      ${saved.flatMap((local, i) => asm`local.get ${stateLocal} struct.get ${stateType} ${i + 2} local.set ${local}`)}
-      block void ${body} ${done} return end
-      ${runtime.newBuiltin('Step', 'Yielded', asm`
-        local.get ${machine.output}
-        ${newState_([target, ...saved].flatMap((local) => asm`local.get ${local}`))}`)}`
+      local.get 0 ref.cast ${stateType} local.tee ${stateLocal} struct.get ${stateType} ${runtime.firstCapture} local.set ${target}
+      ${saved.flatMap((local, i) => asm`
+        local.get ${stateLocal} struct.get ${stateType} ${runtime.firstCapture + 1 + i} local.set ${local}`)}
+      block void block void ${body} ${done} return end ${suspend ?? asm`unreachable`} end
+      ${runtime.newBuiltin('Step', 'Yielded', asm`local.get ${machine.output!} ${currentState}`)}`
 
-    // The function itself makes the first state, and runs it.
     const firstParam = fn.isStatic ? 0 : 1
-    const initialValues = saved.flatMap((local, i) => {
-      if (local === this.state.closureLocal) {
-        return asm`local.get 0 ref.cast ${this.closureTypeOf(fn)}`
-      }
-      const param = paramLocals.indexOf(local)
-      return param === -1 ? defaultValue(types[i]) : asm`local.get ${param + firstParam}`
-    })
-    func.locals = []
-    return asm`
-      ${newState_(asm`i32.const 0 ${initialValues}`)} ${runtime.convert('Void', 'Any')} call ${step}`
+    return (closure) => {
+      const initialValues = saved.flatMap((local, i) => {
+        if (local === closureLocal) {
+          return closure
+        }
+        const param = paramLocals.indexOf(local)
+        return param === -1 ? defaultValue(types[i]) : asm`local.get ${param + firstParam}`
+      })
+      return asm`
+        ${newState_(asm`i32.const 0 ${initialValues}`)} ${runtime.convert('Void', 'Any')} call ${step}`
+    }
   }
 
   private yield(exp: ArkYield, rep: Rep): Code {
     const {input, output, levels} = this.state.machine!
     return asm`
-      ${this.expAs(exp.exp, 'Any')} local.set ${output}
-      ${levels.suspend(asm`br ${this.branchTo('suspend')}`)}
+      ${this.expAs(exp.exp, 'Any')} local.set ${output!}
+      ${levels.suspend(asm`br ${this.branchTo('yield')}`)}
       local.get ${input} ${this.runtime.convert('Any', rep, exp.sourceLoc)}`
+  }
+
+  // Code to go after a call that may suspend the function, whose result, with the given
+  // representation, is on the stack. If the function called was suspended, so
+  // is this one. When this one is resumed, it is with the result of the call.
+  private afterCall(rep: Rep, loc: Interval | undefined): Code {
+    const {machine, shared} = this.state
+    const {input, levels} = machine!
+    const {runtime} = this
+    const [type] = runtime.results(rep) as (ValType | undefined)[]
+    const result = type && this.newLocal(type)
+    const suspend = this.inBlock('if', () => asm`
+      ${shared.length === 0
+        ? asm`ref.null externref`
+        : runtime.stringConstant(shared.at(-1)!.name)} local.set ${machine!.sharedVariable!}
+      br ${this.branchTo('suspend')}`)
+    return asm`
+      ${result === undefined ? [] : asm`local.set ${result}`}
+      ${levels.suspendIf(runtime.continuations!.isSuspended(), suspend, result === undefined
+        ? []
+        : asm`local.get ${input} ${runtime.convert('Any', rep, loc)} local.set ${result}`)}
+      ${result === undefined ? [] : asm`local.get ${result}`}`
+  }
+
+  // Whether the current version of a function may be suspended when it evaluates an
+  // expression.
+  private suspends(exp: ArkExp): boolean {
+    const {machine} = this.state
+    return machine !== undefined && this.info.suspends(exp, machine.sharedVariable !== undefined)
+  }
+
+  // Whether the current version of a function may be suspended by a call itself,
+  // not counting its arguments.
+  private callSuspends(exp: ArkCall | ArkInvoke): boolean {
+    return this.state.machine?.sharedVariable !== undefined && this.info.callMaySuspend(exp)
   }
 
   // Code to evaluate an expression that contains one which suspends the
@@ -496,7 +663,7 @@ class Generator {
   // each operand, up to the last that suspends, and keep its value in a local.
   private expWithSuspension(exp: ArkExp): Code {
     const {operands, replace} = operandsOf(exp)
-    const lastIndex = operands.findLastIndex((operand) => this.info.suspends(operand))
+    const lastIndex = operands.findLastIndex((operand) => this.suspends(operand))
     const code: Code = []
     const newOperands = operands.map((operand, i) => {
       if (i > lastIndex || this.isStable(operand)) {
@@ -508,7 +675,11 @@ class Generator {
       code.push(...this.exp(operand), ...local === undefined ? [] : asm`local.set ${local}`)
       return new Temporary(typeOf(operand), local, operand.sourceLoc)
     })
-    return [...code, ...this.exp(replace(newOperands))]
+    const newExp = replace(newOperands)
+    if (this.state.tailCall === exp) {
+      this.state.tailCall = newExp
+    }
+    return [...code, ...this.exp(newExp)]
   }
 
   // Whether an expression has no effects, and always has the same value, so that
@@ -537,12 +708,12 @@ class Generator {
     const exp = desugar(exp_)
     const {info, machine} = this.state
     const rep = this.returnRep(info)
-    if (machine === undefined) {
+    if (machine?.output === undefined) {
       if (exp instanceof ArkSequence) {
         return exp.exps.flatMap((e, i) => (i < exp.exps.length - 1 ? this.expAs(e, 'Void') : this.tailExp(e)))
       }
       if (exp instanceof ArkLet) {
-        return [...this.letVariables(exp), ...this.tailExp(exp.body)]
+        return this.let(exp, () => this.tailExp(exp.body))
       }
       if (exp instanceof ArkIf && exp.elseExp !== undefined) {
         const {elseExp} = exp
@@ -550,7 +721,11 @@ class Generator {
       }
       if (exp instanceof ArkCall || exp instanceof ArkInvoke) {
         const callee = this.info.calleeOfCall(exp)
-        if (callee !== undefined && this.returnRep(callee) === rep && this.info.mayCall(callee, info)) {
+        const isTailCall = callee === undefined
+          // It may resume a continuation: see `Continuations.resumeLater'.
+          ? exp instanceof ArkCall && exp.args.length === 1 && this.callSuspends(exp)
+          : this.returnRep(callee) === rep && this.info.mayCall(callee, info)
+        if (isTailCall) {
           this.state.tailCall = exp
         }
       }
@@ -562,21 +737,37 @@ class Generator {
     return this.runtime.repOf(fn.returnType)
   }
 
-  // The function in a function's closure: see `Runtime.codeType'.
-  private wrapper(fn: FnInfo): Func {
-    let func = this.wrappers.get(fn)
+  // The functions in a function's closure: see `Runtime.closureType'.
+  private wrappersOf(fn: FnInfo): [Func, Func | undefined] {
+    return [
+      this.wrapper(fn, this.fnFunc(fn), []),
+      fn.maySuspend
+        ? this.wrapper(fn, this.suspendableFunc(fn), this.notResumed(fn))
+        : undefined,
+    ]
+  }
+
+  // The extra arguments of a function's suspendable version when it is called.
+  private notResumed(fn: FnInfo): Code {
+    return fn.exp instanceof ArkGenerator ? [] : asm`ref.null ${this.runtime.continuations!.frameType} ref.null any`
+  }
+
+  // The function in a closure: see `Runtime.codeType'.
+  private wrapper(fn: FnInfo, callee: Func, extraArgs: Code): Func {
+    let func = this.wrappers.get(callee)
     if (func === undefined) {
       func = {
         name: fn.name, type: this.runtime.codeType(fn.params.length), locals: [], code: [],
       }
       this.module.addFunction(func)
-      this.wrappers.set(fn, func)
+      this.wrappers.set(callee, func)
       const params = fn.params.flatMap((p, i) => (
         asm`local.get ${i + 1} ${this.runtime.convert('Any', this.repOfVariable(p))}`
       ))
+      const rep = this.returnRep(fn)
       func.code = asm`
-        ${fn.isStatic ? [] : asm`local.get 0`} ${params} call ${this.fnFunc(fn)}
-        ${this.runtime.convert(this.returnRep(fn), 'Any')}`
+        ${fn.isStatic ? [] : asm`local.get 0`} ${params} ${extraArgs} call ${callee}
+        ${rep === 'Never' ? asm`ref.null any` : this.runtime.convert(rep, 'Any')}`
     }
     return func
   }
@@ -588,7 +779,7 @@ class Generator {
       // Set the code later, as the function may refer to its own closure.
       global = this.module.addGlobal({type: this.runtime.closureRef, isMutable: false, init: []})
       this.closureGlobals.set(fn, global)
-      global.init = asm`ref.func ${this.wrapper(fn)} struct.new ${this.runtime.closureType}`
+      global.init = this.runtime.newClosure(...this.wrappersOf(fn))
     }
     return global
   }
@@ -599,7 +790,7 @@ class Generator {
     }
     // A variable in a cell shares the cell.
     const captures = this.capturesOf(fn).flatMap((v) => (v.isInCell ? this.getStored(v) : this.getVariable(v)))
-    return asm`ref.func ${this.wrapper(fn)} ${captures} struct.new ${this.closureTypeOf(fn)}`
+    return this.runtime.newClosure(...this.wrappersOf(fn), captures, this.closureTypeOf(fn))
   }
 
   private call(exp: ArkCall): Code {
@@ -627,10 +818,20 @@ class Generator {
       // Arguments that are not given are of type Void.
       ...(isFn ? type.params ?? [] : []).slice(args.length).map(() => this.runtime.convert('Void', 'Any')),
     ]
+    const resumeLater: Code = []
+    if (this.state.tailCall === exp) {
+      const arg = this.newLocal(anyref)
+      const returnValue = this.runtime.results(this.returnRep(this.state.info)).flatMap(defaultValue)
+      resumeLater.push(...asm`
+        ${boxedArgs[0]} local.set ${arg}
+        local.get ${closure} local.get ${arg} call ${this.runtime.continuations!.resumeLater()}
+        if void ${returnValue} return end`)
+      boxedArgs[0] = asm`local.get ${arg}`
+    }
     return asm`
       ${isFn ? this.expAs(fn, 'Fn') : asm`${this.expAs(fn, 'Any')} ${locate(asm`call ${this.runtime.toCallable()}`, loc)}`}
       local.set ${closure}
-      ${this.callClosure(closure, boxedArgs, loc)}
+      ${resumeLater} ${this.callClosure(closure, boxedArgs, loc, this.callSuspends(exp))}
       ${this.runtime.convert('Any', rep, loc)}`
   }
 
@@ -641,7 +842,17 @@ class Generator {
 
   // Call a known function, when its closure, if it needs one, and its arguments
   // are on the stack.
-  private callFn(fn: FnInfo, rep: Rep, loc: Interval | undefined, exp: ArkExp | undefined): Code {
+  private callFn(fn: FnInfo, rep: Rep, loc: Interval | undefined, exp: ArkCall | ArkInvoke | undefined): Code {
+    // The method `equals' is always called as one that can't be suspended.
+    if (exp !== undefined && this.callSuspends(exp)) {
+      const func = this.suspendableFunc(fn)
+      const returnRep = this.returnRep(fn)
+      return this.state.tailCall === exp
+        ? asm`${this.notResumed(fn)} ${locate(asm`return_call ${func}`, loc)}`
+        : asm`
+        ${this.notResumed(fn)} ${locate(asm`call ${func}`, loc)}
+        ${this.afterCall(returnRep, loc)} ${this.runtime.convert(returnRep, rep, loc)}`
+    }
     const func = this.fnFunc(fn)
     return exp !== undefined && this.state.tailCall === exp
       ? locate(asm`return_call ${func}`, loc)
@@ -652,9 +863,9 @@ class Generator {
 
   // Call a closure in a local variable, given the code for each of its
   // arguments, which are boxed, as is the result.
-  private callClosure(closure: number, args: Code[], loc: Interval | undefined): Code {
+  private callClosure(closure: number, args: Code[], loc: Interval | undefined, isSuspendable: boolean): Code {
     const {runtime} = this
-    const codeOf = asm`local.get ${closure} struct.get ${runtime.closureType} 0`
+    const codeOf = asm`local.get ${closure} struct.get ${runtime.closureType} ${isSuspendable ? 1 : 0}`
     const type = runtime.codeType(args.length)
     const locals = args.map(() => this.newLocal(anyref))
     const argsCode = locals.flatMap((local) => asm`local.get ${local}`)
@@ -668,8 +879,9 @@ class Generator {
       else
         local.get ${closure}
         ${argsCode} array.new_fixed ${runtime.itemsType} ${args.length} i32.const ${args.length} struct.new ${runtime.listType}
-        ${locate(asm`call ${runtime.apply()}`, loc)}
-      end`
+        ${locate(asm`call ${runtime.apply(isSuspendable)}`, loc)}
+      end
+      ${isSuspendable ? this.afterCall('Any', loc) : []}`
   }
 
   // Call one of Ark's globals that is not called like any other function.
@@ -734,14 +946,16 @@ class Generator {
     const isLiteralWithAny = literalNumber(obj) !== undefined && operators.has(prop) && this.repOf(args[0]) === 'Any'
     const method = definitions.length === 0 && !isLiteralWithAny ? runtime.builtinMethod(rep, prop, isListOfFloats(typeOf(obj))) : undefined
     if (method !== undefined) {
-      const {params, result, code} = method
+      const isSuspendable = this.callSuspends(exp)
+      const {params, result, code} = isSuspendable ? runtime.continuations!.listMethod(prop as 'map' | 'filter') : method
       return asm`
         ${this.expAs(obj, rep)}
         ${params.flatMap((p, i) => (
           // An argument that is left out is of type Any.
           i < args.length ? this.expAs(args[i], p) : runtime.convert('Void', p)
         ))}
-        ${locate(code, sourceLoc)} ${runtime.convert(result, resultRep, sourceLoc)}`
+        ${locate(code, sourceLoc)} ${isSuspendable ? this.afterCall(result, sourceLoc) : []}
+        ${runtime.convert(result, resultRep, sourceLoc)}`
     }
     // Look up the method when the program runs.
     const self = this.newLocal(anyref)
@@ -751,7 +965,7 @@ class Generator {
       ${this.withLiteral(obj, args[0], self, argLocals[0])}
       ${args.slice(1).flatMap((arg, i) => asm`${this.expAs(arg, 'Any')} local.set ${argLocals[i + 1]}`)}
       local.get ${self} ${locate(asm`call ${runtime.findMethod(prop)}`, sourceLoc)} local.set ${closure}
-      ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), sourceLoc)}
+      ${this.callClosure(closure, [self, ...argLocals].map((local) => asm`local.get ${local}`), sourceLoc, this.callSuspends(exp))}
       ${runtime.convert('Any', resultRep, sourceLoc)}`
   }
 
@@ -1041,6 +1255,9 @@ class Generator {
       return this.closure(fn)
     }
     const {name, val} = exp
+    if (name === 'reset') {
+      return this.runtime.continuations!.reset()
+    }
     const mathFn = this.runtime.mathFnValue(name)
     if (mathFn !== undefined) {
       return asm`${mathFn} ${this.runtime.convert('Fn', rep)}`
@@ -1048,6 +1265,20 @@ class Generator {
     return val instanceof ArkFloatVal || val instanceof ArkStringVal
       ? asm`${this.literal(val)} ${this.runtime.convert(this.runtime.repOf(val.type), rep)}`
       : asm`${this.runtime.hostValue(name)} ${this.runtime.convert('Any', rep)}`
+  }
+
+  // Code for a `let', given how to make the code for its body.
+  private let(exp: ArkLet, makeBody: () => Code): Code {
+    const {shared} = this.state
+    // Until the variables are set, the functions that are given their values may
+    // capture any of them.
+    const variables = exp.boundVars.map((bv) => this.info.boundVar(bv)).filter((v) => v.isInCell && !this.isEmpty(v))
+    this.state.shared = [...shared, ...variables]
+    const code = this.letVariables(exp)
+    this.state.shared = [...shared, ...variables.filter((v) => v.isAssigned)]
+    const body = makeBody()
+    this.state.shared = shared
+    return [...code, ...body]
   }
 
   // Code to declare and set the variables of a `let'. Leaves nothing.
@@ -1093,7 +1324,7 @@ class Generator {
 
   private exp(exp_: ArkExp): Code {
     const exp = desugar(exp_)
-    if (this.info.suspends(exp) && !evaluatesOnEmptyStack(exp)) {
+    if (this.suspends(exp) && !evaluatesOnEmptyStack(exp) && operandsOf(exp).operands.some((e) => this.suspends(e))) {
       return this.expWithSuspension(exp)
     }
     const {sourceLoc} = exp
@@ -1117,7 +1348,7 @@ class Generator {
         this.expAs(e, i < exp.exps.length - 1 ? 'Void' : rep)
       ))
     } else if (exp instanceof ArkLet) {
-      return [...this.letVariables(exp), ...this.expAs(exp.body, rep)]
+      return this.let(exp, () => this.expAs(exp.body, rep))
     } else if (exp instanceof ArkSet) {
       if (exp.lexp instanceof ArkProperty) {
         return this.setProperty(exp.lexp, exp.exp, rep)

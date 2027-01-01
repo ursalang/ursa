@@ -132,6 +132,11 @@ const hostFunctions: Record<string, Record<string, unknown>> = {
       array.push(n)
     },
   },
+  continuation: {
+    resumedTwice: (variable: string) => {
+      throw new ArkNativeError(`A continuation cannot be resumed twice if a function has captured one of its variables: \`${variable}'`)
+    },
+  },
   map: {
     test: (val: unknown) => (val instanceof Map ? 1 : 0),
     same: (x: unknown, y: unknown) => (x === y ? 1 : 0),

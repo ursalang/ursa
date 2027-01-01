@@ -3,7 +3,7 @@
 // Released under the GPL version 3, or (at your option) any later version.
 
 import {
-  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloat32Val, ArkFloatVal, ArkIntVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkString, ArkStringVal,
+  ArkAnonymousStruct, ArkBoolean, ArkBooleanVal, ArkBytes, ArkFloat, ArkFloat32Val, ArkFloatVal, ArkIntVal, ArkList, ArkMap, ArkNumber, ArkNumberVal, ArkPrompt, ArkString, ArkStringVal,
   ArkStruct, ArkStructDescriptor, ArkVal, ArkVoid, NativeFn, toJs,
 } from '../data.js'
 import {type Exact, Fraction, parseExact} from '../exact.js'
@@ -243,6 +243,8 @@ export class Converter {
         const {callClosure} = this
         return hostFunction?.(val) ?? new NativeFn(undefined, ArkAnyType, async (...args: ArkVal[]) => callClosure(val, args))
       }
+      case kinds.prompt:
+        return new ArkPrompt()
       default: {
         const {memberNames} = this
         const items = this.items(val, memberNames.length)

@@ -61,6 +61,13 @@ export class NativeFn<T extends ArkVal[]> extends ArkCallable {
   }
 }
 
+// A function implemented by the compiler, which programs can only use as a global.
+class CompiledFn extends ArkVal {
+  constructor(public type: ArkFnType) {
+    super()
+  }
+}
+
 export const ArkStructTraitType = new ArkTraitType('Struct')
 // Need to define ArkBooleanTraitType before setting methods
 
@@ -369,6 +376,32 @@ export class ArkOperation extends ArkVal {
     super()
   }
 }
+
+// Prompt<T>: what `reset' gives to its body, whose result is of type T, so that
+// `shift' can find that `reset'.
+const PromptResultType = new ArkTypeVar(undefined, 'T')
+const ShiftValueType = new ArkTypeVar(undefined, 'A')
+const ContinuationType = new ArkFnType([new ArkTypedId('x', ShiftValueType)], PromptResultType)
+export const ArkPromptTraitType = new ArkTraitType('Prompt', new Map([
+  ['shift', method(
+    [['f', new ArkFnType([new ArkTypedId('k', ContinuationType)], PromptResultType)]],
+    ShiftValueType,
+    0,
+    [ShiftValueType],
+  )],
+]), new Set([ArkStructTraitType]), [PromptResultType])
+
+export class ArkPrompt extends ArkVal {}
+
+const ResetResultType = new ArkTypeVar(undefined, 'T')
+const resetType = new ArkFnType(
+  [new ArkTypedId('body', new ArkFnType(
+    [new ArkTypedId('p', new ArkInstantiatedType(ArkPromptTraitType, [ResetResultType]))],
+    ResetResultType,
+  ))],
+  ResetResultType,
+  [ResetResultType],
+)
 
 // What a NativeOperation needs to know about the task that calls it.
 type TaskSignals = {
@@ -946,6 +979,7 @@ export const builtinDescriptors = new Map<ArkType, ArkStructDescriptor>([
   [ArkListTraitType, new ArkStructDescriptor('List', [])],
   [ArkMapTraitType, new ArkStructDescriptor('Map', [])],
   [ArkDirTraitType, new ArkStructDescriptor('Dir', [])],
+  [ArkPromptTraitType, new ArkStructDescriptor('Prompt', [])],
   [ArkDirValueType, ArkDirValueDescriptor],
   [ArkOptionType, ArkOptionDescriptor],
   [ArkResultType, ArkResultDescriptor],
@@ -1019,6 +1053,9 @@ export const globals = new Map<string, ArkVal>([
     const size = terminalSize()
     return toOption(size === undefined ? undefined : numberList(size))
   })],
+
+  // Delimited continuations.
+  ['reset', new CompiledFn(resetType)],
 
   // The clock.
   ['now', new NativeFn([], ArkNumberTraitType, () => ArkNumber(BigInt(Date.now())))],
@@ -1277,6 +1314,7 @@ export const globalTypes = new Map<string, ArkType>([
   ['Dir', ArkDirTraitType],
   ['DirValue', ArkDirValueType],
   ['Operation', ArkOperationTraitType],
+  ['Prompt', ArkPromptTraitType],
   ['Option', ArkOptionType],
   ['Result', ArkResultType],
   ['Step', ArkStepType],

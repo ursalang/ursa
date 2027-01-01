@@ -1,0 +1,14 @@
+// Yield from every level of a recursive function.
+let walk = fn(p: Prompt<Step<Void, Num>>, n: Num) {
+    if n > 0 {
+        walk(p, n - 1)
+        p.shift(fn(next) { Step.Yielded { value = n; next = next } })
+        walk(p, n - 1)
+    }
+}
+let sum = fn(depth: Num): Num {
+    var total = 0
+    for i in reset(fn(p) { walk(p, depth); Step.Done }) { total := total + i }
+    total
+}
+sum(16)

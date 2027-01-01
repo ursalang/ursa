@@ -166,6 +166,19 @@ test('REPL: Imaginary literals', replTest, [
   ['let z = 2i'],
   ['z + 1', '1 + 2i'],
 ])
+test('REPL: Continuations', replTest, [
+  ['let ask = fn(p: Prompt<Num>, n: Num): Num { p.shift(fn(k) { k(n) + k(n + 1) }) }'],
+  ['reset(fn(p) { ask(p, 1) * 10 })', '30'],
+  ['var saved = fn(x: Num): Num { x }'],
+  ['reset(fn(p) { 1 + p.shift(fn(k) { saved := k; 0 }) })', '0'],
+  // An error inside a `reset' does not affect later lines.
+  ['reset(fn(p) { ask(p, 1); [1].get(2) })', {error: 'get: no element at index 2'}],
+  ['saved(5)', '6'],
+  ['reset(fn(p) { [1, 2].map(fn(n) { ask(p, n) }).get(1) + saved(ask(p, 1)) })', '40'],
+  ['struct S { n: Num }; impl S { ask: fn(self, p: Prompt<Num>): Num { ask(p, self.n) } }'],
+  ['reset(fn(p) { let g = gen(): Num { yield S { n = 1 }.ask(p) }; var t = 0; for i in g() { t := t + i }; t })', '3'],
+])
+
 test('REPL: Impls for built-in types', replTest, [
   ['trait Show { show: fn(self): Str; name: fn(): Str }'],
   ['impl Show for Num { show: fn(self): Str {"n"}; name: fn(): Str {"Num"} }'],

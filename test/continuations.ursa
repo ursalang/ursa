@@ -1,0 +1,84 @@
+// Exceptions: leave a computation from inside a function that it calls.
+let attempt = fn<T, E>(body: fn(p: Prompt<Result<T, E>>): T): Result<T, E> {
+    reset(fn(p) { Result.Ok { value = body(p) } })
+}
+let fail = fn<T, E, A>(p: Prompt<Result<T, E>>, error: E): A {
+    p.shift(fn(k) { Result.Err { error = error } })
+}
+let divide = fn(p: Prompt<Result<Num, Str>>, a: Num, b: Num): Num {
+    if b == 0 { fail(p, "division by zero") } else { a / b }
+}
+for n in [2, 0].iter() {
+    match attempt(fn(p) { divide(p, 10, n) + 1 }) {
+        Ok { value } => print(value)
+        Err { error } => print(error)
+    }
+}
+
+// A generator that yields from inside a recursive function.
+enum Tree {
+    Leaf
+    Node { left: Tree; item: Num; right: Tree }
+}
+let walk = fn(p: Prompt<Step<Void, Num>>, t: Tree): Void {
+    match t {
+        Leaf => void
+        Node { left; item; right } => {
+            walk(p, left)
+            p.shift(fn(next) { Step.Yielded { value = item; next = next } })
+            walk(p, right)
+        }
+    }
+}
+let items = fn(t: Tree): Step<Void, Num> {
+    reset(fn(p) { walk(p, t); Step.Done })
+}
+let leaf = fn(n: Num): Tree {
+    Tree.Node { left = Tree.Leaf; item = n; right = Tree.Leaf }
+}
+let tree = Tree.Node { left = leaf(1); item = 2; right = leaf(3) }
+for i in items(tree) { print(i) }
+
+// Coroutines: tasks that take turns.
+let ready: List<fn(x: Void): Void> = []
+let pause = fn(p: Prompt<Void>): Void {
+    p.shift(fn(k) { ready.push(k); void })
+}
+let start = fn(task: fn(p: Prompt<Void>): Void) {
+    ready.push(fn(x: Void): Void { reset(task) })
+}
+let runAll = fn() {
+    var i = 0
+    loop {
+        if i == ready.len() { return }
+        ready.get(i)(void)
+        i := i + 1
+    }
+}
+for name in ["a", "b"].iter() {
+    start(fn(p) {
+        for i in range(3) {
+            print(name + i.toString())
+            pause(p)
+        }
+    })
+}
+runAll()
+
+// Backtracking: try every choice.
+let choose = fn<T>(p: Prompt<List<T>>, choices: Step<Void, Num>): Num {
+    p.shift(fn(k) {
+        let results: List<T> = []
+        for choice in choices {
+            for result in k(choice).iter() { results.push(result) }
+        }
+        results
+    })
+}
+let triples = reset(fn(p) {
+    let a = choose(p, range(20))
+    let b = choose(p, range(20))
+    let c = choose(p, range(20))
+    if 0 < a and a < b and a * a + b * b == c * c { [[a, b, c]] } else { [] }
+})
+for t in triples.iter() { print(t) }

@@ -8,7 +8,7 @@ import {
   ArkLaunch, ArkLet, ArkListLiteral, ArkLocal, ArkLoop, ArkMapLiteral, ArkNamedLoc, ArkOr, ArkProperty, ArkReturn, ArkSequence,
   ArkSet, ArkStructDecl, ArkStructLiteral, ArkYield, type ArkBoundVar, desugar,
 } from '../code.js'
-import {builtinDescriptors} from '../data.js'
+import {ArkListTraitType, ArkPromptTraitType, builtinDescriptors} from '../data.js'
 import {preludeFns} from '../reader.js'
 import {topLevelName} from './constants.js'
 import {type Rep} from './runtime.js'
@@ -41,6 +41,10 @@ export class FnInfo {
 
   // The calls in the function.
   calls: (ArkCall | ArkInvoke)[] = []
+
+  // Whether the function, or one that it calls, may call `shift' to go to a `reset'
+  // outside it. If so, the function has a suspendable version: see `Continuations'.
+  maySuspend = false
 
   // The variables that the function's closure must hold.
   captures = new Set<Variable>()
@@ -124,8 +128,29 @@ type Frame = {
   fn: FnInfo
   locals: Variable[]
   captures: Variable[]
-  // How many expressions have been found so far that suspend the function.
-  suspensions: number
+  suspensions: Suspensions
+}
+
+// The expressions in a function that may suspend it, in the order in which they
+// are evaluated.
+class Suspensions {
+  exps: (ArkYield | ArkCall | ArkInvoke)[] = []
+
+  // For each index, how many of the expressions before it do suspend the function,
+  // in a function that only `yield' suspends, and in the suspendable version of one.
+  private readonly counts = new Map<boolean, number[]>()
+
+  countBefore(index: number, inCalls: boolean, maySuspend: (exp: ArkCall | ArkInvoke) => boolean): number {
+    let counts = this.counts.get(inCalls)
+    if (counts === undefined) {
+      counts = [0]
+      for (const exp of this.exps) {
+        counts.push(counts.at(-1)! + (exp instanceof ArkYield || (inCalls && maySuspend(exp)) ? 1 : 0))
+      }
+      this.counts.set(inCalls, counts)
+    }
+    return counts[index]
+  }
 }
 
 // What the lines of an interactive session need to know about earlier ones.
@@ -156,9 +181,16 @@ export class ProgramInfo {
 
   private readonly fns = new Map<ArkFn | ArkLaunch, FnInfo>()
 
-  // The expressions that suspend the function they are in, or contain others
-  // that do.
-  private readonly suspending = new Set<ArkExp>()
+  // For the expressions that may suspend the function they are in, or contain others
+  // that may, the range of the latter.
+  private readonly suspending = new Map<ArkExp, {suspensions: Suspensions, start: number, end: number}>()
+
+  // Calls that give a method of an impl. They only make closures.
+  private readonly methodMakers = new Set<ArkExp>()
+
+  // Whether the program may use continuations. If so, some functions have two
+  // versions.
+  usesContinuations: boolean
 
   private readonly boundVars = new Map<ArkBoundVar, Variable>()
 
@@ -176,11 +208,14 @@ export class ProgramInfo {
   private readonly reached = new Map<FnInfo, Set<FnInfo>>()
 
   // `declarations' has those of earlier lines, to which the program's are added.
-  constructor(program: ArkExp, readonly declarations = new Declarations()) {
+  constructor(program: ArkExp, isSession = false, readonly declarations = new Declarations()) {
+    // A later line of a session may use them.
+    this.usesContinuations = isSession
     this.visit(program, {
-      fn: this.topLevel, locals: [...declarations.locals], captures: [], suspensions: 0,
+      fn: this.topLevel, locals: [...declarations.locals], captures: [], suspensions: new Suspensions(),
     }, false)
     this.findCaptures()
+    this.findSuspendable()
   }
 
   fn(exp: ArkFn | ArkLaunch): FnInfo {
@@ -193,10 +228,35 @@ export class ProgramInfo {
     return fnExp && this.fn(fnExp)
   }
 
-  // Whether evaluating an expression may suspend the function that it is in.
-  // Only a `yield' does.
-  suspends(exp: ArkExp): boolean {
-    return this.suspending.has(desugar(exp))
+  // Whether evaluating an expression may suspend the function that it is in. A
+  // `yield' does; in the suspendable version of a function, so may calls.
+  suspends(exp: ArkExp, inCalls: boolean): boolean {
+    const range = this.suspending.get(desugar(exp))
+    if (range === undefined) {
+      return false
+    }
+    const count = (index: number) => range.suspensions.countBefore(index, inCalls, (call) => this.callMaySuspend(call))
+    return count(range.end) > count(range.start)
+  }
+
+  // Whether a call may suspend the function it is in, if that is suspendable.
+  callMaySuspend(exp: ArkCall | ArkInvoke): boolean {
+    if (!this.usesContinuations || this.methodMakers.has(exp)) {
+      return false
+    }
+    const callee = this.calleeOfCall(exp)
+    if (exp instanceof ArkCall) {
+      const fn = desugar(exp.fn)
+      return callee?.maySuspend ?? (!(fn instanceof ArkGlobal) || fn.name === 'reset')
+    }
+    if (exp.prop === 'equals') {
+      return false
+    }
+    const type = baseType(desugar(exp.obj).type)
+    if (callee !== undefined || type === ArkPromptTraitType || !builtinDescriptors.has(type) || this.methods(type, exp.prop).length > 0) {
+      return callee?.maySuspend ?? true
+    }
+    return type === ArkListTraitType && (exp.prop === 'map' || exp.prop === 'filter')
   }
 
   boundVar(bv: ArkBoundVar): Variable {
@@ -287,12 +347,14 @@ export class ProgramInfo {
   private visit(exp_: ArkExp, frame: Frame, inLoop: boolean) {
     const exp = desugar(exp_)
     const {suspensions} = frame
+    const start = suspensions.exps.length
     this.visitParts(exp, frame, inLoop)
-    if (exp instanceof ArkYield) {
-      frame.suspensions += 1
+    if (exp instanceof ArkYield || exp instanceof ArkCall || exp instanceof ArkInvoke) {
+      suspensions.exps.push(exp)
     }
-    if (frame.suspensions > suspensions) {
-      this.suspending.add(exp)
+    const end = suspensions.exps.length
+    if (end > start) {
+      this.suspending.set(exp, {suspensions, start, end})
     }
   }
 
@@ -304,10 +366,11 @@ export class ProgramInfo {
       frame.fn.uses.add(variable)
       variable.isShared ||= variable.owner !== frame.fn
     } else if (exp instanceof ArkGlobal) {
+      this.usesContinuations ||= exp.name === 'reset'
       const fnExp = preludeFns.get(exp.name)
       if (fnExp !== undefined && !this.fns.has(fnExp)) {
         this.visitFn(fnExp, new FnInfo(exp.name, fnExp), {
-          fn: this.topLevel, locals: [], captures: [], suspensions: 0,
+          fn: this.topLevel, locals: [], captures: [], suspensions: new Suspensions(),
         })
       }
     } else if (exp instanceof ArkFn) {
@@ -372,7 +435,7 @@ export class ProgramInfo {
       this.fns.set(exp, fn)
       frame.fn.children.push(fn)
       this.visit(exp.exp, {
-        fn, locals: [...frame.locals], captures: frame.captures, suspensions: 0,
+        fn, locals: [...frame.locals], captures: frame.captures, suspensions: new Suspensions(),
       }, false)
     }
     // Other expressions have no parts.
@@ -395,7 +458,10 @@ export class ProgramInfo {
       if (method instanceof ArkFn) {
         this.visitFn(method, new FnInfo(name, method), frame)
       } else {
+        const {exps} = frame.suspensions
+        const start = exps.length
         this.visit(method, frame, inLoop)
+        exps.slice(start).forEach((call) => this.methodMakers.add(call))
       }
       methods.set(name, [...methods.get(name) ?? [], method])
     }
@@ -408,7 +474,7 @@ export class ProgramInfo {
       fn,
       locals: [...fn.params],
       captures: exp.capturedVars.map((v) => lookUp(v, frame)),
-      suspensions: 0,
+      suspensions: new Suspensions(),
     }, false)
   }
 
@@ -479,6 +545,21 @@ export class ProgramInfo {
       v.isInCell = v.isAssigned
         || (this.earlierFns.get(v) ?? []).some((fn) => fn.captures.has(v))
     }
+  }
+
+  // Find which functions may be suspended. Assume that each is not until it is found
+  // to have a call that may be.
+  private findSuspendable() {
+    let isChanged: boolean
+    do {
+      isChanged = false
+      for (const fn of this.fns.values()) {
+        if (!fn.maySuspend && fn.exp instanceof ArkFn && fn.calls.some((call) => this.callMaySuspend(call))) {
+          fn.maySuspend = true
+          isChanged = true
+        }
+      }
+    } while (isChanged)
   }
 }
 

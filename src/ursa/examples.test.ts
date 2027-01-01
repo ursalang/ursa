@@ -60,6 +60,7 @@ import {
   ['Test error on number that is not a byte', 'test/bad-byte'],
   ['yield', 'test/yield'],
   ['Generators', 'test/generators'],
+  ['Continuations', 'test/continuations'],
 ].map(([title, file]) => ursaTest(title, file))
 
 // Tests of programs that use Any, so need relaxed mode.

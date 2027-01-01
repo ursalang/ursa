@@ -214,6 +214,7 @@ const op = {
   arrayCopy: [0xFB, 0x11],
   refTest: [0xFB, 0x14],
   refCast: [0xFB, 0x16],
+  refCastNull: [0xFB, 0x17],
   anyConvertExtern: [0xFB, 0x1A],
   externConvertAny: [0xFB, 0x1B],
   refI31: [0xFB, 0x1C],
@@ -289,6 +290,8 @@ export class ModuleBuilder {
 
   private readonly typeIndices = new Map<string, number>()
 
+  private readonly params = new Map<number, ValType[]>()
+
   private readonly functions: Func[] = []
 
   private readonly globals: Global[] = []
@@ -306,7 +309,14 @@ export class ModuleBuilder {
   }
 
   funcType(params: ValType[], results: ValType[]): number {
-    return this.addType([0x60, ...vector(params), ...vector(results)])
+    const index = this.addType([0x60, ...vector(params), ...vector(results)])
+    this.params.set(index, params)
+    return index
+  }
+
+  // The types of the parameters of a type of function.
+  paramTypes(type: number): ValType[] {
+    return this.params.get(type)!
   }
 
   // A struct type that may have subtypes, and may be a subtype of another.
@@ -429,7 +439,7 @@ const typeWords = new Map<string, ValType>(Object.entries({
   void: emptyBlock, i32, i64, f32, f64, anyref, externref, funcref, any: anyref, i31: i31Heap, eq: [0x6D],
 }))
 
-const signedOperandOps = new Set(['i32.const', 'i64.const', 'ref.test', 'ref.cast', 'ref.null'])
+const signedOperandOps = new Set(['i32.const', 'i64.const', 'ref.test', 'ref.cast', 'ref.cast_null', 'ref.null'])
 
 export type Assembler = (text: TemplateStringsArray, ...values: (number | bigint | Func | Global | Branch | Resumption | Code)[]) => Code
 
@@ -519,6 +529,17 @@ export class Levels {
     return asm`
       i32.const ${this.count} local.set ${this.target} ${suspend} ${{first: this.count, last: this.count}}
       i32.const 0 local.set ${this.target}`
+  }
+
+  // Code to mark a new resumption point, at which the function may be suspended or
+  // not, given code for whether it is; code that suspends it, to go in a block, after setting the
+  // target; and code to run only when it is resumed.
+  suspendIf(condition: Code, suspend: Code, resume: Code): Code {
+    this.count += 1
+    return asm`
+      ${condition} if void i32.const ${this.count} local.set ${this.target} ${suspend} end
+      ${{first: this.count, last: this.count}}
+      local.get ${this.target} if void i32.const 0 local.set ${this.target} ${resume} end`
   }
 
   // Code to go before a block, if it contains any resumption points, given the
