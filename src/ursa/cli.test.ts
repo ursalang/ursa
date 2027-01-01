@@ -101,6 +101,9 @@ test('REPL: Structs and enums', replTest, [
   ['let e = E.B {n = 3}'],
   ['match e { A => 0; B {n} => n }', '3'],
   ['e is A', 'false'],
+  ['p', 'P {x = 1; y = 5}'],
+  ['e', 'E.B {n = 3}'],
+  ['[E.A]', '[ E.A ]'],
   ['struct P { x: Str }'],
   ['P {x = "a"}.x', "'a'"],
   ['p.x', '1'],
@@ -678,6 +681,33 @@ test('Output of values that have no Ark form', async (t) => {
   t.deepEqual(await output('{"a": 1}'), ['map', [['str', 'a'], 1]])
   t.is(await output('print'), '[object Object]')
   t.deepEqual(await output('use js.JSON; JSON.parse("{\\"a\\": 1}")'), {a: 1})
+})
+
+test('Print structs and enums', async (t) => {
+  const output = async (source: string) => {
+    const {stdout} = await run(['--relaxed', 'eval', `struct Box<T> { v: T }; struct P { y: Num; x: Str }; impl P { get: fn(self) { self.x } }; ${source}`], {})
+    return stdout
+  }
+  t.is(await output('print(Option.Some {value = 3}, Option.None)'), 'Option.Some {value = 3} Option.None')
+  t.is(await output('struct Empty {}; print(P {x = "a"; y = 1/3}, Empty {})'), "P {y = 1/3; x = 'a'} Empty {}")
+  t.is(
+    await output('let o = Option.Some {value = 1}; print([o], {"a": o}, Box {v = o}, Box {v = [1 + 2i]}, Box {v = void})'),
+    "[ Option.Some {value = 1} ] Map(1) { 'a' => Option.Some {value = 1} } Box {v = Option.Some {value = 1}} Box {v = [ 1 + 2i ]} Box {v = void}",
+  )
+  // As for other values, only a few levels are shown.
+  t.is(
+    await output('print(Box {v = Box {v = Box {v = Box {v = 1}}}}, Box {v = Box {v = Box {v = Option.None}}})'),
+    'Box {v = Box {v = Box {v = [Box]}}} Box {v = Box {v = Box {v = Option.None}}}',
+  )
+  // Values that are too long for a line.
+  const long = 'x'.repeat(100)
+  t.is(
+    await output(`print(Box {v = P {y = 1; x = "${long}"}})`),
+    `Box {\n  v = P {\n    y = 1\n    x = '${long}'\n  }\n}`,
+  )
+  // A struct that has no declaration.
+  const {stdout} = await run(['--relaxed', 'eval', 'print(js)'], {})
+  t.is(stdout, '{use = [AsyncFunction (anonymous)]}')
 })
 
 test('Print and debug a value', async (t) => {

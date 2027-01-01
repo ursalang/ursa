@@ -1220,6 +1220,48 @@ class DisplayedNum {
   }
 }
 
+type InspectOptions = {
+  breakLength: number
+  stylize: (text: string, style: string) => string
+}
+
+// A struct or a value of an enum, as shown to the user: as an expression that has its
+// value, with its members in the order in which they are declared.
+class DisplayedStruct {
+  constructor(private readonly struct: ArkStruct) {}
+
+  // Used by Node to show the value. It gives us its `inspect', so that this also works
+  // with versions of that function for the web.
+  [Symbol.for('nodejs.util.inspect.custom')](
+    depth: number | null, // null means no limit.
+    options: InspectOptions,
+    inspect: (val: unknown, options: InspectOptions & {depth: number | null}) => string,
+  ): string {
+    const {descriptor, members} = this.struct
+    const name = descriptor === ArkAnonymousStruct ? '' : descriptor.name
+    if (members.size === 0) {
+      // Of the values without members, only an enum's are written without braces.
+      return name.includes('.') ? name : `${name} {}`.trimStart()
+    }
+    if (depth !== null && depth < 0) {
+      return options.stylize(`[${name || 'Object'}]`, 'special')
+    }
+    const innerOptions = {...options, depth: depth === null ? null : depth - 1}
+    const shown = [...members].map(([member, val]) => (
+      `${member} = ${val === ArkVoid() ? 'void' : inspect(toDisplay(val), innerOptions)}`
+    ))
+    const start = name && `${name} `
+    const line = `${start}{${shown.join('; ')}}`
+    return line.includes('\n') || line.replaceAll(colorCodes, '').length > options.breakLength
+      ? `${start}{\n${shown.map((text) => `  ${text.replaceAll('\n', '\n  ')}`).join('\n')}\n}`
+      : line
+  }
+}
+
+// The codes with which Node colors its output.
+// eslint-disable-next-line no-control-regex, regexp/no-control-character
+const colorCodes = /\u{1B}\[\d+m/gu
+
 // Convert a value to a JavaScript value that shows it to the user.
 export function toDisplay(val: ArkVal): unknown {
   return convertToJs(
@@ -1228,11 +1270,12 @@ export function toDisplay(val: ArkVal): unknown {
       typeof n === 'bigint' && Number.isSafeInteger(Number(n)) ? Number(n) : new DisplayedNum(n.toString())
     ),
     shortFloat32,
-    ({descriptor, members}) => {
+    (struct) => {
+      const {descriptor, members} = struct
       const [re, im] = [members.get('re'), members.get('im')]
       return descriptor.name === 'Complex' && members.size === 2 && re instanceof ArkConcreteVal && im instanceof ArkConcreteVal
         ? new DisplayedNum(complexToString(re, im))
-        : undefined
+        : new DisplayedStruct(struct)
     },
   )
 }
@@ -1252,7 +1295,7 @@ export function toJs(val: ArkVal): unknown {
 }
 
 // Convert a value to a JavaScript value, given how to convert Nums and sized whole
-// numbers, Float32s, and those structs that are not converted to objects.
+// numbers, Float32s, and structs, which by default are converted to objects.
 export function convertToJs(
   val: ArkVal,
   convertNum: (n: Exact) => unknown,
@@ -1270,9 +1313,8 @@ export function convertToJs(
   } else if (val instanceof ArkConcreteVal) {
     return val.val
   } else if (val instanceof ArkStruct) {
-    const converted = convertStruct?.(val)
-    if (converted !== undefined) {
-      return converted
+    if (convertStruct !== undefined) {
+      return convertStruct(val)
     }
     const obj: {[key: string]: unknown} = {}
     for (const [k, v] of (val.constructor as typeof ArkStructBase).methods) {
